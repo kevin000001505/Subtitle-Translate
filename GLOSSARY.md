@@ -33,5 +33,5 @@ The threads the backend uses to open media-folder files, separate from the looku
 _Avoid_: media thread, worker pool
 
 **Media library**:
-A library that the media server indexes: a Jellyfin virtual folder or a Plex library section. Only a library of type movies or tvshows feeds the library page and the episode lookup. Jellyfin skips every other library: a boxsets library, a library with no type, and a placeholder library such as JellyBridge Discover. Jellyfin also skips the items its grouping settings put inside a movies or tvshows library: a BoxSet item (a box set) is not a title, so it is never listed and never counted as unmapped. Plex sections list no such items.
+A library that the media server indexes: a Jellyfin virtual folder. Only a library of type movies or tvshows feeds the library page and the episode lookup. Jellyfin skips every other library: a boxsets library, a library with no type, and a placeholder library such as JellyBridge Discover. Jellyfin also skips the items its grouping settings put inside a movies or tvshows library: a BoxSet item (a box set) is not a title, so it is never listed and never counted as unmapped.
 _Avoid_: collection, shelf

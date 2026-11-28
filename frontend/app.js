@@ -157,7 +157,7 @@ function setOp(op) {
 async function loadLibrary(refresh = false) {
     const status = $('library-state');
     if (!state.server) {
-        status.textContent = 'No media server configured. Set JELLYFIN_URL or PLEX_URL in .env and restart the backend.';
+        status.textContent = 'No media server configured. Set JELLYFIN_URL in .env and restart the backend.';
         status.classList.remove('hidden');
         $('grid').innerHTML = '';
         return;
