@@ -27,11 +27,12 @@ def read(*parts):
         return handle.read()
 
 
-def section(path, heading):
-    """One section of a text file: from its heading line to the next same-level
-    heading, or the end of the file."""
-    m = re.search(rf"^{heading}[^\n]*\n((?:.|\n)*?)(?=^# -+ |^## |\Z)", read(path), re.M)
-    assert m, f"{path} has no section {heading!r}"
+def section(path, heading_pattern):
+    """One section of a text file: from the line matching heading_pattern to the
+    next same-level heading, or the end of the file. heading_pattern is a regex,
+    so it can match a heading that carries trailing text."""
+    m = re.search(rf"^{heading_pattern}[^\n]*\n((?:.|\n)*?)(?=^# -+ |^## |\Z)", read(path), re.M)
+    assert m, f"{path} has no section matching {heading_pattern!r}"
     return m.group(0)
 
 
@@ -43,10 +44,21 @@ def compose_backend_environment():
     return m.group(1)
 
 
-def web_ui_no_server_messages():
-    """Every message the web UI shows that says something is not configured."""
-    return [m for m in re.findall(r"'([^']*[Mm]edia server[^']*)'", read("frontend", "app.js"))
-            if "configured" in m]
+def readme_intro():
+    """The sentence under the README's title: what the service says it does."""
+    m = re.search(r"\A# [^\n]*\n\n([^\n]+)", read("README.md"))
+    assert m, "README.md has no intro sentence under its title"
+    return m.group(1)
+
+
+def web_ui_no_media_server_messages():
+    """The messages the web UI shows when no media server is configured.
+
+    They are the string literals in frontend/app.js that name a media server and
+    say it is not configured, in either quote style."""
+    literals = re.findall(r"'([^']*)'|\"([^\"]*)\"", read("frontend", "app.js"))
+    messages = [single or double for single, double in literals]
+    return [m for m in messages if "media server" in m.lower() and "configured" in m.lower()]
 
 
 def glossary_entry(term):
@@ -62,7 +74,7 @@ def test_no_setup_file_names_plex():
         assert not PLEX_AS_A_NAME.search(read(name)), name
 
 
-def test_compose_passes_only_the_jellyfin_media_server_variables():
+def test_compose_backend_passes_the_jellyfin_variables_and_no_plex_ones():
     variables = set(re.findall(r"- ([A-Z_]+)=", compose_backend_environment()))
     assert {"JELLYFIN_URL", "JELLYFIN_API_KEY", "JELLYFIN_PATH_MAP"} <= variables
     assert not [v for v in variables if "PLEX" in v], variables
@@ -82,10 +94,11 @@ def test_env_example_configures_one_media_server():
 
 
 def test_readme_names_jellyfin_in_its_intro_and_setup_steps():
-    intro = read("README.md").split("\n\n")[1]
+    intro = readme_intro()
     assert re.search(r"\bJellyfin\b", intro), intro
     assert not PLEX_AS_A_NAME.search(intro), intro
-    assert re.search(r"\bJellyfin\b", section("README.md", "## Setup")), section("README.md", "## Setup")[:200]
+    setup = section("README.md", "## Setup")
+    assert re.search(r"\bJellyfin\b", setup), setup.splitlines()[0]
 
 
 def test_glossary_media_library_names_jellyfin_virtual_folders():
@@ -95,7 +108,7 @@ def test_glossary_media_library_names_jellyfin_virtual_folders():
 
 
 def test_the_web_ui_names_jellyfin_url_when_no_media_server_is_configured():
-    messages = web_ui_no_server_messages()
+    messages = web_ui_no_media_server_messages()
     assert messages, "the web UI has no no-media-server-configured message"
     for message in messages:
         assert re.search(r"\bJELLYFIN_URL\b", message), message
