@@ -151,6 +151,101 @@ def make_mkv(tmp_path):
 
 
 
+def jellyfin_subtitle_stream(server_path, lang="eng", external=True, codec="text"):
+    """One subtitle stream in the shape Jellyfin reports.
+
+    Jellyfin names the stream's type, its codec, its language, whether it is a
+    file next to the video, and - for such a file - the path Jellyfin itself
+    sees. Language is normalised (`zh-TW` comes back as `chi` or `zho`), so no
+    badge reads it: only the path says which subtitle a stream is.
+
+    external=False is a track inside the video file. Jellyfin gives such a track
+    no path of its own; a test that wants the external flag to be the thing under
+    test sets one."""
+    return {"Codec": codec, "Type": "Subtitle", "Language": lang, "IsExternal": external,
+            "Path": server_path, "IsTextSubtitleStream": True, "SupportsExternalStream": True}
+
+
+def jellyfin_video_stream(server_path, codec="h264"):
+    """The video track itself, as Jellyfin reports it in MediaStreams."""
+    return {"Codec": codec, "Type": "Video", "Height": 1080, "Width": 1920,
+            "IsExternal": False, "Path": server_path}
+
+
+def jellyfin_audio_stream(lang="eng", codec="ac3"):
+    """An audio track inside the video file: Jellyfin gives it no path of its own."""
+    return {"Codec": codec, "Type": "Audio", "Language": lang, "IsExternal": False, "Path": None}
+
+
+def item_with_media_streams(item, *streams):
+    """A copy of an item whose listing carries these media streams."""
+    return {**item, "MediaStreams": [*item.get("MediaStreams", []), *streams]}
+
+
+# Jellyfin's own paths for the shared items, without the `.<lang>.srt` ending:
+# what the fake's items and their streams name, before the path map turns them
+# into paths this backend can open.
+ARRIVAL = "/data/media/Movies/Arrival (2016)/Arrival"
+SEVERANCE_S01E01 = "/data/media/TV/Severance/S01E01"
+SEVERANCE_S01E02 = "/data/media/TV/Severance/S01E02"
+
+# The subtitle files Jellyfin has scanned next to each item, and the tracks
+# inside its video files. The `.en.srt` sidecars are the source language this
+# backend translates: Jellyfin lists them like any other sidecar.
+ARRIVAL_STREAMS = [
+    jellyfin_video_stream(f"{ARRIVAL}.mkv"),
+    jellyfin_audio_stream(),
+    jellyfin_subtitle_stream(None, lang="chi", external=False, codec="subrip"),
+    jellyfin_subtitle_stream(f"{ARRIVAL}.en.srt"),
+]
+SEVERANCE_EPISODE_STREAMS = [
+    jellyfin_video_stream(None),
+    jellyfin_audio_stream(),
+    jellyfin_subtitle_stream(None, external=False, codec="subrip"),
+]
+
+
+def _listing_with(current, base, item_id, streams):
+    """A listing answering `current` (or `base`, when nothing was set yet), with
+    these extra media streams on the item of that Id."""
+    items = current["Items"] if current else base
+    return {"Items": [item_with_media_streams(item, *streams) if item["Id"] == item_id else item
+                      for item in items]}
+
+
+def titles_with_streams(http, item_id, *streams):
+    """Make this Jellyfin fake answer its title listing with these extra media
+    streams on one item - the way Jellyfin answers after it scanned another file
+    next to that video."""
+    http.title_items = _listing_with(http.title_items, JELLYFIN_ITEMS["Items"], item_id, streams)
+
+
+def episodes_with_streams(http, item_id, *streams):
+    """Make this Jellyfin fake answer its all-episodes listing with these extra
+    media streams on one episode."""
+    http.episode_items = _listing_with(http.episode_items, JELLYFIN_EPISODES["Items"], item_id, streams)
+
+
+def jellyfin_lists_a_sidecar_for_the_movie_and_one_episode(http):
+    """Tell this Jellyfin fake it scanned a zh-TW subtitle next to Arrival and next
+    to Severance S01E01. Nothing is written under the test media folder for it:
+    only the server's listing says those files are there."""
+    titles_with_streams(http, "m1", jellyfin_subtitle_stream(f"{ARRIVAL}.zh-TW.srt", lang="zho"))
+    episodes_with_streams(http, "e1", jellyfin_subtitle_stream(f"{SEVERANCE_S01E01}.zh-TW.srt", lang="zho"))
+
+
+def with_requested_fields(body, params):
+    """Answer an item listing with only the fields the request asked for.
+
+    Jellyfin works this way: MediaStreams is a field, and a client that does not
+    name it in Fields gets items that carry no streams at all. A fake that always
+    sent them would let a client forget to ask."""
+    if "MediaStreams" in ((params or {}).get("Fields") or ""):
+        return body
+    return {**body, "Items": [{key: value for key, value in item.items() if key != "MediaStreams"}
+                              for item in body["Items"]]}
+
+
 class FakeHttp:
     """Stands in for requests.Session against a media server: routes map
     (METHOD, path) to a JSON body, bytes, or an HTTP status code."""
@@ -163,6 +258,8 @@ class FakeHttp:
         path = "/" + url.split("://", 1)[1].split("/", 1)[1]
         self.calls.append({"method": method, "path": path, "params": params, "headers": headers, "timeout": timeout})
         body = self.routes.get((method, path), 404)
+        if isinstance(body, dict) and "Items" in body:
+            body = with_requested_fields(body, params)
 
         class _Resp:
             pass
@@ -189,7 +286,8 @@ JELLYFIN_LIBRARIES = [
 
 JELLYFIN_ITEMS = {"Items": [
     {"Id": "m1", "Name": "Arrival", "Type": "Movie", "ProductionYear": 2016,
-     "Path": "/data/media/Movies/Arrival (2016)/Arrival.mkv", "ParentId": "lib-movies"},
+     "Path": "/data/media/Movies/Arrival (2016)/Arrival.mkv", "ParentId": "lib-movies",
+     "MediaStreams": ARRIVAL_STREAMS},
     {"Id": "m2", "Name": "Elsewhere", "Type": "Movie", "ProductionYear": 2020,
      "Path": "/data/JellyBridge/Elsewhere.mkv", "ParentId": "lib-movies"},
     {"Id": "s1", "Name": "Severance", "Type": "Series", "ProductionYear": 2022,
@@ -213,9 +311,13 @@ JELLYFIN_ITEMS = {"Items": [
 
 SEVERANCE_EPISODES = [  # in the Shows library
     {"Id": "e2", "Name": "Half Loop", "SeriesId": "s1", "ParentIndexNumber": 1, "IndexNumber": 2,
-     "Path": "/data/media/TV/Severance/S01E02.mkv", "LocationType": "FileSystem", "ParentId": "lib-shows"},
+     "Path": "/data/media/TV/Severance/S01E02.mkv", "LocationType": "FileSystem", "ParentId": "lib-shows",
+     "MediaStreams": [*SEVERANCE_EPISODE_STREAMS,
+                      jellyfin_subtitle_stream("/data/media/TV/Severance/S01E02.en.srt")]},
     {"Id": "e1", "Name": "Good News", "SeriesId": "s1", "ParentIndexNumber": 1, "IndexNumber": 1,
-     "Path": "/data/media/TV/Severance/S01E01.mkv", "LocationType": "FileSystem", "ParentId": "lib-shows"},
+     "Path": "/data/media/TV/Severance/S01E01.mkv", "LocationType": "FileSystem", "ParentId": "lib-shows",
+     "MediaStreams": [*SEVERANCE_EPISODE_STREAMS,
+                      jellyfin_subtitle_stream("/data/media/TV/Severance/S01E01.en.srt")]},
     {"Id": "e3", "Name": "Unaired", "SeriesId": "s1", "ParentIndexNumber": 2, "IndexNumber": 1,
      "LocationType": "Virtual", "ParentId": "lib-shows"},
     # A behind-the-scenes special, reported inside the Shows library and by the
@@ -291,6 +393,12 @@ def library(tmp_path, monkeypatch, llama):
     lib = Library()
     lib.root, lib.movie, lib.show, lib.http, lib.client = root, movie, show, http, TestClient(main.app)
     return lib
+
+
+def badges_of(response) -> dict:
+    """A library page's cards, as a viewer sees them: name, badge, and a show's
+    done / available count. Every test that checks badges reads the answer here."""
+    return {t["name"]: (t["status"], t.get("done"), t.get("total")) for t in response.json()["titles"]}
 
 
 # ---------- stalled media folder harness ----------

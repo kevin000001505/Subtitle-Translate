@@ -10,75 +10,73 @@ import asyncio
 import logging
 
 import main
-from conftest import (SAMPLE_SRT, REQUEST_DEADLINE_SECONDS, SCENARIO_DEADLINE_SECONDS, asgi_client,
-                      backend_answers_while, media_folder_is_stuck, request_within, run_scenario)
+from conftest import (REQUEST_DEADLINE_SECONDS, SCENARIO_DEADLINE_SECONDS, asgi_client,
+                      backend_answers_while, badges_of, jellyfin_lists_a_sidecar_for_the_movie_and_one_episode,
+                      media_folder_is_stuck, request_within, run_scenario)
 
 
-def test_the_backend_answers_while_the_library_waits_for_the_media_folder(media_stall):
-    """Stories 5-8: the page header and languages (/config), the job list, the
-    model list and the posters must not wait for the media folder with the
-    library page."""
+# What the library page answers out of Jellyfin's listing: the movie and one
+# episode carry the zh-TW sidecar Jellyfin scanned, and Elsewhere's file sits
+# outside the path map. No badge here comes from a file under the test media
+# folder.
+LIBRARY_BADGES = {"Arrival": ("done", None, None), "Elsewhere": ("unmapped", None, None),
+                  "Severance": ("partial", 1, 2)}
+
+
+def test_the_library_page_answers_with_its_badges_while_the_media_folder_is_stalled(media_stall, library):
+    """Stories 1, 2, 3, 5 and 15: the library page reads its badges from the
+    listing Jellyfin answers, so a stalled media folder neither delays it nor
+    flattens its badges, and the page header and languages (/config), the job
+    list, the model list and a poster answer with it.
+
+    The page waits nothing here, so the stall is the whole difference: a page that
+    still checked the folder would answer 503 instead of these badges."""
+    jellyfin_lists_a_sidecar_for_the_movie_and_one_episode(library.http)
     media_stall.stall()
 
     async def scenario():
         async with asgi_client() as client:
-            library_request = asyncio.create_task(client.get("/library/jellyfin"))
-            await backend_answers_while(client, media_stall, library_request)
+            response = await request_within(client, "GET", "/library/jellyfin")
+            assert response.status_code == 200, response.text
+            assert badges_of(response) == LIBRARY_BADGES
 
-            media_stall.release()
-            response = await asyncio.wait_for(library_request, REQUEST_DEADLINE_SECONDS)
-            assert response.status_code == 200
+            for path in ("/config", "/jobs", "/models", "/poster/jellyfin/m1"):
+                response = await request_within(client, "GET", path)
+                assert response.status_code == 200, path
 
     run_scenario(scenario())
 
 
-def test_a_library_page_that_waits_too_long_answers_503_with_the_media_folder(media_stall, caplog,
-                                                                              short_media_wait):
-    """Story 9: a library page and a show page give up after the media-folder
-    timeout, answer 503 naming the media folder, and log a warning. A thread
-    waiting on a hard mount cannot be cancelled, so the request answers and the
-    worker stays waiting."""
+def test_a_library_page_answers_while_a_show_page_gives_up_on_the_stalled_media_folder(media_stall, library,
+                                                                                       caplog, short_media_wait):
+    """Story 9 and story 12, at the line this ticket draws: on one stalled media
+    folder the library page answers 200 with its badges, while the show page — the
+    page that still checks the folder — gives up after the media-folder timeout and
+    answers 503 naming it. A show page that gave up leaves the library page
+    answering, before and after the folder starts again."""
+    jellyfin_lists_a_sidecar_for_the_movie_and_one_episode(library.http)
     media_stall.stall()
 
     async def scenario():
         async with asgi_client() as client:
-            for path in ("/library/jellyfin", "/library/jellyfin/shows/s1"):
-                response = await request_within(client, "GET", path,
-                                                timeout=short_media_wait + REQUEST_DEADLINE_SECONDS)
-                assert response.status_code == 503, path
-                assert str(media_stall.root) in response.json()["detail"], response.json()
+            response = await request_within(client, "GET", "/library/jellyfin")
+            assert response.status_code == 200, response.text
+            assert badges_of(response) == LIBRARY_BADGES
+
+            stalled = await request_within(client, "GET", "/library/jellyfin/shows/s1",
+                                           timeout=short_media_wait + REQUEST_DEADLINE_SECONDS)
+            assert stalled.status_code == 503
+            assert str(media_stall.root) in stalled.json()["detail"], stalled.json()
+
+            media_stall.release()
+            response = await request_within(client, "GET", "/library/jellyfin")
+            assert response.status_code == 200
+            assert badges_of(response) == LIBRARY_BADGES
 
     run_scenario(scenario())
 
     warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
     assert any(str(media_stall.root) in r.getMessage() for r in warnings), caplog.text
-
-
-def test_the_library_answers_normally_after_the_media_folder_starts_again(media_stall, library,
-                                                                         short_media_wait):
-    """Story 12: the request that gave up does not poison the backend. Once the
-    media folder answers, the next library page is a normal 200 with its badges."""
-    media_stall.stall()
-
-    async def scenario():
-        async with asgi_client() as client:
-            stalled = await request_within(client, "GET", "/library/jellyfin",
-                                           timeout=short_media_wait + REQUEST_DEADLINE_SECONDS)
-            assert stalled.status_code == 503
-
-            media_stall.release()
-            (library.movie / "Arrival.zh-TW.srt").write_text(SAMPLE_SRT)
-            (library.show / "S01E01.zh-TW.srt").write_text(SAMPLE_SRT)
-
-            response = await request_within(client, "GET", "/library/jellyfin")
-            assert response.status_code == 200
-            badges = {t["name"]: (t["status"], t.get("done"), t.get("total"))
-                      for t in response.json()["titles"]}
-            assert badges == {"Arrival": ("done", None, None),
-                              "Elsewhere": ("unmapped", None, None),
-                              "Severance": ("partial", 1, 2)}
-
-    run_scenario(scenario())
 
 
 def test_a_job_that_waits_for_the_media_folder_does_not_hold_the_backend(media_stall):
