@@ -18,13 +18,33 @@ _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
 
 
 def uses_translategemma_prompt(model: str) -> bool:
-    """TranslateGemma needs its structured request (language codes beside the
-    text); every other model gets a plain chat prompt. TranslateGemma builds
+    """TranslateGemma gets its own fixed prompt (translategemma_prompt); every
+    other model gets a plain chat prompt. TranslateGemma builds
     carry "translate" and "gemma" in their name, which covers the usual
     default (translatemgemma). A default that names another model, such as a
     Qwen build, gets the plain chat prompt."""
     name = model.lower()
     return "translate" in name and "gemma" in name
+
+
+def translategemma_prompt(text: str, source_lang: str, target_lang: str) -> str:
+    """The prompt TranslateGemma's chat template builds for one text, written
+    out by hand and sent to /v1/completions. The template reads
+    source_lang_code and target_lang_code from the message, fields outside
+    the OpenAI format that llama-server's chat endpoint may drop. The template takes no
+    instructions or context: everything in text is translated. llama-server
+    adds <bos> itself."""
+    source, target = language_name(source_lang), language_name(target_lang)
+    return (
+        "<start_of_turn>user\n"
+        f"You are a professional {source} ({source_lang}) to {target} ({target_lang}) translator. "
+        f"Your goal is to accurately convey the meaning and nuances of the original {source} text "
+        f"while adhering to {target} grammar, vocabulary, and cultural sensitivities.\n"
+        f"Produce only the {target} translation, without any additional explanations or commentary. "
+        f"Please translate the following {source} text into {target}:\n\n\n"
+        f"{text.strip()}<end_of_turn>\n"
+        "<start_of_turn>model\n"
+    )
 
 
 def base_url() -> str:
@@ -79,51 +99,49 @@ class TranslateGemmaClient:
         self._rate_lock = asyncio.Lock()
 
     async def translate(self, batch_text: str, context_text: str = "", model: str = TRANSLATE_GEMMA_MODEL,
-                        target_lang: str = "zh-TW") -> str | None:
-        url = f"{self.base_url}/v1/chat/completions"
-        instructions = (
-            "CRITICAL RULES:\n"
-            "1. Format MUST be: [ID] Translated Text (e.g., [0] Hello world)\n"
-            "2. If the original has multiple lines, your output MUST have multiple lines too.\n"
-            "3. Do not merge separate dialogue lines into one.\n"
-            "4. Keep the [ID] numbers in the same order as the input.\n"
-            "5. Do NOT add any extra text, explanations, or markdown formatting.\n"
-            "6. Output ONLY the translated lines in [ID] format.\n\n"
-        )
-        if context_text:
-            instructions += f"CONTEXT: The movie is about: {context_text[:2000]}...\n\n"
-        prompt = f"""{instructions}INPUT:
-{batch_text}"""
-
+                        target_lang: str = "zh-TW", previous_text: str = "") -> str | None:
+        """Translate batch_text (`[ID] text` lines). previous_text holds the
+        `[ID] text` lines just before it, sent as context; a reply may
+        translate them too, and the caller drops IDs outside the batch."""
         if uses_translategemma_prompt(model):
-            messages = [
-                {
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "text",
-                            "source_lang_code": SOURCE_LANG,
-                            "target_lang_code": target_lang,
-                            "text": prompt,
-                        }
-                    ],
-                }
-            ]
+            url = f"{self.base_url}/v1/completions"
+            text = f"{previous_text}\n\n{batch_text}" if previous_text else batch_text
+            payload = {
+                "model": model,
+                "prompt": translategemma_prompt(text, SOURCE_LANG, target_lang),
+                "temperature": 0.2,
+                "max_tokens": 4096,
+                "stop": ["<end_of_turn>"],
+            }
         else:
-            messages = [
-                {"role": "system", "content": (
-                    f"You translate English subtitles into {language_name(target_lang)} "
-                    f"({target_lang}).\n\n{instructions}")},
-                {"role": "user", "content": f"INPUT:\n{batch_text}"},
-            ]
-        payload = {
-            "model": model,
-            "messages": messages,
-            "temperature": 0.7,
-            "max_tokens": 4096,
-            # Qwen-style models think aloud unless told not to.
-            "chat_template_kwargs": {"enable_thinking": False},
-        }
+            url = f"{self.base_url}/v1/chat/completions"
+            instructions = (
+                "CRITICAL RULES:\n"
+                "1. Format MUST be: [ID] Translated Text (e.g., [0] Hello world)\n"
+                "2. If the original has multiple lines, your output MUST have multiple lines too.\n"
+                "3. Do not merge separate dialogue lines into one.\n"
+                "4. Keep the [ID] numbers in the same order as the input.\n"
+                "5. Do NOT add any extra text, explanations, or markdown formatting.\n"
+                "6. Output ONLY the translated lines in [ID] format.\n"
+                "7. Translate only the INPUT lines. PREVIOUS LINES are context.\n\n"
+            )
+            if context_text:
+                instructions += f"CONTEXT: The movie is about: {context_text[:2000]}...\n\n"
+            previous = (f"PREVIOUS LINES (context only, do not translate):\n{previous_text}\n\n"
+                        if previous_text else "")
+            payload = {
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": (
+                        f"You translate English subtitles into {language_name(target_lang)} "
+                        f"({target_lang}).\n\n{instructions}")},
+                    {"role": "user", "content": f"{previous}INPUT:\n{batch_text}"},
+                ],
+                "temperature": 0.2,
+                "max_tokens": 4096,
+                # Qwen-style models think aloud unless told not to.
+                "chat_template_kwargs": {"enable_thinking": False},
+            }
 
         for attempt in range(3):
             try:
@@ -146,8 +164,9 @@ class TranslateGemmaClient:
                     await asyncio.sleep((attempt + 1) * 2)
                     continue
 
-                data = response.json()
-                return _THINK_RE.sub("", data["choices"][0]["message"]["content"]).strip()
+                choice = response.json()["choices"][0]
+                content = choice["text"] if "prompt" in payload else choice["message"]["content"]
+                return _THINK_RE.sub("", content).strip()
 
             except Exception as e:
                 logger.warning(f"TranslateGemma request failed (attempt {attempt + 1}): {e}")

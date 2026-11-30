@@ -7,7 +7,7 @@ import jobs
 import main
 from media_servers import configured_servers
 
-from conftest import (ARRIVAL, JELLYFIN_EPISODES, SAMPLE_SRT, SEVERANCE_S01E01,
+from conftest import (ARRIVAL, chunk_lines, JELLYFIN_EPISODES, SAMPLE_SRT, SEVERANCE_S01E01,
                       SEVERANCE_S01E02, badges_of, episodes_with_streams, jellyfin_subtitle_stream,
                       seasons_of, titles_with_streams)
 
@@ -730,7 +730,7 @@ def test_a_partly_failed_translation_fails_and_writes_nothing(library, llama, mo
 
     def flaky(url, headers=None, json=None, timeout=None):
         calls["n"] += 1
-        if "Goodbye" in json["messages"][0]["content"][0]["text"].split("INPUT:")[1]:
+        if "Goodbye" in chunk_lines(json):
             llama.status_code = 500
             try:
                 return original(url, headers=headers, json=json, timeout=timeout)
@@ -876,7 +876,7 @@ def test_a_chunk_whose_reply_has_no_usable_line_fails_the_job(library, llama, mo
 
     def garble_second(url, headers=None, json=None, timeout=None):
         response = original(url, headers=headers, json=json, timeout=timeout)
-        if "Goodbye" in json["messages"][0]["content"][0]["text"].split("INPUT:")[1]:
+        if "Goodbye" in chunk_lines(json):
             response._content = "Here is your translation, enjoy!"
         return response
     monkeypatch.setattr(translate_gemma.requests, "post", garble_second)
@@ -922,7 +922,10 @@ def test_a_show_whose_files_are_all_unmapped_is_reported_as_unmapped(library):
 
 
 def reply_with(monkeypatch, llama, rewrite):
+    """rewrite sees a whole reply, so no context lines are sent: each reply
+    holds only its own chunk's lines."""
     import translate_gemma
+    monkeypatch.setattr(main, "CONTEXT_LINES", 0)
     original = llama.post
 
     def patched(url, headers=None, json=None, timeout=None):
@@ -999,7 +1002,7 @@ def test_a_mostly_unanswered_job_names_the_model(library, llama, monkeypatch):
     original = llama.post
 
     def answer_first_only(url, headers=None, json=None, timeout=None):
-        if "Goodbye" in json["messages"][0]["content"][0]["text"].split("INPUT:")[1]:
+        if "Goodbye" in chunk_lines(json):
             llama.status_code = 500
             try:
                 return original(url, headers=headers, json=json, timeout=timeout)
@@ -1073,7 +1076,7 @@ def test_unanswered_and_unusable_chunks_are_both_reported(library, llama, monkey
     (library.movie / "Arrival.en.srt").write_text(three)
 
     def mixed(url, headers=None, json=None, timeout=None):
-        batch = json["messages"][0]["content"][0]["text"].split("INPUT:")[1]
+        batch = chunk_lines(json)
         if "Line 1" in batch:
             llama.status_code = 500
             try:
@@ -1129,7 +1132,7 @@ def test_an_unanswered_chunk_of_empty_cues_never_gives_a_negative_count(library,
     (library.movie / "Arrival.en.srt").write_text(blank_then_line)
 
     def first_unanswered(url, headers=None, json=None, timeout=None):
-        if "Hello" not in json["messages"][0]["content"][0]["text"].split("INPUT:")[1]:
+        if "Hello" not in chunk_lines(json):
             llama.status_code = 500
             try:
                 return original(url, headers=headers, json=json, timeout=timeout)

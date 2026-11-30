@@ -14,6 +14,7 @@ import pytest
 # the code defaults, never against a developer's shell or .env (and never
 # calls the real Gemini API).
 for _name in ("GEMINI_API_KEY", "GEMINI_MODEL", "TRANSLATOR_BACKEND",
+              "PARAGRAPH_GAP_MS", "PARAGRAPH_MAX_CHARS", "CONTEXT_LINES",
               "TRANSLATE_GEMMA_URL", "TRANSLATE_GEMMA_MODEL", "TRANSLATE_GEMMA_API_KEY"):
     os.environ.pop(_name, None)
 
@@ -49,12 +50,23 @@ class FakeResponse:
                 "index": 0,
                 "finish_reason": "stop",
                 "message": {"role": "assistant", "content": self._content},
+                "text": self._content,          # /v1/completions answers here
             }],
         }
 
 
+def chunk_lines(request_json):
+    """The `[ID] text` lines a llama-swap request asks to translate, without
+    the context lines sent before them."""
+    if "prompt" in request_json:               # TranslateGemma's hand-built prompt
+        text = request_json["prompt"].split(":\n\n\n", 1)[1].split("<end_of_turn>", 1)[0]
+        return text.split("\n\n")[-1]
+    return request_json["messages"][1]["content"].split("INPUT:", 1)[1]
+
+
 class FakeLlamaSwap:
-    """Stands in for llama-swap's /v1/chat/completions over HTTP.
+    """Stands in for llama-swap's /v1/completions (TranslateGemma) and
+    /v1/chat/completions (every other model) over HTTP.
 
     Answers each `[ID] text` input line with `[ID] <target_lang_code>: text`,
     so a test can see which language the request asked for."""
@@ -68,13 +80,12 @@ class FakeLlamaSwap:
         self.requests.append({"url": url, "json": json})
         if self.status_code != 200:
             return FakeResponse(self.status_code, "server error")
-        content = json["messages"][0]["content"]
-        if isinstance(content, list):          # TranslateGemma's structured request
-            body = content[0]["text"].split("INPUT:", 1)[1]
-            target = content[0]["target_lang_code"]
+        if "prompt" in json:                   # TranslateGemma: context lines and chunk lines
+            body = json["prompt"].split(":\n\n\n", 1)[1].split("<end_of_turn>", 1)[0]
+            target = re.search(r"\((\S+)\) translator", json["prompt"]).group(1)
         else:                                  # plain chat prompt: system names the language
-            body = json["messages"][1]["content"].split("INPUT:", 1)[1]
-            target = re.search(r"\((\S+)\)\.", content).group(1)
+            body = chunk_lines(json)
+            target = re.search(r"\((\S+)\)\.", json["messages"][0]["content"]).group(1)
         reply = "\n".join(f"[{i}] {target}: {t}" for i, t in _LINE_RE.findall(body))
         return FakeResponse(200, self.prefix + reply)
 

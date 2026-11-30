@@ -22,13 +22,19 @@ def test_a_non_translategemma_model_gets_a_chat_prompt_naming_the_language(media
     assert lines(media / "Movie.ja.srt")[0] == (500, 1500, "ja: Hello")
 
 
-def test_a_translategemma_model_gets_the_structured_request(media, llama):
+def test_a_translategemma_model_gets_its_own_prompt_with_no_instructions(media, llama):
     (media / "Movie.en.srt").write_text(SAMPLE_SRT)
 
     run_process_movie(media, target_lang="ja", translator=main.Translator("llama-swap", "TranslateGemma-4B"))
 
-    content = llama.requests[0]["json"]["messages"][0]["content"]
-    assert content[0]["target_lang_code"] == "ja" and content[0]["source_lang_code"] == "en"
+    request = llama.requests[0]
+    prompt = request["json"]["prompt"]
+    assert request["url"].endswith("/v1/completions")
+    assert prompt.startswith("<start_of_turn>user\nYou are a professional English (en) to Japanese (ja) translator.")
+    assert prompt.endswith("into Japanese:\n\n\n[0] Hello\n[1] Goodbye<end_of_turn>\n<start_of_turn>model\n")
+    assert "RULES" not in prompt and "CONTEXT" not in prompt
+    assert request["json"]["stop"] == ["<end_of_turn>"]
+    assert lines(media / "Movie.ja.srt")[0] == (500, 1500, "ja: Hello")
 
 
 def test_a_reasoning_models_think_block_is_dropped(media, llama):

@@ -4,6 +4,7 @@ import pysubs2
 from fastapi.testclient import TestClient
 
 import main
+import conftest
 from conftest import SAMPLE_SRT
 
 
@@ -33,7 +34,7 @@ def test_translating_uses_the_translategemma_model_from_env_by_default(media, ll
     translate(media)
 
     assert [r["json"]["model"] for r in llama.requests] == ["translatemgemma"]
-    assert llama.requests[0]["url"] == "http://localhost:8080/v1/chat/completions"
+    assert llama.requests[0]["url"] == "http://localhost:8080/v1/completions"
 
 
 def test_translating_a_single_english_subtitle_file(media, llama):
@@ -329,7 +330,8 @@ def test_translategemma_is_told_the_source_is_english(media, llama):
 
     translate(media)
 
-    assert llama.requests[0]["json"]["messages"][0]["content"][0]["source_lang_code"] == "en"
+    assert "professional English (en) to Traditional Chinese (Taiwan) (zh-TW) translator" in \
+        llama.requests[0]["json"]["prompt"]
 
 
 def test_nothing_is_saved_when_no_line_was_translated(media, llama):
@@ -339,3 +341,84 @@ def test_nothing_is_saved_when_no_line_was_translated(media, llama):
     run_process_movie(media, translator=main.Translator(backend="llama-swap", model="qwen3"))
 
     assert not (media / "Movie.zh-TW.srt").exists()
+
+
+def srt(*cues):
+    """An SRT of (start_seconds, end_seconds, text) cues."""
+    def ts(seconds):
+        return f"00:{int(seconds) // 60:02d}:{int(seconds) % 60:02d},{round(seconds % 1 * 1000):03d}"
+    return "".join(f"{n}\n{ts(a)} --> {ts(b)}\n{t}\n\n" for n, (a, b, t) in enumerate(cues, 1))
+
+
+def test_a_long_conversation_with_no_pause_is_one_request(media, llama):
+    # Five minutes of back-and-forth, 0.5 s between lines: one paragraph.
+    (media / "Movie.en.srt").write_text(srt(*[(i * 3, i * 3 + 2.5, f"Line {i}") for i in range(100)]))
+
+    translate(media)
+
+    assert len(llama.requests) == 1
+    assert len(lines(media / "Movie.zh-TW.srt")) == 100
+
+
+def test_a_pause_between_paragraphs_starts_a_new_request(media, llama):
+    (media / "Movie.en.srt").write_text(srt((1, 2, "Hi."), (2.5, 3.5, "Hey."), (10, 11, "Later.")))
+
+    translate(media)
+
+    assert [conftest.chunk_lines(r["json"]).split() for r in llama.requests] == [
+        ["[0]", "Hi.", "[1]", "Hey."], ["[2]", "Later."]]
+
+
+def test_a_paragraph_too_long_for_one_request_is_cut_at_its_longest_pause(media, llama, monkeypatch):
+    monkeypatch.setattr(main, "MAX_CHUNK_CHARS", 30)
+    monkeypatch.setattr(main, "CONTEXT_LINES", 0)
+    # Gaps 0.5, 1.5, 0.5 s: the cut falls before line 2.
+    (media / "Movie.en.srt").write_text(srt((0, 1, "Line zero"), (1.5, 2.5, "Line one"),
+                                            (4, 5, "Line two"), (5.5, 6.5, "Line three")))
+
+    translate(media)
+
+    assert [conftest.chunk_lines(r["json"]).strip() for r in llama.requests] == [
+        "[0] Line zero\n[1] Line one", "[2] Line two\n[3] Line three"]
+
+
+def test_translategemma_gets_the_english_lines_before_the_paragraph(media, llama):
+    (media / "Movie.en.srt").write_text(srt((1, 2, "Where is he?"), (2.5, 3.5, "Upstairs."),
+                                            (10, 11, "Him?")))
+
+    translate(media)
+
+    prompt = llama.requests[1]["json"]["prompt"]
+    assert prompt.endswith(":\n\n\n[0] Where is he?\n[1] Upstairs.\n\n[2] Him?<end_of_turn>\n<start_of_turn>model\n")
+    # The context lines' own translations never replace the first paragraph's.
+    assert [t for _, _, t in lines(media / "Movie.zh-TW.srt")] == [
+        "zh-TW: Where is he?", "zh-TW: Upstairs.", "zh-TW: Him?"]
+
+
+def test_only_the_last_few_lines_with_text_are_sent_as_context(media, llama, monkeypatch):
+    monkeypatch.setattr(main, "CONTEXT_LINES", 2)
+    (media / "Movie.en.srt").write_text(srt((1, 2, "One."), (2.5, 3.5, "Two."), (4, 5, "Three."),
+                                            (5.5, 6, "<i></i>"), (20, 21, "Four.")))
+
+    translate(media)
+
+    assert ":\n\n\n[1] Two.\n[2] Three.\n\n[4] Four.<end_of_turn>" in llama.requests[1]["json"]["prompt"]
+
+
+def test_a_chat_model_gets_the_previous_lines_as_context_only(media, llama):
+    (media / "Movie.en.srt").write_text(srt((1, 2, "Where is he?"), (10, 11, "Him?")))
+
+    run_process_movie(media, translator=main.Translator("llama-swap", "qwen3-14b"))
+
+    user = llama.requests[1]["json"]["messages"][1]["content"]
+    assert user == "PREVIOUS LINES (context only, do not translate):\n[0] Where is he?\n\nINPUT:\n[1] Him?"
+
+
+def test_gemini_gets_the_previous_lines_as_context_only(media, gemini):
+    (media / "Movie.en.srt").write_text(srt((1, 2, "Where is he?"), (10, 11, "Him?")))
+
+    run_process_movie(media, translator=main.Translator("gemini", "gemini-2.5-flash-lite"))
+
+    previous, batch = gemini.prompts[1].split("INPUT:")
+    assert previous.rstrip().endswith("PREVIOUS LINES (context only, do not translate):\n[0] Where is he?")
+    assert batch.strip() == "[1] Him?"
