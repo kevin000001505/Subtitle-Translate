@@ -7,11 +7,37 @@ with one async HTTP client over the ASGI app, so every request shares one event
 loop as in production. See the stalled media folder harness in conftest.
 """
 import asyncio
+import os
+import re
 
 import main
 from conftest import (REQUEST_DEADLINE_SECONDS, SCENARIO_DEADLINE_SECONDS, asgi_client,
                       backend_answers_while, badges_of, jellyfin_lists_a_sidecar_for_the_movie_and_one_episode,
                       media_folder_is_stuck, request_within, run_scenario, seasons_of)
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# What the last page deadline left behind, and the files that carried it. #38 removed
+# the deadline, so every one of these names must stay out of every one of these files.
+REMOVED_WITH_THE_PAGE_DEADLINE = ("MEDIA_FOLDER_TIMEOUT_SECONDS", "media_folder_or_503",
+                                  "local_roots")
+FILES_WITHOUT_THE_PAGE_DEADLINE = ("main.py", "media_servers.py", "jobs.py",
+                                        "docker-compose.yml", "docker-compose.override.yml",
+                                        ".env.example", "README.md", "GLOSSARY.md")
+
+
+def read(*parts) -> str:
+    with open(os.path.join(ROOT, *parts)) as handle:
+        return handle.read()
+
+
+def glossary_entry(term) -> str:
+    """One GLOSSARY.md entry as plain text: the **bold** markers go, so a test can
+    read a phrase as the sentence it says."""
+    for block in read("GLOSSARY.md").split("\n\n"):
+        if block.startswith(f"**{term}**"):
+            return block.replace("**", "")
+    raise AssertionError(f"GLOSSARY.md has no **{term}** entry")
 
 
 # What the library page answers out of Jellyfin's listing: the movie and one
@@ -20,6 +46,41 @@ from conftest import (REQUEST_DEADLINE_SECONDS, SCENARIO_DEADLINE_SECONDS, asgi_
 # folder.
 LIBRARY_BADGES = {"Arrival": ("done", None, None), "Elsewhere": ("unmapped", None, None),
                   "Severance": ("partial", 1, 2)}
+
+
+def test_no_setting_or_helper_from_the_page_deadline_remains():
+    """Stories 6, 15, 16, 23: no page waits for the media folder, so no page has a
+    media-folder deadline, and the setting that configured that deadline goes.
+
+    A value nothing reads is a value an operator sets for nothing. It goes from the
+    code, docker-compose.yml, .env.example and the README together with the wrapper
+    it configured and the two helpers only that wrapper used: the Jellyfin client's
+    media-folder property, which only named that folder in a 503, and the path map's
+    local-roots helper, which only that property used."""
+    for name in FILES_WITHOUT_THE_PAGE_DEADLINE:
+        text = read(name)
+        for leftover in REMOVED_WITH_THE_PAGE_DEADLINE:
+            assert leftover not in text, f"{name} still names {leftover}"
+        if name.endswith(".py"):
+            # A media-folder property on the media server is how that 503 named the
+            # folder; no code asks the server for the folder any more.
+            assert not re.search(r"\bmedia_folder\b", text), name
+
+
+def test_the_glossary_says_a_badge_never_comes_from_the_media_folder():
+    """Stories 6, 15, 16: a badge is answered from the media server's listings and
+    the job queue, and the media pool is no longer something a page waits in.
+
+    These two entries are what an agent or operator reads first, so they carry the
+    rule the pages now follow."""
+    badge = glossary_entry("Badge")
+    assert "listed sidecar" in badge, badge
+    assert "job queue" in badge, badge
+    assert "no file in the media folder" in badge, badge
+
+    media_pool = glossary_entry("Media pool")
+    assert "503" not in media_pool, media_pool
+    assert re.search(r"No page (asks|waits)", media_pool), media_pool
 
 
 def test_the_library_page_answers_with_its_badges_while_the_media_folder_is_stalled(media_stall, library):

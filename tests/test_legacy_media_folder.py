@@ -5,9 +5,9 @@ media folder. Production mounts it as a hard NFS mount, so a file check or a
 subtitle read there can wait forever and never fails by itself. They do that
 work in the media folder's own threads, so a request or a queued path that is
 stuck there leaves /config, /jobs, /models and the posters answering, and each
-flow still finishes with its usual response once the folder answers again. A
-media-folder timeout belongs to the pages that must answer a browser: a legacy
-flow has none, and waits as long as the folder takes.
+flow still finishes with its usual response once the folder answers again. No flow
+has a media-folder deadline — #38 removed the last one a page had — so a legacy flow
+waits as long as the folder takes.
 
 See the stalled media folder harness in conftest.
 """
