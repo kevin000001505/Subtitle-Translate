@@ -239,13 +239,19 @@ def test_a_finished_translate_job_counts_on_the_show_card_and_the_show_page(libr
     names a zh-TW sidecar for that episode. The file the job wrote is removed from
     the media folder, so the job queue is the only evidence left, and both pages
     answer from it: the card counts 1 of 2 episodes done, and the show page reads the
-    episode done."""
+    episode done. Clearing the finished jobs ends that record, and both pages answer
+    missing again."""
     queue(library, items=[{"kind": "episode", "id": "e1", "show_id": "s1"}])
     run_all()
     (library.show / "S01E01.zh-TW.srt").unlink()
 
     assert statuses(library)["Severance"] == ("partial", 1, 2)
     assert show_page(library) == {"e1": "done", "e2": "missing", "e3": "unavailable"}
+
+    library.client.delete("/jobs/finished")
+
+    assert statuses(library)["Severance"] == ("missing", 0, 2)
+    assert show_page(library) == {"e1": "missing", "e2": "missing", "e3": "unavailable"}
 
 
 def test_a_queued_or_running_job_shows_running_ahead_of_a_finished_one(library):
