@@ -4,6 +4,16 @@ A self-hosted service that fetches subtitles from media servers and translates t
 
 ## Language
 
+**Subtitle Translate**:
+The service as a whole: the frontend and backend containers, the job queue and the
+media-server integrations.
+_Avoid_: ai-subtitle, AI Subtitle, the translator
+
+**Model picker**:
+The control that names the model a translate job runs on, offering what llama-swap
+serves plus Gemini when it is configured.
+_Avoid_: llm-manager, LLM manager, model manager, model list
+
 **Frontend service**:
 The nginx container that serves the web UI and proxies `/api/` requests to the backend.
 _Avoid_: UI server, web server
@@ -79,3 +89,52 @@ _Avoid_: temp file, half-written subtitle
 **Extraction phase**:
 What a translate job's message says while ffmpeg reads the video for its **English source**: `Extracting the English subtitle from the video`, then the same with `(NN%)` as ffmpeg reports how far it has read. A job writes no `progress` number while it extracts, so a progress number always means translation. The message is cleared when the lookup ends. A video that names no duration gets no percentage.
 _Avoid_: extracting status, ffmpeg progress
+
+
+## Planned language: benchmark and library index
+
+These terms name concepts that are designed but not yet built. Unlike the entries
+above, nothing here describes how the service behaves today.
+
+**Library index**:
+The stored copy of a media server's listings that the pages read, refreshed on a
+schedule, so opening a page never waits on the media server.
+_Avoid_: library cache, Jellyfin cache, snapshot
+
+**Benchmark run**:
+One comparison of chosen models over chosen test cases, at a single fixed sample of
+paragraphs.
+_Avoid_: evaluation, experiment, test run
+
+**Test case**:
+A registered title or episode together with the source and target language it is
+registered for, and a snapshot of its reference subtitle.
+_Avoid_: test pair, fixture, sample
+
+**Reference subtitle**:
+The target-language subtitle a benchmark run scores against, copied and hashed when
+its test case is registered. It is never a subtitle this service wrote.
+_Avoid_: ground truth, gold subtitle, target subtitle
+
+**Source subtitle**:
+The subtitle a benchmark run translates from, in whatever language its test case
+names. Distinct from the **English source**, which only a translate job has.
+_Avoid_: input subtitle, original subtitle
+
+**Coverage**:
+The share of a test case's sampled paragraphs that have an overlapping reference
+cue; a pair below the threshold is refused at registration.
+_Avoid_: overlap, alignment score, match rate
+
+**Contract failure**:
+A model reply that does not carry back the lines it was given, or that returns the
+source untranslated. Counted and reported beside a model's score, never folded
+into it.
+_Avoid_: parse error, bad output, malformed response
+
+## Relationships
+
+- A **benchmark run** scores many models against many **test cases**
+- A **test case** pairs one **source subtitle** with one **reference subtitle**
+- Registering a show creates one **test case** per episode that has both subtitles
+- A **benchmark run** writes no subtitle file, so it never produces a **listed sidecar**
