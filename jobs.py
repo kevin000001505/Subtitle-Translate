@@ -7,9 +7,23 @@ never lost silently.
 import json
 import sqlite3
 import time
+from dataclasses import dataclass
 
 ACTIVE = ("queued", "running")
-_ACTIVE_SQL = "status IN ('queued', 'running')"
+_ACTIVE_SQL = f"status IN {ACTIVE}"
+_TRANSLATED_STATUSES = ("done", "skipped")
+
+
+@dataclass(frozen=True)
+class BadgeTargets:
+    """What the job queue answers for a badge, as data: (video_path, target_lang) sets.
+
+    active - a job queued or running for that title and language: the badge answers
+    running. translated - a translate job that finished for it: the badge answers
+    done, before the media server has rescanned the item. A badge takes this one
+    value, so the two sets cannot be swapped or reach the rule apart."""
+    active: set[tuple[str, str]]
+    translated: set[tuple[str, str]]
 
 _COLUMNS = ("id", "op", "server", "item_id", "title", "video_path", "target_lang",
             "backend", "model", "overwrite", "params", "status", "progress",
@@ -113,25 +127,26 @@ def recent(db_file, limit=100) -> list[dict]:
         return [_row(r) for r in active] + [_row(r) for r in done]
 
 
-def active_targets(db_file) -> set[tuple[str, str]]:
-    """(video_path, target_lang) of every queued or running job, for badges."""
+def badge_targets(db_file) -> BadgeTargets:
+    """What the job queue answers for every badge, in one read.
+
+    One read per page request, next to the library cache, so a job that finished
+    after the cache was filled still answers. A translate job that finished wrote
+    its sidecar; one that skipped found a sidecar already there. Either way the
+    title is translated, even while the media server still lists its old view of
+    the item. Only a translate job counts, and only one that translated: a
+    finished shift or sync job changed a subtitle that was already there, and a
+    failed job saved nothing."""
     with _connect(db_file) as conn:
-        rows = conn.execute(f"SELECT video_path, target_lang FROM jobs WHERE {_ACTIVE_SQL}").fetchall()
-        return {(r["video_path"], r["target_lang"]) for r in rows}
-
-
-def finished_translate_targets(db_file) -> set[tuple[str, str]]:
-    """(video_path, target_lang) of every translate job that finished, for badges.
-
-    A translate job that finished wrote its sidecar; one that skipped found a
-    sidecar already there. Either way the title is translated, even while the media
-    server still lists its old view of the item. Only a translate job counts: a
-    finished shift or sync job changed a subtitle that was already there and
-    translated nothing."""
-    with _connect(db_file) as conn:
-        rows = conn.execute("SELECT video_path, target_lang FROM jobs"
-                            " WHERE op = 'translate' AND status IN ('done', 'skipped')").fetchall()
-        return {(r["video_path"], r["target_lang"]) for r in rows}
+        rows = conn.execute("SELECT video_path, target_lang, op, status FROM jobs").fetchall()
+    active, translated = set(), set()
+    for r in rows:
+        pair = (r["video_path"], r["target_lang"])
+        if r["status"] in ACTIVE:
+            active.add(pair)
+        elif r["op"] == "translate" and r["status"] in _TRANSLATED_STATUSES:
+            translated.add(pair)
+    return BadgeTargets(active, translated)
 
 
 def clear_finished(db_file):

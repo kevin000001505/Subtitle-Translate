@@ -258,8 +258,9 @@ def test_a_queued_or_running_job_shows_running_ahead_of_a_finished_one(library):
     """The movie is translated for zh-TW, and a second job for the same title and
     language is queued on another model: the badge says running, not done. On the
     show, the finished episode still counts as done while a queued episode keeps the
-    card running. A queued job for another language does not touch this language's
-    badge."""
+    card running. The two language badges answer separately: the queued ja job makes
+    the movie running for ja, and leaves the show - whose finished and queued jobs
+    are all zh-TW - missing for ja."""
     queue(library, items=[{"kind": "movie", "id": "m1"}, {"kind": "episode", "id": "e1", "show_id": "s1"}])
     run_all()
     queue(library, model="qwen3-14b", items=[{"kind": "movie", "id": "m1"}])
@@ -270,6 +271,7 @@ def test_a_queued_or_running_job_shows_running_ahead_of_a_finished_one(library):
     assert statuses(library)["Severance"] == ("running", 1, 2)
     assert show_page(library) == {"e1": "done", "e2": "running", "e3": "unavailable"}
     assert statuses(library, "ja")["Arrival"][0] == "running"
+    assert statuses(library, "ja")["Severance"] == ("missing", 0, 2)
 
 
 def test_only_translate_jobs_mark_a_badge_done(library, monkeypatch):
@@ -288,11 +290,24 @@ def test_only_translate_jobs_mark_a_badge_done(library, monkeypatch):
     assert statuses(library, "ja")["Arrival"][0] == "missing"
 
 
+def test_a_failed_translate_job_does_not_mark_the_movie_done(library):
+    """The job is a translate job, and it finished, but it failed: no sidecar was
+    saved, so the movie is not translated. A badge that read every job that left the
+    active set would answer done and hide the movie from the viewer until somebody
+    clears the finished jobs."""
+    (library.movie / "Arrival.mkv").unlink()      # no video to translate, so the job fails
+    queue(library, items=[{"kind": "movie", "id": "m1"}])
+    run_all()
+
+    assert library.client.get("/jobs").json()["jobs"][0]["status"] == "failed"
+    assert statuses(library)["Arrival"][0] == "missing"
+
+
 def test_a_job_finished_after_the_first_load_shows_done_on_a_repeat_load(library):
     """The listings are cached for LIBRARY_TTL_SECONDS, and a cached listing must not
-    hide a translation that finished after it was filled: both job reads happen per
-    request, next to the cache, so the repeat load answers done and asks Jellyfin for
-    nothing new."""
+    hide a translation that finished after it was filled: the job queue's record is
+    read per request, next to the cache, so the repeat load answers done and asks
+    Jellyfin for nothing new."""
     assert statuses(library)["Arrival"][0] == "missing"       # this load fills the library cache
     lookups = jellyfin_title_lookups(library)
 

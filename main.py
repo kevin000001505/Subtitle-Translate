@@ -1132,25 +1132,25 @@ async def _library(name: str, refresh: bool = False):
     return titles, episodes
 
 
-def _subtitle_status(item, lang, active, finished, known_sidecars) -> str:
+def _subtitle_status(item, lang, targets, known_sidecars) -> str:
     """done / missing / running for a movie or episode with a reachable file;
     unmapped when the server reports a path no path-map rule covers;
     unavailable when there is no file at all.
 
-    The rule decides from data alone: the item, the chosen language, the active job
-    targets, the translate jobs that finished, and the sidecar subtitles known for
-    that item. It reads no file system and no media server itself; the caller is
-    where the known sidecars come from, and only the caller changes when their
-    source does. An active job answers running ahead of any done. A translate job
-    that finished - done, or skipped because the sidecar was already there - answers
+    The rule decides from data alone: the item, the chosen language, the job
+    queue's record, and the sidecar subtitles known for that item. It reads no
+    file system and no media server itself; the caller is where the known sidecars
+    come from, and only the caller changes when their source does. A job that is
+    queued or running answers running ahead of any done. A translate job that
+    finished - done, or skipped because the sidecar was already there - answers
     done whatever the known sidecars say, because the media server has not rescanned
     the item the job wrote."""
     path = item.path
     if not path:
         return "unmapped" if item.unmapped else "unavailable"
-    if (path, lang) in active:
+    if (path, lang) in targets.active:
         return "running"
-    if (path, lang) in finished:
+    if (path, lang) in targets.translated:
         return "done"
     return "done" if _sidecar_subtitle_for(item, lang) in known_sidecars else "missing"
 
@@ -1166,13 +1166,13 @@ def _sidecar_subtitle_for(item, lang) -> str | None:
     return sidecar_subtitle_path(item.path, lang) if item.path else None
 
 
-def _badge_statuses(items, lang, active, finished, known_sidecars) -> list[str]:
+def _badge_statuses(items, lang, targets, known_sidecars) -> list[str]:
     """The badge of every item, in the given order, each item from its own known
     sidecar subtitles.
 
     One set per item, at the same position as the item. No file system access:
     the caller collected the evidence."""
-    return [_subtitle_status(item, lang, active, finished, sidecars)
+    return [_subtitle_status(item, lang, targets, sidecars)
             for item, sidecars in zip(items, known_sidecars, strict=True)]
 
 
@@ -1192,27 +1192,28 @@ def _sidecar_subtitles_on_disk(items, lang) -> list[set[str]]:
     return known
 
 
-async def _badge_statuses_from_media_folder(server, items, lang, active, finished) -> list[str]:
+async def _badge_statuses_from_media_folder(server, items, lang, targets) -> list[str]:
     """Each item's badge, in the given order, from the media folder.
 
     It collects the evidence with one batch of media-folder checks — in the media
     pool, under the page's deadline, 503 naming the media folder when the folder
-    gives no answer — and hands it to the rule as data. Only the show page calls
-    it; the library page reads the badges from the server's own listings."""
+    gives no answer — and hands it to the rule as data, next to the job queue's
+    record the caller read. Only the show page calls it; the library page reads the
+    badges from the server's own listings."""
     known_sidecars = await media_folder_or_503(server.media_folder, _sidecar_subtitles_on_disk,
                                                items, lang)
-    return _badge_statuses(items, lang, active, finished, known_sidecars)
+    return _badge_statuses(items, lang, targets, known_sidecars)
 
 
-def _badge_statuses_from_server_listings(items, lang, active, finished) -> list[str]:
+def _badge_statuses_from_server_listings(items, lang, targets) -> list[str]:
     """Each item's badge, in the given order, from the sidecar subtitles the media
     server listed with that item.
 
-    No media-folder check, and no extra call: the evidence came in the listing the
-    page already made, and the library cache holds it with the rest of that
-    listing. A path the server named outside the path map never reached the set,
-    so it cannot make an item done."""
-    return _badge_statuses(items, lang, active, finished, [item.subtitle_paths for item in items])
+    No media-folder check, and no extra call for the sidecars: the evidence came in
+    the listing the page already made, and the library cache holds it with the rest
+    of that listing. A path the server named outside the path map never reached the
+    set, so it cannot make an item done."""
+    return _badge_statuses(items, lang, targets, [item.subtitle_paths for item in items])
 
 
 def _badge_order(titles, episodes_by_show) -> list:
@@ -1279,10 +1280,9 @@ async def models_endpoint():
 @app.get("/library/{server_name}")
 async def library_endpoint(server_name: str, lang: LangCode = DEFAULT_TARGET_LANG, refresh: bool = False):
     titles, episodes_by_show = await _library(server_name, refresh)   # _library answers 404 for an unknown server
-    active = jobs.active_targets(DB_FILE)
-    finished = jobs.finished_translate_targets(DB_FILE)
+    targets = jobs.badge_targets(DB_FILE)   # per request, after the cache, so a job that finished since still answers
     order = _badge_order(titles, episodes_by_show)
-    badges = iter(_badge_statuses_from_server_listings(order, lang, active, finished))
+    badges = iter(_badge_statuses_from_server_listings(order, lang, targets))
     result = []
     for title in titles:
         entry = {"id": title.id, "kind": title.kind, "name": title.name, "year": title.year,
@@ -1305,9 +1305,8 @@ async def show_endpoint(server_name: str, show_id: str, lang: LangCode = DEFAULT
         episodes = await in_lookup_pool(server.episodes, show_id)
     except MediaServerError as e:
         raise HTTPException(502, str(e))
-    active = jobs.active_targets(DB_FILE)
-    finished = jobs.finished_translate_targets(DB_FILE)
-    statuses = await _badge_statuses_from_media_folder(server, episodes, lang, active, finished)
+    targets = jobs.badge_targets(DB_FILE)
+    statuses = await _badge_statuses_from_media_folder(server, episodes, lang, targets)
     seasons: dict[int, list] = {}
     for e, status in zip(episodes, statuses):
         seasons.setdefault(e.season, []).append({
