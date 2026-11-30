@@ -1,5 +1,4 @@
 import asyncio
-import subprocess
 
 import pysubs2
 from fastapi.testclient import TestClient
@@ -296,12 +295,11 @@ def test_a_finished_shift_job_stays_in_the_job_list_and_marks_no_badge_done(libr
     assert statuses(library)["Arrival"][0] == "missing"
 
 
-def test_only_translate_jobs_mark_a_badge_done(library, monkeypatch):
+def test_only_translate_jobs_mark_a_badge_done(library, ffsubsync):
     """A finished sync job acts on the same video and language as a translate job
     would, and it did not translate anything. The sidecar is on the media folder,
     but the library page reads the listing, which names no ja sidecar, and this job
     is not a translation: the badge stays missing."""
-    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", ""))
     (library.movie / "Arrival.ja.srt").write_text(SAMPLE_SRT)
 
     queue(library, op="sync", lang="ja", items=[{"kind": "movie", "id": "m1"}])
@@ -427,16 +425,15 @@ def test_a_translate_job_that_skipped_still_refreshes_the_item_in_jellyfin(libra
     assert ("POST", "/Items/m1/Refresh") in [(c["method"], c["path"]) for c in library.http.calls]
 
 
-def test_a_job_that_wrote_nothing_asks_jellyfin_for_no_rescan(library, monkeypatch):
+def test_a_job_that_wrote_nothing_asks_jellyfin_for_no_rescan(library, ffsubsync):
     """No zh-TW sidecar exists, so the sync job skips and changes nothing: the item
     needs no rescan. A translate job that skips is the other case - there a sidecar
     really is on the media folder, and Jellyfin may never have listed it."""
-    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", ""))
-
     queue(library, op="sync", items=[{"kind": "movie", "id": "m1"}])
     run_all()
 
     assert library.client.get("/jobs").json()["jobs"][0]["status"] == "skipped"
+    assert not ffsubsync, "a sync job that skipped still aligned something"
     assert ("POST", "/Items/m1/Refresh") not in [(c["method"], c["path"]) for c in library.http.calls]
 
 
@@ -516,32 +513,39 @@ def test_a_job_running_at_restart_is_marked_failed(library):
 
 def test_a_shift_job_queued_before_the_upgrade_is_marked_failed_when_the_queue_starts(library):
     """Story 3: a shift job queued before Shift timing was removed cannot run - the
-    worker has no runner for it. When the job queue starts, it ends failed with the
-    reason, and the translate job queued behind it runs as usual."""
-    jobs.add(main.DB_FILE, op="shift", video_path=str(library.movie / "Arrival.mkv"),
-             target_lang="zh-TW", title="Arrival", server="jellyfin", item_id="m1",
-             params={"offset_ms": 1000})
+    job runner table has no runner for it. It never reaches the worker: the job queue
+    marks every queued shift job failed when it starts, so the translate job queued
+    behind them runs as usual."""
+    # No request can queue a shift job any more. The only way to get one is the row
+    # an earlier version wrote, for a movie and for an episode.
+    for path, title, lang in ((library.movie / "Arrival.mkv", "Arrival", "zh-TW"),
+                              (library.show / "S01E01.mkv", "Severance S01E01", "ko")):
+        jobs.add(main.DB_FILE, op="shift", video_path=str(path), target_lang=lang,
+                 title=title, server="jellyfin", item_id="m1", params={"offset_ms": 1000})
     queue(library, items=[{"kind": "movie", "id": "m1"}])
 
     jobs.init(main.DB_FILE)          # the job queue starts
 
-    assert {j["op"]: (j["status"], j["message"]) for j in library.client.get("/jobs").json()["jobs"]} == \
-        {"shift": ("failed", "Shift timing was removed"), "translate": ("queued", "")}
+    assert sorted((j["op"], j["title"], j["status"], j["message"])
+                  for j in library.client.get("/jobs").json()["jobs"]) == [
+        ("shift", "Arrival", "failed", "Shift timing was removed"),
+        ("shift", "Severance S01E01", "failed", "Shift timing was removed"),
+        ("translate", "Arrival", "queued", "")]
 
     run_all()
 
-    finished = {j["op"]: j for j in library.client.get("/jobs").json()["jobs"]}
-    assert (finished["translate"]["status"], finished["translate"]["message"]) == \
-        ("done", "Wrote Arrival.zh-TW.srt")
-    assert finished["shift"]["status"] == "failed"
+    finished = {(j["op"], j["title"]): (j["status"], j["message"])
+                for j in library.client.get("/jobs").json()["jobs"]}
+    assert finished[("translate", "Arrival")] == ("done", "Wrote Arrival.zh-TW.srt")
+    assert finished[("shift", "Arrival")] == ("failed", "Shift timing was removed")
+    assert finished[("shift", "Severance S01E01")] == ("failed", "Shift timing was removed")
     assert [s.text for s in pysubs2.load(str(library.movie / "Arrival.zh-TW.srt"))] == \
         ["zh-TW: Hello", "zh-TW: Goodbye"]
 
 
-def test_sync_jobs_act_on_the_chosen_language(library, monkeypatch):
-    calls = []
-    monkeypatch.setattr(subprocess, "run",
-                        lambda cmd, **kw: calls.append(cmd) or subprocess.CompletedProcess(cmd, 0, "", ""))
+def test_sync_jobs_act_on_the_chosen_language(library, ffsubsync):
+    """Each sync job acts on the language the request named: the ja job aligns the
+    ja sidecar, and the ko job finds no ko sidecar to align and says so."""
     (library.movie / "Arrival.ja.srt").write_text(SAMPLE_SRT)
 
     queue(library, op="sync", lang="ja", items=[{"kind": "movie", "id": "m1"}])
@@ -549,8 +553,10 @@ def test_sync_jobs_act_on_the_chosen_language(library, monkeypatch):
     run_all()
 
     ja, en = str(library.movie / "Arrival.ja.srt"), str(library.movie / "Arrival.en.srt")
-    assert calls == [["ffsubsync", en, "-i", ja, "-o", ja]]
-    assert [j["status"] for j in library.client.get("/jobs").json()["jobs"]] == ["skipped", "done"]
+    assert ffsubsync == [["ffsubsync", en, "-i", ja, "-o", ja]]
+    assert [(j["target_lang"], j["status"], j["message"]) for j in library.client.get("/jobs").json()["jobs"]] \
+        == [("ko", "skipped", "No Arrival.ko.srt to sync"),
+            ("ja", "done", "Synced against the English subtitle")]
 
 
 def test_models_list_llama_swap_and_gemini(library, monkeypatch, gemini):
