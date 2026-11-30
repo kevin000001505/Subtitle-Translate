@@ -229,6 +229,20 @@ def test_a_translate_job_that_skipped_an_existing_sidecar_marks_the_movie_done(l
     assert statuses(library)["Arrival"][0] == "done"
 
 
+def test_a_finished_translate_job_counts_on_the_show_card_and_the_show_page(library):
+    """The episode's job finished, and Jellyfin has not rescanned it: neither listing
+    names a zh-TW sidecar for that episode. The file the job wrote is removed from
+    the media folder, so the job queue is the only evidence left, and both pages
+    answer from it: the card counts 1 of 2 episodes done, and the show page reads the
+    episode done."""
+    queue(library, items=[{"kind": "episode", "id": "e1", "show_id": "s1"}])
+    run_all()
+    (library.show / "S01E01.zh-TW.srt").unlink()
+
+    assert statuses(library)["Severance"] == ("partial", 1, 2)
+    assert show_page(library) == {"e1": "done", "e2": "missing", "e3": "unavailable"}
+
+
 def test_switching_the_language_changes_the_badges_without_a_new_server_lookup(library):
     """The listings carry the subtitle paths, and the library cache holds them with
     the rest of the listing: a language switch re-answers the badges out of the
@@ -285,6 +299,33 @@ def test_queued_movie_is_translated_and_refreshed_in_the_server(library):
     job = library.client.get("/jobs").json()["jobs"][0]
     assert (job["status"], job["progress"], job["title"]) == ("done", 100, "Arrival")
     assert ("POST", "/Items/m1/Refresh") in [(c["method"], c["path"]) for c in library.http.calls]
+
+
+def test_a_translate_job_that_skipped_still_refreshes_the_item_in_jellyfin(library):
+    """The sidecar was already on the media folder, so the job wrote nothing. Jellyfin
+    has never seen that file, so the item still needs the refresh a done job asks
+    for - otherwise the badge would have nothing to fall back to once the finished
+    jobs are cleared."""
+    (library.movie / "Arrival.zh-TW.srt").write_text("keep me")
+
+    queue(library, items=[{"kind": "movie", "id": "m1"}])
+    run_all()
+
+    assert library.client.get("/jobs").json()["jobs"][0]["status"] == "skipped"
+    assert ("POST", "/Items/m1/Refresh") in [(c["method"], c["path"]) for c in library.http.calls]
+
+
+def test_a_job_that_wrote_nothing_asks_jellyfin_for_no_rescan(library, monkeypatch):
+    """No zh-TW sidecar exists, so the shift job skips and changes nothing: the item
+    needs no rescan. A translate job that skips is the other case - there a sidecar
+    really is on the media folder, and Jellyfin may never have listed it."""
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", ""))
+
+    queue(library, op="shift", items=[{"kind": "movie", "id": "m1"}])
+    run_all()
+
+    assert library.client.get("/jobs").json()["jobs"][0]["status"] == "skipped"
+    assert ("POST", "/Items/m1/Refresh") not in [(c["method"], c["path"]) for c in library.http.calls]
 
 
 def test_the_same_movie_is_not_queued_twice(library):

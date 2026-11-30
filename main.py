@@ -1074,7 +1074,12 @@ async def run_next_job() -> bool:
         status, message = "failed", f"Error: {e}"
 
     server = SERVERS.get(job["server"] or "")
-    if status == "done" and server and job["item_id"]:
+    # A done job wrote a sidecar; a translate job that skipped found one already on the
+    # media folder. Either way the file may be new to the media server, so the item
+    # needs the refresh that keeps a badge true after the queue clears its finished
+    # jobs. A shift or sync job that skipped changed nothing, so it asks for none.
+    needs_rescan = status == "done" or (status == "skipped" and job["op"] == "translate")
+    if needs_rescan and server and job["item_id"]:
         try:
             await in_lookup_pool(server.refresh, job["item_id"])
         except Exception as e:
