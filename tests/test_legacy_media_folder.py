@@ -18,7 +18,7 @@ import subprocess
 import pysubs2
 
 import main
-from conftest import (SAMPLE_SRT, REQUEST_DEADLINE_SECONDS, asgi_client, backend_answers_while,
+from conftest import (MEDIA_WAIT_SECONDS, SAMPLE_SRT, REQUEST_DEADLINE_SECONDS, asgi_client, backend_answers_while,
                       media_folder_is_stuck, request_within, run_scenario)
 
 
@@ -50,12 +50,11 @@ def test_the_backend_answers_while_a_legacy_shift_waits_for_the_media_folder(med
     assert [s.start for s in pysubs2.load(str(target))] == [2000, 4000]
 
 
-def test_a_legacy_shift_keeps_waiting_past_the_time_a_page_waits_for_the_media_folder(
-        media_stall, library, short_media_wait):
-    """The media-folder timeout is the pages' (the library page, a show page). A
-    legacy request has none: it is still waiting long after a page would have
-    answered 503, and it answers with its usual body once the folder does, not
-    with an error."""
+def test_a_legacy_shift_keeps_waiting_longer_than_any_page_waits(media_stall, library):
+    """No library page waits for the media folder any more, so no page deadline is
+    a legacy request's deadline: this shift is still waiting past MEDIA_WAIT_SECONDS,
+    a fixed test wait longer than any page used to wait, and it answers with its
+    usual body once the folder does, not with an error."""
     target = library.movie / "Arrival.zh-TW.srt"
     target.write_text(SAMPLE_SRT)
     media_stall.stall()
@@ -66,8 +65,8 @@ def test_a_legacy_shift_keeps_waiting_past_the_time_a_page_waits_for_the_media_f
                                                     json={"path": str(target), "offset_ms": 1000}))
             assert await media_folder_is_stuck(media_stall), "the shift never reached the media folder"
 
-            try:                                    # a page would have given up by now
-                await asyncio.wait_for(asyncio.shield(shift), 3 * short_media_wait)
+            try:                                    # no page waits this long any more
+                await asyncio.wait_for(asyncio.shield(shift), MEDIA_WAIT_SECONDS)
                 raise AssertionError("the legacy shift answered while the media folder was stalled")
             except TimeoutError:
                 pass

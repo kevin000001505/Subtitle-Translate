@@ -7,12 +7,11 @@ with one async HTTP client over the ASGI app, so every request shares one event
 loop as in production. See the stalled media folder harness in conftest.
 """
 import asyncio
-import logging
 
 import main
 from conftest import (REQUEST_DEADLINE_SECONDS, SCENARIO_DEADLINE_SECONDS, asgi_client,
                       backend_answers_while, badges_of, jellyfin_lists_a_sidecar_for_the_movie_and_one_episode,
-                      media_folder_is_stuck, request_within, run_scenario)
+                      media_folder_is_stuck, request_within, run_scenario, seasons_of)
 
 
 # What the library page answers out of Jellyfin's listing: the movie and one
@@ -47,13 +46,16 @@ def test_the_library_page_answers_with_its_badges_while_the_media_folder_is_stal
     run_scenario(scenario())
 
 
-def test_a_library_page_answers_while_a_show_page_gives_up_on_the_stalled_media_folder(media_stall, library,
-                                                                                       caplog, short_media_wait):
-    """Story 9 and story 12, at the line this ticket draws: on one stalled media
-    folder the library page answers 200 with its badges, while the show page — the
-    page that still checks the folder — gives up after the media-folder timeout and
-    answers 503 naming it. A show page that gave up leaves the library page
-    answering, before and after the folder starts again."""
+def test_both_library_pages_answer_with_their_badges_while_the_media_folder_is_stalled(
+        media_stall, library):
+    """Story 23 and story 24: on one stalled media folder both library pages answer
+    200 with the badges Jellyfin listed for them — the library page its cards, the
+    show page its episode badges — and they answer the same way again once the folder
+    does. No page waits for the media folder any more, so no page answers 503 naming
+    it.
+
+    The stall is the whole difference: each of these pages used to give up on the
+    folder and answer 503."""
     jellyfin_lists_a_sidecar_for_the_movie_and_one_episode(library.http)
     media_stall.stall()
 
@@ -63,10 +65,12 @@ def test_a_library_page_answers_while_a_show_page_gives_up_on_the_stalled_media_
             assert response.status_code == 200, response.text
             assert badges_of(response) == LIBRARY_BADGES
 
-            stalled = await request_within(client, "GET", "/library/jellyfin/shows/s1",
-                                           timeout=short_media_wait + REQUEST_DEADLINE_SECONDS)
-            assert stalled.status_code == 503
-            assert str(media_stall.root) in stalled.json()["detail"], stalled.json()
+            show = await request_within(client, "GET", "/library/jellyfin/shows/s1")
+            assert show.status_code == 200, show.text
+            # The same listing evidence: Jellyfin lists a zh-TW sidecar next to
+            # S01E01 and nothing next to S01E02.
+            assert seasons_of(show.json()) == [(1, [(1, "done"), (2, "missing")]),
+                                                (2, [(1, "unavailable")])]
 
             media_stall.release()
             response = await request_within(client, "GET", "/library/jellyfin")
@@ -74,9 +78,6 @@ def test_a_library_page_answers_while_a_show_page_gives_up_on_the_stalled_media_
             assert badges_of(response) == LIBRARY_BADGES
 
     run_scenario(scenario())
-
-    warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
-    assert any(str(media_stall.root) in r.getMessage() for r in warnings), caplog.text
 
 
 def test_a_job_that_waits_for_the_media_folder_does_not_hold_the_backend(media_stall):

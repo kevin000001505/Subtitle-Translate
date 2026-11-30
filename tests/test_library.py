@@ -433,6 +433,68 @@ def test_an_episode_sidecar_in_the_show_page_listing_shows_done(library):
     assert episode_badges(library) == [(1, 1, "done"), (1, 2, "missing"), (2, 1, "unavailable")]
 
 
+def test_a_sidecar_for_another_language_does_not_count_on_the_show_page(library):
+    """The Japanese sidecar makes the ja badge done and leaves the zh-TW badge
+    missing: the show page matches the sidecar of the chosen language, the same way
+    a library card does."""
+    episodes_with_streams(library.http, "e1", jellyfin_subtitle_stream(f"{SEVERANCE_S01E01}.ja.srt", lang="jpn"))
+
+    assert episode_badges(library)[0] == (1, 1, "missing")
+    assert episode_badges(library, lang="ja")[0] == (1, 1, "done")
+
+
+def test_the_source_sidecar_is_not_the_chosen_language_on_the_show_page(library):
+    """Jellyfin lists each episode's `.en.srt` — the file this backend translates
+    from — like any other sidecar. It never answers a zh-TW badge.
+
+    The en badges are the evidence that this listing really carries those files:
+    with nothing listed every language answers missing, and the zh-TW assertion
+    alone would pass for the wrong reason."""
+    assert episode_badges(library, lang="en") == [(1, 1, "done"), (1, 2, "done"), (2, 1, "unavailable")]
+    assert episode_badges(library) == [(1, 1, "missing"), (1, 2, "missing"), (2, 1, "unavailable")]
+
+
+def test_an_embedded_subtitle_track_does_not_make_an_episode_done(library):
+    """A subtitle inside the video file is not a sidecar this backend wrote.
+
+    The zh-TW file sits on the test media folder, and Jellyfin lists the same
+    subtitle as a track inside the episode's video: a badge that read the folder
+    would say done, and a badge that reads the listing says missing."""
+    (library.show / "S01E01.zh-TW.srt").write_text(SAMPLE_SRT)
+    episodes_with_streams(library.http, "e1",
+                          jellyfin_subtitle_stream(f"{SEVERANCE_S01E01}.zh-TW.srt", lang="chi",
+                                                   external=False, codec="subrip"))
+
+    assert episode_badges(library)[0] == (1, 1, "missing")
+
+
+def test_an_episode_sidecar_no_path_map_rule_covers_does_not_count_on_the_show_page(library):
+    """Jellyfin lists a zh-TW sidecar under a path this backend cannot open, so it
+    is not this episode's sidecar, whatever the folder holds there."""
+    episodes_with_streams(library.http, "e1",
+                          jellyfin_subtitle_stream("/data/JellyBridge/TV/Severance/S01E01.zh-TW.srt", lang="zho"))
+
+    assert episode_badges(library)[0] == (1, 1, "missing")
+
+
+def test_a_queued_episode_shows_running_on_the_show_page(library):
+    """A job in the queue still answers running, whatever the listing says about
+    sidecars: it is the work a viewer has already asked for."""
+    assert queue(library, items=[{"kind": "episode", "id": "e1", "show_id": "s1"}])["created"] == 1
+
+    assert episode_badges(library)[0] == (1, 1, "running")
+
+
+def test_an_unmapped_episode_names_its_server_path_on_the_show_page(library):
+    """The Expanse's only episode sits in the Discover library, so no path-map rule
+    reaches its file. The page still lists the episode, says unmapped, and names the
+    path Jellyfin gave it — the hint an operator needs to fix the path map."""
+    episode = library.client.get("/library/jellyfin/shows/s2").json()["seasons"][0]["episodes"][0]
+
+    assert (episode["status"], episode["server_path"]) == (
+        "unmapped", "/data/JellyBridge/Discover/The Expanse (2015)/S01E01.mkv")
+
+
 def test_a_special_in_a_shows_library_is_not_listed_as_an_episode(library):
     """The Shows library holds a behind-the-scenes special with a real file. It
     is not an episode, so it never reaches the show page or a queued show."""

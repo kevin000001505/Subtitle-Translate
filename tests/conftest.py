@@ -262,7 +262,6 @@ class FakeHttp:
     def __init__(self, routes):
         self.routes = routes
         self.calls = []
-        self.filled = set()   # routes this fake answers itself, so it may re-answer them
 
     def request(self, method, url, params=None, headers=None, timeout=None):
         path = path_of(url)
@@ -369,6 +368,10 @@ class FakeJellyfinHttp(FakeHttp):
     title_items = None
     episode_items = None
 
+    def __init__(self, routes):
+        super().__init__(routes)
+        self.own_show_listings = {}   # path -> the one-show body this fake wrote
+
     def request(self, method, url, params=None, headers=None, timeout=None):
         path = path_of(url)
         if path == "/Items" and params:
@@ -380,14 +383,17 @@ class FakeJellyfinHttp(FakeHttp):
             self.routes[("GET", path)] = {"Items": items, "TotalRecordCount": len(items)}
         elif show_id := _SHOW_EPISODES.match(path):
             # A one-show listing answers from the same episode items, kept to that
-            # show. A route the test set itself stays its answer: setting
-            # ("GET", "/Shows/zz/Episodes") to a status code is how a test makes
-            # Jellyfin fail for that show.
-            if ("GET", path) not in self.routes or ("GET", path) in self.filled:
+            # show, and answers again on every call so a test that changed an
+            # episode's streams sees them here too. A test that wrote this route
+            # itself keeps what it wrote: setting ("GET", "/Shows/zz/Episodes") to a
+            # status code is how a test makes Jellyfin fail for that show.
+            own = self.own_show_listings.get(path)
+            if self.routes.get(("GET", path)) is own:      # absent, or still the fake's own body
                 episodes = self.episode_items or JELLYFIN_EPISODES
                 items = [item for item in episodes["Items"] if item.get("SeriesId") == show_id.group(1)]
-                self.routes[("GET", path)] = {"Items": items, "TotalRecordCount": len(items)}
-                self.filled.add(("GET", path))
+                own = {"Items": items, "TotalRecordCount": len(items)}
+                self.routes[("GET", path)] = own
+                self.own_show_listings[path] = own
         return super().request(method, url, params, headers, timeout)
 
 
@@ -443,18 +449,6 @@ def seasons_of(body) -> list:
 REQUEST_DEADLINE_SECONDS = 3.0      # a test waits this long for one request
 SCENARIO_DEADLINE_SECONDS = 12.0    # ... and this long for a whole scenario
 MEDIA_WAIT_SECONDS = 1.0            # ... and this long for the media folder
-
-
-@pytest.fixture
-def short_media_wait(monkeypatch):
-    """Make requests give up on the media folder after MEDIA_WAIT_SECONDS.
-
-    Production waits longer (MEDIA_FOLDER_TIMEOUT_SECONDS, default 20 s); a test
-    only needs the wait to be bounded. Returns the value, so a test can add it
-    to its own deadline for the request that is waiting.
-    """
-    monkeypatch.setattr(main, "MEDIA_FOLDER_TIMEOUT_SECONDS", MEDIA_WAIT_SECONDS)
-    return MEDIA_WAIT_SECONDS
 
 
 class StalledMediaFolder:
