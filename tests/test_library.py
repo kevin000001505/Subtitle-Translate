@@ -517,11 +517,12 @@ def test_a_shift_job_queued_before_the_upgrade_is_marked_failed_when_the_queue_s
     marks every queued shift job failed when it starts, so the translate job queued
     behind them runs as usual."""
     # No request can queue a shift job any more. The only way to get one is the row
-    # an earlier version wrote, for a movie and for an episode.
-    for path, title, lang in ((library.movie / "Arrival.mkv", "Arrival", "zh-TW"),
-                              (library.show / "S01E01.mkv", "Severance S01E01", "ko")):
+    # an earlier version wrote, for a movie and for an episode, each with the item id
+    # that version queued it under.
+    for path, title, lang, item_id in ((library.movie / "Arrival.mkv", "Arrival", "zh-TW", "m1"),
+                                       (library.show / "S01E01.mkv", "Severance S01E01", "ko", "e1")):
         jobs.add(main.DB_FILE, op="shift", video_path=str(path), target_lang=lang,
-                 title=title, server="jellyfin", item_id="m1", params={"offset_ms": 1000})
+                 title=title, server="jellyfin", item_id=item_id, params={"offset_ms": 1000})
     queue(library, items=[{"kind": "movie", "id": "m1"}])
 
     jobs.init(main.DB_FILE)          # the job queue starts

@@ -17,9 +17,11 @@
 // 1. CONFIG & STATE ────────────────────────────────────────────
 const API_BASE = '/api';
 
+// What a sync job's row calls each reference it can align against.
+const SYNC_REFERENCE = { auto: 'the best reference', srt: 'the English subtitle', audio: 'the audio' };
+
 // The ops the toolbar offers: the label on its button, and the one line it adds to
 // a job row. A job row whose op is not in this table is history: see renderJobs.
-const SYNC_REFERENCE = { auto: 'the best reference', srt: 'the English subtitle', audio: 'the audio' };
 const OPS = {
     translate: { label: 'Translate', meta: (j) => `to ${j.target_lang} with ${j.model}` },
     sync: { label: 'Sync', meta: (j) => `${j.target_lang} against ${SYNC_REFERENCE[j.params.priority] || j.params.priority}` },

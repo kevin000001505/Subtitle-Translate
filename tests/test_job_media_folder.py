@@ -142,9 +142,11 @@ def test_every_media_worker_waiting_on_the_media_folder_does_not_take_the_backen
     the badges Jellyfin listed for them, out of a cold library cache, and queueing
     still looks Jellyfin up.
 
-    Each legacy request starts a sync job once the folder answers. That job finds no
-    zh-TW sidecar in this library, so it answers "No zh-TW.srt files found to sync"
-    before it reaches ffsubsync, and no test here needs the stand-in.
+    Each legacy request answers once the folder does, and its legacy sync job - the
+    one /sync/progress follows, never a job in the job queue - finds no zh-TW sidecar
+    in this library. It answers "No zh-TW.srt files found to sync" before it reaches
+    ffsubsync, so no test here needs the stand-in, and the job list below still names
+    only the translate jobs.
     """
     jellyfin_lists_a_sidecar_for_the_movie_and_one_episode(library.http)
     media_stall.stall()

@@ -323,7 +323,9 @@ def ffsubsync(monkeypatch) -> list:
 
     The sync tests assert on the command, never on a real alignment. ffsubsync is in
     the backend image and need not be on the machine that runs the tests, so no test
-    may call it: a test that starts a sync job takes this fixture.
+    may run it: a test whose flow finds a <target_lang>.srt to align takes this
+    fixture. A sync flow that finds no subtitle of that language answers before it
+    reaches ffsubsync, and needs no stand-in.
     """
     calls = []
     monkeypatch.setattr(subprocess, "run",
@@ -931,9 +933,13 @@ async def a_request_stuck_on_the_media_folder(client, stalled: StalledMediaFolde
     the page answers. The test releases the stall and awaits the task
     (release_and_finish).
 
-    The control is there to hold the media pool, not to align subtitles: once the
-    folder answers, /sync starts a sync job, so the caller takes the `ffsubsync`
-    stand-in and no test runs the real binary.
+    The control is there to hold the media pool, not to align subtitles. Once the
+    folder answers, /sync runs a legacy sync job - the one /sync/progress follows,
+    not a job in the job queue - and that job finds no <target_lang>.srt under the
+    test library (conftest: library), so it answers "No zh-TW.srt files found to
+    sync" and never reaches ffsubsync. No caller of this helper needs the stand-in.
+    A caller that puts a <target_lang>.srt in its library takes the `ffsubsync`
+    fixture.
     """
     waiting = asyncio.create_task(client.post("/sync", json={"path": str(path)}))
     assert await media_folder_is_stuck(stalled), "no request reached the stalled media folder"
