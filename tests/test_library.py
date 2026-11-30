@@ -216,6 +216,19 @@ def test_a_finished_translate_job_marks_the_movie_done_before_jellyfin_rescans(l
     assert statuses(library)["Arrival"][0] == "done"
 
 
+def test_a_translate_job_that_skipped_an_existing_sidecar_marks_the_movie_done(library):
+    """The sidecar was already on the media folder, so the job skipped and changed
+    nothing - and Jellyfin never listed that file either. The viewer has the
+    subtitle, so the badge says done whichever way the file got there."""
+    (library.movie / "Arrival.zh-TW.srt").write_text("keep me")
+
+    queue(library, items=[{"kind": "movie", "id": "m1"}])
+    run_all()
+
+    assert library.client.get("/jobs").json()["jobs"][0]["status"] == "skipped"
+    assert statuses(library)["Arrival"][0] == "done"
+
+
 def test_switching_the_language_changes_the_badges_without_a_new_server_lookup(library):
     """The listings carry the subtitle paths, and the library cache holds them with
     the rest of the listing: a language switch re-answers the badges out of the

@@ -123,13 +123,14 @@ def active_targets(db_file) -> set[tuple[str, str]]:
 def finished_translate_targets(db_file) -> set[tuple[str, str]]:
     """(video_path, target_lang) of every translate job that finished, for badges.
 
-    A finished translate job wrote its sidecar, so the title is translated even
-    while the media server is still listing the old view of the item. Only a
-    translate job counts: a finished shift or sync job changed a subtitle that was
-    already there, it did not translate anything."""
+    A translate job that finished wrote its sidecar; one that skipped found a
+    sidecar already there. Either way the title is translated, even while the media
+    server still lists its old view of the item. Only a translate job counts: a
+    finished shift or sync job changed a subtitle that was already there, it did not
+    translate anything."""
     with _connect(db_file) as conn:
         rows = conn.execute("SELECT video_path, target_lang FROM jobs"
-                            " WHERE op = 'translate' AND status = 'done'").fetchall()
+                            " WHERE op = 'translate' AND status IN ('done', 'skipped')").fetchall()
         return {(r["video_path"], r["target_lang"]) for r in rows}
 
 

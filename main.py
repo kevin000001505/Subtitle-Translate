@@ -1136,9 +1136,10 @@ def _subtitle_status(item, lang, active, finished, known_sidecars) -> str:
     targets, the translate jobs that finished, and the sidecar subtitles known for
     that item. It reads no file system and no media server itself; the caller is
     where the known sidecars come from, and only the caller changes when their
-    source does. An active job answers running ahead of any done. A finished
-    translate job answers done whatever the known sidecars say, because the media
-    server has not rescanned the item the job wrote."""
+    source does. An active job answers running ahead of any done. A translate job
+    that finished - done, or skipped because the sidecar was already there - answers
+    done whatever the known sidecars say, because the media server has not rescanned
+    the item the job wrote."""
     path = item.path
     if not path:
         return "unmapped" if item.unmapped else "unavailable"
