@@ -65,7 +65,8 @@ def test_a_translate_job_that_waits_for_the_media_folder_holds_only_itself(media
 
     # The job's usual result, read back through the job list and the file it wrote.
     finished = library.client.get("/jobs").json()["jobs"][0]
-    assert (finished["status"], finished["message"]) == ("done", "Wrote Arrival.zh-TW.srt")
+    assert (finished["status"], finished["message"]) == ("done",
+                                                          "Wrote Arrival.zh-TW.srt (English: existing .en.srt)")
     assert [s.text for s in pysubs2.load(str(library.movie / "Arrival.zh-TW.srt"))] == \
         ["zh-TW: Hello", "zh-TW: Goodbye"]
 

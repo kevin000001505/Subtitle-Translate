@@ -51,3 +51,31 @@ _Avoid_: batch, block
 **Context lines**:
 The `CONTEXT_LINES` English cues just before a paragraph, sent with it so its first line is not translated blind. They are English only, never earlier translations, so every paragraph's request can run at the same time. Whatever the model returns for them is dropped.
 _Avoid_: lead-in, history
+
+**English source**:
+The English subtitle a translate job translates, and where it came from. A job looks it up in one step, in this order: an existing `.en.srt` next to the video, then a **hash match** downloaded from OpenSubtitles, then the best **title match** from OpenSubtitles, then extraction from the video. A finished job's message names it: `Wrote <file> (English: existing .en.srt)`, `(English: OpenSubtitles hash match)`, `(English: OpenSubtitles title match)`, or `(English: extracted from the video)`.
+_Avoid_: source file, input subtitle
+
+**Hash match**:
+A subtitle OpenSubtitles says was made for this exact video file. The job hashes the file — its size plus its first and last 64 KB — searches that hash with `languages=en`, and takes a result whose `moviehash_match` is true. Its timing fits this release, so a job takes it before any **title match**. A file under 128 KB has no hash, so a job can only look for a title match for it.
+_Avoid_: moviehash, exact match (on its own)
+
+**Title match**:
+The English subtitle OpenSubtitles has for the same title, but not for this exact file. A job takes one only when its search by file hash found no hash match. It searches the video's file name without its extension, with `languages=en`, and takes the result the most people downloaded, then that result's first file. OpenSubtitles reads the title, the year and the SxxEyy out of the name itself. A title match may not fit this release's timing, which is why a finished job names it.
+_Avoid_: fuzzy match, wrong-language subtitle
+
+**OpenSubtitles account**:
+The three settings a download needs: an API key, a username and a password. With no API key OpenSubtitles is not configured and a job says nothing about it. With an API key and no username and password a job still skips OpenSubtitles — a download needs a login token — and the backend logs that reason once for the process, not once per job. The login token is kept for the life of the process and fetched again when OpenSubtitles refuses it: one retry, and a second refusal falls back to extraction.
+_Avoid_: OpenSubtitles credentials, API key alone
+
+**Search phase**:
+What a translate job's message says while it asks OpenSubtitles for its **English source**: `Searching OpenSubtitles for an English subtitle`. One phase covers both searches: the search by file hash, and the title search when it finds no hash match. A job writes no `progress` number while it searches. A job that already has an `.en.srt`, or that has no OpenSubtitles account, says nothing about searching.
+_Avoid_: searching status, OpenSubtitles status
+
+**Partial subtitle**:
+The temporary file `<video>.en.srt.partial` that an extraction or an OpenSubtitles download writes before it becomes `<video>.en.srt`. Only a complete result is renamed, so a failed or killed run leaves no empty `.en.srt` that the next job would mistake for a real source. A leftover partial is removed before the next attempt, and no file check or media server listing treats it as a subtitle.
+_Avoid_: temp file, half-written subtitle
+
+**Extraction phase**:
+What a translate job's message says while ffmpeg reads the video for its **English source**: `Extracting the English subtitle from the video`, then the same with `(NN%)` as ffmpeg reports how far it has read. A job writes no `progress` number while it extracts, so a progress number always means translation. The message is cleared when the lookup ends. A video that names no duration gets no percentage.
+_Avoid_: extracting status, ffmpeg progress

@@ -131,6 +131,10 @@ def test_a_video_without_an_english_srt_is_extracted_and_translated_to_the_reque
 
     assert (media / "S01E01.ja.srt").exists()
     assert lines(media / "S01E01.ja.srt")[0] == (500, 1500, "ja: Hello")
+    # The legacy folder flow gets the same extraction as a job: the .en.srt it wrote, and
+    # none of the partial the extraction wrote first.
+    assert sorted(p.name for p in media.iterdir()) == [
+        "S01E01.en.srt", "S01E01.ja.srt", "S01E01.mkv", "S01E01.zh-TW.srt"]
 
 
 def test_a_chosen_gemini_model_is_asked_for_the_requested_language(media, llama, gemini):
