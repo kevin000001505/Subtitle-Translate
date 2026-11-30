@@ -19,7 +19,6 @@ const API_BASE = '/api';
 
 const OPS = {
     translate: { label: 'Translate', verb: 'translate' },
-    shift:     { label: 'Shift',     verb: 'shift' },
     sync:      { label: 'Sync',      verb: 'sync' },
 };
 
@@ -373,8 +372,6 @@ async function runSelected() {
     if (state.op === 'translate') {
         const [backend, model] = $('model').value.split(/\|(.*)/s);
         Object.assign(body, { backend, model, overwrite: $('overwrite').checked });
-    } else if (state.op === 'shift') {
-        body.offset_ms = parseInt($('offset').value, 10) || 0;
     } else {
         body.priority = $('priority').value;
     }
@@ -425,12 +422,16 @@ function renderJobs(list, active) {
         return;
     }
     for (const j of list) {
-        const what = j.op === 'translate' ? `to ${j.target_lang} with ${j.model}`
-                   : j.op === 'shift' ? `${j.target_lang} by ${j.params.offset_ms > 0 ? '+' : ''}${j.params.offset_ms} ms`
+        // The label and the wording come from the op. An op this version does not
+        // know - a shift job the user finished before Shift timing went - shows as
+        // plain "<op> <lang>" text, so the old row still reads.
+        const label = OPS[j.op]?.label;
+        const what = label === undefined ? `${j.op} ${j.target_lang}`
+                   : j.op === 'translate' ? `to ${j.target_lang} with ${j.model}`
                    : `${j.target_lang} against ${{ auto: 'the best reference', srt: 'the English subtitle', audio: 'the audio' }[j.params.priority] || j.params.priority}`;
         const li = el('li', { className: 'job' },
             el('div', {}, el('span', { className: 'job-title', textContent: j.title || j.video_path }),
-                el('span', { className: 'job-meta', textContent: `  ${OPS[j.op]?.label || j.op} ${what}` })),
+                el('span', { className: 'job-meta', textContent: `  ${label ? `${label} ${what}` : what}` })),
             el('div', { className: `job-status ${j.status}`, textContent: j.status === 'running' ? `${Math.round(j.progress)}%` : j.status }));
         if (j.status === 'running') {
             const bar = el('div', { className: 'bar' }, el('div'));
