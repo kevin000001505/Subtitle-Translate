@@ -59,3 +59,7 @@ _Avoid_: source file, input subtitle
 **Partial subtitle**:
 The temporary file `<video>.en.srt.partial` that an extraction writes before it becomes `<video>.en.srt`. Only a complete result is renamed, so a failed or killed extraction leaves no empty `.en.srt` that the next job would mistake for a real source. A leftover partial is removed before the next attempt, and no file check or media server listing treats it as a subtitle.
 _Avoid_: temp file, half-written subtitle
+
+**Extraction phase**:
+What a translate job's message says while ffmpeg reads the video for its **English source**: `Extracting the English subtitle from the video`, then the same with `(NN%)` as ffmpeg reports how far it has read. A job writes no `progress` number while it extracts, so a progress number always means translation. The message is cleared when the lookup ends. A video that names no duration gets no percentage.
+_Avoid_: extracting status, ffmpeg progress

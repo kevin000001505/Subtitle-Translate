@@ -18,7 +18,7 @@ import subprocess
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from concurrent.futures import ThreadPoolExecutor
-from typing import Literal
+from typing import Callable, Literal
 import requests
 from pydantic import model_validator
 import jobs
@@ -419,7 +419,79 @@ def _remove_partial_subtitle(path: str) -> None:
         pass
 
 
-async def extract_english_sub_from_mkv(mkv_path: str) -> str | None:
+# What a running translate job shows while ffmpeg reads the video: the phase it is in, with the
+# percentage when the video's duration is known. It is cleared before translation starts, so the
+# job's progress keeps meaning translation only.
+PHASE_EXTRACTING = "Extracting the English subtitle from the video"
+
+# The fields of an ffmpeg progress block. This job reads out_time_us and progress; the rest are
+# only ever ffmpeg's own text when it fails.
+_PROGRESS_BLOCK_FIELD = re.compile(r"[A-Za-z0-9_]+=")
+_MAX_ERROR_LINES = 60
+
+
+def _format_duration_us(probe: dict) -> float | None:
+    """The video's duration in microseconds from ffprobe's format block, or None when it names
+    none ("N/A", no duration, or no format block at all).
+
+    ffmpeg reports its own progress as `out_time_us`, in microseconds, so the fraction needs the
+    same unit."""
+    try:
+        duration_seconds = float(probe.get("format", {}).get("duration"))
+    except (TypeError, ValueError):
+        return None
+    return duration_seconds * 1_000_000 if duration_seconds > 0 else None
+
+
+def _run_ffmpeg_extraction(cmd: list[str], duration_us: float | None, phase) -> tuple[int, str]:
+    """Run the extraction ffmpeg in this thread, reading its progress lines as they arrive.
+
+    ffmpeg reads the whole video, which over an NFS media folder can take tens of minutes, so the
+    progress lines are what lets the job say how far it has got. Only a change of whole percent
+    is reported: a slow read writes the job record about a hundred times, not once per line. With
+    no duration to divide by, the percentage is unknown and only the phase shows. ffmpeg's own
+    output shares the pipe with the progress lines, so a long error report cannot fill a buffer
+    and stall ffmpeg while this reads.
+
+    Returns ffmpeg's exit code and everything it printed that was not a progress-block field.
+    """
+    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    reported_percent = None
+    out_time_us = 0
+    other_output = []
+
+    def report(fraction: float) -> None:
+        nonlocal reported_percent
+        percent = int(min(max(fraction, 0.0), 1.0) * 100)
+        if percent == reported_percent:
+            return
+        reported_percent = percent
+        phase(f"{PHASE_EXTRACTING} ({percent}%)")
+
+    for line in process.stdout:
+        line = line.strip()
+        if line.startswith("out_time_us="):
+            try:
+                out_time_us = int(line.split("=", 1)[1])
+            except ValueError:
+                pass                                  # "N/A" before the first cue is written
+            continue
+        if line.startswith("progress="):
+            if duration_us is None:
+                continue
+            # The final block means the whole file was read. out_time_us alone would stop at the
+            # last cue, which is short of the video's length.
+            report(1.0 if line == "progress=end" else out_time_us / duration_us)
+            continue
+        if _PROGRESS_BLOCK_FIELD.match(line) or len(other_output) >= _MAX_ERROR_LINES:
+            continue            # a block field this job reads none of, or more error text than needed
+        other_output.append(line)
+
+    return process.wait(), "\n".join(other_output)
+
+
+async def extract_english_sub_from_mkv(mkv_path: str,
+                                       on_phase: Callable[[str], None] | None = None) -> str | None:
     """
     Extract English subtitle from a specific MKV file.
     Returns the path to the extracted .en.srt file, or None if failed.
@@ -428,7 +500,16 @@ async def extract_english_sub_from_mkv(mkv_path: str) -> str | None:
     succeeded and wrote a subtitle. A partial left by a killed run is removed before extracting,
     and the partial is removed on every failure path, so no failed or interrupted extraction
     leaves an `.en.srt` for the next job to mistake for a real source.
+
+    `on_phase(message)` (optional) is how a job reports this step while it runs: it is called
+    with `PHASE_EXTRACTING` before ffmpeg starts, and with the percentage as ffmpeg reads. The
+    legacy folder flow passes no callback, and its behaviour is unchanged.
     """
+
+    def phase(message: str) -> None:
+        if on_phase is not None:
+            on_phase(message)
+
     if not await in_media_pool(os.path.exists, mkv_path):
         logger.error(f"MKV file not found: {mkv_path}")
         return None
@@ -442,13 +523,15 @@ async def extract_english_sub_from_mkv(mkv_path: str) -> str | None:
     # Probe subtitle streams
     probe_cmd = [
         "ffprobe", "-v", "quiet", "-print_format", "json",
-        "-show_streams", "-select_streams", "s", mkv_path
+        "-show_streams", "-show_format", "-select_streams", "s", mkv_path
     ]
     try:
         probe_result = await asyncio.to_thread(
             subprocess.run, probe_cmd, capture_output=True, text=True
         )
-        streams = json.loads(probe_result.stdout).get("streams", [])
+        probe = json.loads(probe_result.stdout)
+        streams = probe.get("streams", [])
+        duration_us = _format_duration_us(probe)
 
         # Find English subtitle stream by language tag
         eng_stream = None
@@ -469,16 +552,20 @@ async def extract_english_sub_from_mkv(mkv_path: str) -> str | None:
         # Extract to the partial. `-f srt` is needed because ffmpeg picks the format from the
         # output extension, and `.partial` names no format it knows.
         stream_index = eng_stream["index"]
+        # `-progress pipe:1 -nostats`: ffmpeg writes its progress as `key=value` lines on stdout,
+        # and drops the human-readable stats it would otherwise mix in.
         extract_cmd = [
             "ffmpeg", "-v", "quiet", "-i", mkv_path,
-            "-map", f"0:{stream_index}", "-f", "srt", "-y", partial
+            "-map", f"0:{stream_index}", "-f", "srt",
+            "-progress", "pipe:1", "-nostats", "-y", partial
         ]
-        result = await asyncio.to_thread(
-            subprocess.run, extract_cmd, capture_output=True, text=True
+        phase(PHASE_EXTRACTING)
+        exit_code, ffmpeg_output = await asyncio.to_thread(
+            _run_ffmpeg_extraction, extract_cmd, duration_us, phase
         )
 
-        if result.returncode != 0:
-            logger.error(f"EXTRACT: ffmpeg failed: {result.stderr}")
+        if exit_code != 0:
+            logger.error(f"EXTRACT: ffmpeg failed: {ffmpeg_output[-300:]}")
             await in_media_pool(_remove_partial_subtitle, partial)
             return None
         if not await in_media_pool(_partial_is_a_subtitle, partial):
@@ -533,18 +620,20 @@ class EnglishSource:
     label: str
 
 
-async def find_english_source(video_path: str) -> EnglishSource | None:
+async def find_english_source(video_path: str,
+                              on_phase: Callable[[str], None] | None = None) -> EnglishSource | None:
     """One step for the English source a translate job needs: the `.en.srt` already next to
     the video, or the one extracted from the video.
 
     Returns the source and where it came from, or None when the title has no English source
-    anywhere. The legacy `/translate` folder flow keeps calling extract_english_sub_from_mkv
-    directly, with no source lookup and no label."""
+    anywhere. `on_phase(message)` (optional) is how a running job reports the step it is in while
+    this looks; a step that never ran says nothing. The legacy `/translate` folder flow keeps
+    calling extract_english_sub_from_mkv directly, with no source lookup and no label."""
     sidecar = sidecar_subtitle_path(video_path, SOURCE_LANG)
     if await in_media_pool(os.path.exists, sidecar):
         return EnglishSource(sidecar, SOURCE_FROM_SIDECAR)
 
-    extracted = await extract_english_sub_from_mkv(video_path)
+    extracted = await extract_english_sub_from_mkv(video_path, on_phase)
     if extracted is None:
         return None
     return EnglishSource(extracted, SOURCE_FROM_EXTRACTION)
@@ -1078,9 +1167,21 @@ async def run_translate_job(job, report) -> tuple[str, str]:
     out_path = sidecar_subtitle_path(video, lang)
     if await in_media_pool(os.path.exists, out_path) and not job["overwrite"]:
         return "skipped", f"{os.path.basename(out_path)} already exists"
-    english = await find_english_source(video)
+
+    said_a_phase = False
+
+    def phase(message: str) -> None:
+        """What this job shows while it looks for its English source. Only a message: the job's
+        progress keeps meaning translation only."""
+        nonlocal said_a_phase
+        said_a_phase = True
+        jobs.update(DB_FILE, job["id"], message=message)
+
+    english = await find_english_source(video, phase)
     if english is None:
         return "failed", "No English subtitle (no .en.srt and none in the video)"
+    if said_a_phase:
+        phase("")        # the lookup is over: from here the job shows translation progress only
     translator = Translator(backend=job["backend"], model=job["model"])
     outcome = await translate_single_subtitle(english.path, translator, lang, progress=report,
                                               queue_on_limit=False, require_all=True)
