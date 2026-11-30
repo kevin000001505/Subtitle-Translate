@@ -6,8 +6,8 @@ can open (/media/Movies/X.mkv). A path no rule covers maps to None, and the
 item is shown as unavailable instead of being translated in the wrong place.
 
 Jellyfin also reports the subtitle files it has scanned next to an item, in that
-item's media streams. The client keeps them as the item's known sidecars, so a
-page can answer its badges from the listing alone.
+item's media streams. The client keeps them as the item's **listed sidecars**
+(GLOSSARY), so a page can answer its badges from the listing alone.
 """
 import os
 from dataclasses import dataclass
@@ -62,7 +62,7 @@ class Episode:
     name: str
     path: str | None          # backend path, None when missing or not mapped
     server_path: str | None = None
-    subtitle_paths: frozenset[str] = frozenset()   # backend paths of the subtitle files the server listed
+    subtitle_paths: frozenset[str] = frozenset()   # listed sidecars (GLOSSARY): backend paths
 
     @property
     def unmapped(self) -> bool:
@@ -78,7 +78,7 @@ class Title:
     year: int | None
     path: str | None = None   # movies only: backend path of the video
     server_path: str | None = None
-    subtitle_paths: frozenset[str] = frozenset()
+    subtitle_paths: frozenset[str] = frozenset()   # listed sidecars (GLOSSARY): backend paths
 
     @property
     def unmapped(self) -> bool:
@@ -165,8 +165,8 @@ class Jellyfin:
         return self._send(method, path, params).json()
 
     def _subtitle_paths(self, item) -> frozenset[str]:
-        """The backend paths of the subtitle files Jellyfin says are next to this
-        item's video. Empty when it lists none.
+        """The item's listed sidecars (GLOSSARY): the backend paths of the subtitle
+        files Jellyfin says are next to this item's video. Empty when it lists none.
 
         Jellyfin reports the video's own tracks in the same list, so this reads the
         stream type and its external flag: only an external Subtitle stream is a
@@ -177,9 +177,7 @@ class Jellyfin:
         cannot reach that file."""
         sidecars = [stream for stream in item.get("MediaStreams") or []
                     if stream.get("Type") == JELLYFIN_SUBTITLE_STREAM_TYPE and stream.get("IsExternal")]
-        return frozenset(local
-                         for local in (self.path_map.to_local(stream.get("Path")) for stream in sidecars)
-                         if local)
+        return frozenset(filter(None, (self.path_map.to_local(stream.get("Path")) for stream in sidecars)))
 
     def _episode(self, item) -> Episode:
         server_path = item.get("Path") if item.get("LocationType") != "Virtual" else None

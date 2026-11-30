@@ -852,8 +852,8 @@ def _shift_subtitle_files(targets: list[str], offset_ms: int) -> tuple[list[str]
 async def shift_subtitle(req: ShiftRequest):
     # A legacy request waits as long as the media folder takes, and only it
     # waits: it keeps its usual answer, and the endpoints a browser needs stay
-    # free. See media_folder_or_503 for the pages that must answer in bounded
-    # time.
+    # free. See media_folder_or_503 for the one page that must answer in
+    # bounded time.
     targets = await in_media_pool(_shift_targets, req.path, req.target_lang)
     if targets is None:
         return {"status": "error", "message": "Path not found"}
@@ -940,9 +940,10 @@ POSTER_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="poster")
 # wait forever, it never fails by itself, and the thread waiting there cannot
 # be cancelled. It gets its own pool, so a stuck folder cannot take the lookup,
 # model and poster pools with it. A job or a legacy request waits for the folder
-# as long as it takes, in a thread no other request depends on; the library and
-# show pages wait only MEDIA_FOLDER_TIMEOUT_SECONDS (set it in .env, see
-# .env.example) and then answer 503 naming that folder.
+# as long as it takes, in a thread no other request depends on; only the show
+# page waits here, and only MEDIA_FOLDER_TIMEOUT_SECONDS (set it in .env, see
+# .env.example), then answers 503 naming that folder. The library page asks this
+# pool for nothing: its badges come from the media server's own listings.
 # A check that waits holds one media worker until the folder answers, so at most
 # MEDIA_POOL_WORKERS of them wait at once; the lookup, model and poster pools,
 # and the event loop, stay free whatever the media folder does.
@@ -974,11 +975,12 @@ async def in_media_pool(fn, *args, **kwargs):
 async def media_folder_or_503(folder: str, fn, *args, **kwargs):
     """Media-folder work for a page that must answer a browser, with a deadline.
 
-    Only the library and show pages use it. Past the deadline the page answers
-    503 naming the media folder, and the warning says which folder gave no
-    answer. A job and a legacy request have no deadline: they wait in
-    in_media_pool, and only they wait. The worker still waiting on the mount
-    cannot be cancelled: it stays in the media pool."""
+    Only the show page uses it: the library page answers its badges out of the
+    media server's listings, and asks the media pool for nothing. Past the
+    deadline the page answers 503 naming the media folder, and the warning says
+    which folder gave no answer. A job and a legacy request have no deadline:
+    they wait in in_media_pool, and only they wait. The worker still waiting on
+    the mount cannot be cancelled: it stays in the media pool."""
     try:
         return await asyncio.wait_for(run_in(MEDIA_POOL, fn, *args, **kwargs),
                                       MEDIA_FOLDER_TIMEOUT_SECONDS)
@@ -1265,8 +1267,7 @@ async def models_endpoint():
 
 @app.get("/library/{server_name}")
 async def library_endpoint(server_name: str, lang: LangCode = DEFAULT_TARGET_LANG, refresh: bool = False):
-    server = _server(server_name)
-    titles, episodes_by_show = await _library(server_name, refresh)
+    titles, episodes_by_show = await _library(server_name, refresh)   # _library answers 404 for an unknown server
     active = jobs.active_targets(DB_FILE)
     order = _badge_order(titles, episodes_by_show)
     badges = iter(_badge_statuses_from_server_listings(order, lang, active))

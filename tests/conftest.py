@@ -395,6 +395,12 @@ def library(tmp_path, monkeypatch, llama):
     return lib
 
 
+def badges_of(response) -> dict:
+    """A library page's cards, as a viewer sees them: name, badge, and a show's
+    done / available count. Every test that checks badges reads the answer here."""
+    return {t["name"]: (t["status"], t.get("done"), t.get("total")) for t in response.json()["titles"]}
+
+
 # ---------- stalled media folder harness ----------
 # Production mounts the media folder (/media) as a hard NFS mount: a file check
 # on it can wait forever, it never fails by itself, and a thread that waits

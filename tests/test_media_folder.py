@@ -11,13 +11,8 @@ import logging
 
 import main
 from conftest import (REQUEST_DEADLINE_SECONDS, SCENARIO_DEADLINE_SECONDS, asgi_client,
-                      backend_answers_while, jellyfin_lists_a_sidecar_for_the_movie_and_one_episode,
+                      backend_answers_while, badges_of, jellyfin_lists_a_sidecar_for_the_movie_and_one_episode,
                       media_folder_is_stuck, request_within, run_scenario)
-
-
-def badges_of(response) -> dict:
-    """A library page's cards: name, badge, and the show's done / total count."""
-    return {t["name"]: (t["status"], t.get("done"), t.get("total")) for t in response.json()["titles"]}
 
 
 # What the library page answers out of Jellyfin's listing: the movie and one

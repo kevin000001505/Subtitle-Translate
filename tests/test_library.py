@@ -8,13 +8,13 @@ import main
 from media_servers import configured_servers
 
 from conftest import (ARRIVAL, JELLYFIN_EPISODES, SAMPLE_SRT, SEVERANCE_S01E01,
-                      SEVERANCE_S01E02, episodes_with_streams, jellyfin_subtitle_stream,
+                      SEVERANCE_S01E02, badges_of, episodes_with_streams, jellyfin_subtitle_stream,
                       titles_with_streams)
 
 
 def statuses(lib, lang="zh-TW"):
-    titles = lib.client.get(f"/library/jellyfin?lang={lang}").json()["titles"]
-    return {t["name"]: (t["status"], t.get("done"), t.get("total")) for t in titles}
+    """The library page's cards for this language: name, badge, count."""
+    return badges_of(lib.client.get(f"/library/jellyfin?lang={lang}"))
 
 
 def queue(lib, **body):
@@ -159,7 +159,12 @@ def test_an_embedded_subtitle_track_does_not_make_a_movie_done(library):
 
 def test_the_source_language_sidecar_is_not_the_chosen_language(library):
     """Jellyfin lists the `.en.srt` this backend translates from, like any other
-    sidecar. It never answers a zh-TW badge."""
+    sidecar. It never answers a zh-TW badge.
+
+    The en badge is the evidence that this listing really carries that file: with
+    nothing listed, every language answers missing, and the zh-TW assertion alone
+    would pass for the wrong reason."""
+    assert badges_of(library.client.get("/library/jellyfin?lang=en"))["Arrival"][0] == "done"
     assert statuses(library)["Arrival"][0] == "missing"
 
 
@@ -175,8 +180,8 @@ def test_a_sidecar_for_another_language_does_not_count_for_the_chosen_one(librar
 def test_an_external_subtitle_stream_no_path_map_rule_covers_does_not_count(library):
     """Jellyfin lists a zh-TW sidecar under a path this backend cannot open. The
     path map maps it to nothing, so it is not this movie's sidecar."""
-    titles_with_streams(library.http, "m1", jellyfin_subtitle_stream(f"/data/JellyBridge/Movies/Arrival (2016)/Arrival.zh-TW.srt",
-                                                                     lang="zho"))
+    titles_with_streams(library.http, "m1", jellyfin_subtitle_stream(
+        "/data/JellyBridge/Movies/Arrival (2016)/Arrival.zh-TW.srt", lang="zho"))
 
     assert statuses(library)["Arrival"][0] == "missing"
 

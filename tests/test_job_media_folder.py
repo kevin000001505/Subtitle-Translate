@@ -13,8 +13,9 @@ import subprocess
 import pysubs2
 
 import main
-from conftest import (SAMPLE_SRT, REQUEST_DEADLINE_SECONDS, asgi_client, jellyfin_lists_a_sidecar_for_the_movie_and_one_episode,
-                      media_folder_is_stuck, request_within, run_scenario)
+from conftest import (SAMPLE_SRT, REQUEST_DEADLINE_SECONDS, asgi_client, badges_of,
+                      jellyfin_lists_a_sidecar_for_the_movie_and_one_episode, media_folder_is_stuck,
+                      request_within, run_scenario)
 
 
 async def queue_job(client, **body):
@@ -190,7 +191,7 @@ def test_page_requests_that_gave_up_on_the_media_folder_do_not_take_the_backend_
             main._library_cache.clear()
             response = await request_within(client, "GET", "/library/jellyfin")
             assert response.status_code == 200, response.text
-            assert {t["name"]: (t["status"], t.get("done"), t.get("total")) for t in response.json()["titles"]} == {
+            assert badges_of(response) == {
                 "Arrival": ("running", None, None),      # the queued job's badge still wins
                 "Elsewhere": ("unmapped", None, None),
                 "Severance": ("partial", 1, 2)}          # one episode has its sidecar
