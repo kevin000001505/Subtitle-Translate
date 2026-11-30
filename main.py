@@ -1294,7 +1294,7 @@ async def show_endpoint(server_name: str, show_id: str, lang: LangCode = DEFAULT
     except MediaServerError as e:
         raise HTTPException(502, str(e))
     active = jobs.active_targets(DB_FILE)
-    statuses = await _badge_statuses_from_media_folder(server, episodes, lang, active)
+    statuses = _badge_statuses_from_server_listings(episodes, lang, active)
     seasons: dict[int, list] = {}
     for e, status in zip(episodes, statuses):
         seasons.setdefault(e.season, []).append({

@@ -9,12 +9,23 @@ from media_servers import configured_servers
 
 from conftest import (ARRIVAL, JELLYFIN_EPISODES, SAMPLE_SRT, SEVERANCE_S01E01,
                       SEVERANCE_S01E02, badges_of, episodes_with_streams, jellyfin_subtitle_stream,
-                      titles_with_streams)
+                      seasons_of, titles_with_streams)
 
 
 def statuses(lib, lang="zh-TW"):
     """The library page's cards for this language: name, badge, count."""
     return badges_of(lib.client.get(f"/library/jellyfin?lang={lang}"))
+
+
+def show_page(lib, show_id="s1", lang="zh-TW") -> list:
+    """One show page's seasons for this language: season number, then its episodes."""
+    return seasons_of(lib.client.get(f"/library/jellyfin/shows/{show_id}?lang={lang}").json())
+
+
+def episode_badges(lib, show_id="s1", lang="zh-TW") -> list:
+    """One show page's episodes, flat: (season, number, badge)."""
+    return [(season, number, status)
+            for season, episodes in show_page(lib, show_id, lang) for number, status in episodes]
 
 
 def queue(lib, **body):
@@ -395,12 +406,31 @@ def test_config_lists_servers_and_languages(library):
 
 
 def test_show_page_lists_seasons_and_episode_status(library):
-    (library.show / "S01E02.zh-TW.srt").write_text(SAMPLE_SRT)
+    """The show page groups its episodes by season, each carrying its own badge.
 
-    seasons = library.client.get("/library/jellyfin/shows/s1").json()["seasons"]
+    Jellyfin lists the zh-TW sidecar next to S01E02 and nothing next to S01E01, and
+    the season 2 episode has no file at all: the same answer this page gave when
+    its badges came from file checks, with no file written under the test media
+    folder for it."""
+    episodes_with_streams(library.http, "e2",
+                          jellyfin_subtitle_stream(f"{SEVERANCE_S01E02}.zh-TW.srt", lang="zho"))
 
-    assert [(s["season"], [(e["number"], e["status"]) for e in s["episodes"]]) for s in seasons] == [
-        (1, [(1, "missing"), (2, "done")]), (2, [(1, "unavailable")])]
+    assert show_page(library) == [(1, [(1, "missing"), (2, "done")]), (2, [(1, "unavailable")])]
+
+
+def test_an_episode_sidecar_in_the_show_page_listing_shows_done(library):
+    """Story 6, 15, 16: the show page reads its episode badges from the media
+    server's listing, the way the library page does.
+
+    Jellyfin lists a zh-TW sidecar next to S01E01 and nothing next to S01E02, and
+    no file under the test media folder says anything about either episode: E01 is
+    done, E02 is missing. Jellyfin labels the sidecar `zho`, so the badge follows
+    the stream's path, never its Language field."""
+    episodes_with_streams(library.http, "e1",
+                          jellyfin_subtitle_stream(f"{SEVERANCE_S01E01}.zh-TW.srt", lang="zho"))
+    assert not (library.show / "S01E01.zh-TW.srt").exists()
+
+    assert episode_badges(library) == [(1, 1, "done"), (1, 2, "missing"), (2, 1, "unavailable")]
 
 
 def test_a_special_in_a_shows_library_is_not_listed_as_an_episode(library):

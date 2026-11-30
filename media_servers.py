@@ -260,8 +260,13 @@ class Jellyfin:
         return {show: _by_episode(episodes) for show, episodes in by_show.items()}
 
     def episodes(self, show_id: str) -> list[Episode]:
-        """The episodes of one show, as its own page lists them."""
-        data = self._json("GET", f"/Shows/{show_id}/Episodes", params={"Fields": "Path"})
+        """The episodes of one show, as its own page lists them.
+
+        It asks for the media streams the way the two library listings do, so the
+        show page answers its episode badges out of this answer and reads no file:
+        a show whose folder is on a stalled mount is as fast to open as any other.
+        """
+        data = self._json("GET", f"/Shows/{show_id}/Episodes", params={"Fields": "Path,MediaStreams"})
         episodes = [self._episode(item) for item in data.get("Items", [])
                     if _type_matches(item, JELLYFIN_EPISODE_TYPE)]
         return _by_episode(episodes)

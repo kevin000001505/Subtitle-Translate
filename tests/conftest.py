@@ -246,6 +246,15 @@ def with_requested_fields(body, params):
                               for item in body["Items"]]}
 
 
+def path_of(url) -> str:
+    """The path a media-server request names, without the scheme and the host."""
+    return "/" + url.split("://", 1)[1].split("/", 1)[1]
+
+
+# Jellyfin's one-show episode listing: /Shows/{seriesId}/Episodes.
+_SHOW_EPISODES = re.compile(r"^/Shows/([^/]+)/Episodes$")
+
+
 class FakeHttp:
     """Stands in for requests.Session against a media server: routes map
     (METHOD, path) to a JSON body, bytes, or an HTTP status code."""
@@ -253,9 +262,10 @@ class FakeHttp:
     def __init__(self, routes):
         self.routes = routes
         self.calls = []
+        self.filled = set()   # routes this fake answers itself, so it may re-answer them
 
     def request(self, method, url, params=None, headers=None, timeout=None):
-        path = "/" + url.split("://", 1)[1].split("/", 1)[1]
+        path = path_of(url)
         self.calls.append({"method": method, "path": path, "params": params, "headers": headers, "timeout": timeout})
         body = self.routes.get((method, path), 404)
         if isinstance(body, dict) and "Items" in body:
@@ -341,7 +351,6 @@ def jellyfin_routes(libraries=None):
     return {
         ("GET", "/Items"): None,  # filled per call type below
         ("GET", "/Library/VirtualFolders"): JELLYFIN_LIBRARIES if libraries is None else libraries,
-        ("GET", "/Shows/s1/Episodes"): {"Items": SEVERANCE_EPISODES, "TotalRecordCount": 3},
         ("GET", "/Items/m1/Images/Primary"): b"poster-bytes",
         ("POST", "/Items/m1/Refresh"): b"",
         ("POST", "/Items/e1/Refresh"): b"",
@@ -352,19 +361,33 @@ class FakeJellyfinHttp(FakeHttp):
     """/Library/VirtualFolders answers with the configured libraries.
     /Items answers with titles or with all episodes depending on IncludeItemTypes,
     and only with the items of the library (ParentId) the request asked about.
+    /Shows/{id}/Episodes answers with those same episode items, kept to that show:
+    the media streams of an episode are defined in one place, whatever listing
+    asks for it, the way one show's episodes are the same files the library lists.
     Set title_items or episode_items to change those listings."""
 
     title_items = None
     episode_items = None
 
     def request(self, method, url, params=None, headers=None, timeout=None):
-        if url.endswith("/Items") and params:
+        path = path_of(url)
+        if path == "/Items" and params:
             episodes = self.episode_items or JELLYFIN_EPISODES
             titles = self.title_items or JELLYFIN_ITEMS
             body = episodes if params.get("IncludeItemTypes") == "Episode" else titles
             parent = params.get("ParentId")
             items = [item for item in body["Items"] if not parent or item.get("ParentId") == parent]
-            self.routes[("GET", "/Items")] = {"Items": items, "TotalRecordCount": len(items)}
+            self.routes[("GET", path)] = {"Items": items, "TotalRecordCount": len(items)}
+        elif show_id := _SHOW_EPISODES.match(path):
+            # A one-show listing answers from the same episode items, kept to that
+            # show. A route the test set itself stays its answer: setting
+            # ("GET", "/Shows/zz/Episodes") to a status code is how a test makes
+            # Jellyfin fail for that show.
+            if ("GET", path) not in self.routes or ("GET", path) in self.filled:
+                episodes = self.episode_items or JELLYFIN_EPISODES
+                items = [item for item in episodes["Items"] if item.get("SeriesId") == show_id.group(1)]
+                self.routes[("GET", path)] = {"Items": items, "TotalRecordCount": len(items)}
+                self.filled.add(("GET", path))
         return super().request(method, url, params, headers, timeout)
 
 
@@ -399,6 +422,15 @@ def badges_of(response) -> dict:
     """A library page's cards, as a viewer sees them: name, badge, and a show's
     done / available count. Every test that checks badges reads the answer here."""
     return {t["name"]: (t["status"], t.get("done"), t.get("total")) for t in response.json()["titles"]}
+
+
+def seasons_of(body) -> list:
+    """A show page's episodes, as a viewer sees them: season, episode number, badge.
+
+    The show page's answer is grouped by season, so every test that checks episode
+    badges reads the answer here."""
+    return [(s["season"], [(e["number"], e["status"]) for e in s["episodes"]])
+            for s in body["seasons"]]
 
 
 # ---------- stalled media folder harness ----------
