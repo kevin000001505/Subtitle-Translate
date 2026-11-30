@@ -817,6 +817,23 @@ class OpenSubtitlesClient:
 
         return f"{movie_hash:016x}"
 
+    def fetch_file(self, url: str) -> bytes:
+        """
+        Fetch the bytes a download link returned by download() points at.
+
+        The link is a signed URL, so it needs no Api-Key or bearer token - only the
+        timeout, which is the same one every other call to the API uses.
+
+        Args:
+            url: The `link` from a download() response.
+
+        Returns:
+            The file's bytes.
+        """
+        resp = requests.get(url, timeout=self.timeout)
+        resp.raise_for_status()
+        return resp.content
+
     def search_by_file(
         self,
         file_path: str,
@@ -875,8 +892,7 @@ class OpenSubtitlesClient:
         else:
             save_path = dest_path
 
-        resp = requests.get(url, timeout=self.timeout)
-        resp.raise_for_status()
+        content = self.fetch_file(url)
         with open(save_path, "wb") as fh:
-            fh.write(resp.content)
+            fh.write(content)
         return save_path

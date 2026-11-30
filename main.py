@@ -23,6 +23,7 @@ import requests
 from pydantic import model_validator
 import jobs
 from media_servers import MediaServerError, configured_servers
+from subtitle_fetch import OpenSubtitlesClient, OpenSubtitlesError
 from translate_gemma import (TRANSLATE_GEMMA_MODEL, TranslateGemmaClient, list_models,
                              models_url as llama_swap_models_url)
 from subtitle_files import (DEFAULT_TARGET_LANG, LANGUAGES, SOURCE_LANG, canonical_lang, is_source_subtitle,
@@ -46,6 +47,12 @@ translate_gemma_client = TranslateGemmaClient()
 
 # Which translator to use by default: "translatemgemma" or "gemini"
 TRANSLATOR_BACKEND = os.getenv("TRANSLATOR_BACKEND", "translatemgemma")
+
+# OpenSubtitles: the English subtitle a job can download instead of extracting. All three are
+# empty by default, and without an API key the step is skipped entirely.
+OPENSUBTITLES_API_KEY = os.getenv("OPENSUBTITLES_API_KEY", "")
+OPENSUBTITLES_USERNAME = os.getenv("OPENSUBTITLES_USERNAME", "")
+OPENSUBTITLES_PASSWORD = os.getenv("OPENSUBTITLES_PASSWORD", "")
 
 
 @dataclass(frozen=True)
@@ -602,12 +609,140 @@ async def find_or_extract_english_sub(folder: str) -> str | None:
     return await extract_english_sub_from_mkv(mkv_path)
 
 
+# ================= OPENSUBTITLES ENGLISH SOURCE =================
+
+# What a running translate job shows while it asks OpenSubtitles for its English source. Like the
+# extraction phase, it is cleared when the lookup ends.
+PHASE_SEARCHING = "Searching OpenSubtitles for an English subtitle"
+
+# The one OpenSubtitles client this process uses, built on first use and kept: its login token is
+# reused by every later job, so a batch of jobs logs in once.
+_opensubtitles_client: OpenSubtitlesClient | None = None
+
+
+def _opensubtitles_account() -> OpenSubtitlesClient | None:
+    """The OpenSubtitles account this backend can download with, or None when it has none.
+
+    A download needs a login token, so an API key with no username and password is no use here:
+    the step is skipped and the job extracts, as it does when OpenSubtitles is not configured."""
+    global _opensubtitles_client
+    if not OPENSUBTITLES_API_KEY:
+        return None
+    if not (OPENSUBTITLES_USERNAME and OPENSUBTITLES_PASSWORD):
+        logger.warning("OPENSUBTITLES: OPENSUBTITLES_API_KEY is set with no OPENSUBTITLES_USERNAME "
+                       "and OPENSUBTITLES_PASSWORD, so no subtitle is downloaded")
+        return None
+    if _opensubtitles_client is None:
+        _opensubtitles_client = OpenSubtitlesClient(api_key=OPENSUBTITLES_API_KEY,
+                                                    app_name="SubtitleTranslate", app_version="1.0")
+    return _opensubtitles_client
+
+
+def _best_hash_match(search: dict) -> dict | None:
+    """The subtitle a search says was made for this exact file: the result with `moviehash_match`
+    true that the most people downloaded.
+
+    A result that is not a hash match is a subtitle for another release of the same title, so it is
+    not this file's source and is left out."""
+    matches = [result for result in search.get("data", [])
+               if result.get("attributes", {}).get("moviehash_match")
+               and result["attributes"].get("files")]
+    if not matches:
+        return None
+    return max(matches, key=lambda result: result["attributes"].get("download_count") or 0)
+
+
+def _write_subtitle_file(path: str, content: bytes) -> None:
+    """Write a downloaded subtitle to its temporary path."""
+    with open(path, "wb") as fh:
+        fh.write(content)
+
+
+async def download_english_sub_from_opensubtitles(video_path: str,
+                                                  on_phase: Callable[[str], None] | None = None) -> str | None:
+    """Take the English subtitle OpenSubtitles has for this exact video file, or return None.
+
+    The video's OpenSubtitles hash - its size plus its first and last 64 KB, read in the media
+    pool - is searched for with `languages=en`. The hash match the most people downloaded is fetched
+    to `<video>.en.srt.partial`, and becomes `<video>.en.srt` only when it parses as a subtitle with
+    at least one cue. Every HTTP call runs in the lookup pool, so a slow API never holds the event
+    loop.
+
+    Every failure - no account configured, a file too small to hash, a network error, a quota error,
+    no hash match, an empty or unparseable file - returns None with the partial removed. OpenSubtitles
+    never fails a job, and never leaves a half-written `.en.srt` for the next job to mistake for a
+    real source.
+    """
+    client = _opensubtitles_account()
+    if client is None:
+        return None
+
+    def phase(message: str) -> None:
+        if on_phase is not None:
+            on_phase(message)
+
+    out_srt = sidecar_subtitle_path(video_path, SOURCE_LANG)
+    partial = partial_subtitle_path(out_srt)
+    phase(PHASE_SEARCHING)
+    await in_media_pool(_remove_partial_subtitle, partial)
+
+    try:
+        movie_hash = await in_media_pool(OpenSubtitlesClient.compute_movie_hash, video_path)
+    except (OSError, ValueError) as e:
+        logger.info(f"OPENSUBTITLES: No file hash for {os.path.basename(video_path)}: {e}")
+        return None
+
+    try:
+        search = await in_lookup_pool(client.search_subtitles, moviehash=movie_hash,
+                                      languages=SOURCE_LANG, ai_translated="exclude",
+                                      machine_translated="exclude")
+        match = _best_hash_match(search)
+        if match is None:
+            logger.info(f"OPENSUBTITLES: No subtitle for hash {movie_hash} "
+                        f"of {os.path.basename(video_path)}")
+            return None
+
+        file_id = match["attributes"]["files"][0]["file_id"]
+        if not client.token:
+            await in_lookup_pool(client.login, OPENSUBTITLES_USERNAME, OPENSUBTITLES_PASSWORD)
+        link = await in_lookup_pool(client.download, file_id=file_id)
+        # The bytes are fetched in the lookup pool and written in the media pool: a media folder
+        # that answers slowly must hold no lookup thread.
+        content = await in_lookup_pool(client.fetch_file, link["link"])
+        await in_media_pool(_write_subtitle_file, partial, content)
+
+        if not await in_media_pool(_partial_is_a_subtitle, partial):
+            logger.warning(f"OPENSUBTITLES: {os.path.basename(video_path)}: the downloaded file "
+                           f"holds no subtitle")
+            await in_media_pool(_remove_partial_subtitle, partial)
+            return None
+
+        await in_media_pool(os.replace, partial, out_srt)
+        try:
+            await in_media_pool(_match_owner_and_mode, out_srt, video_path)
+        except OSError as e:
+            # The subtitle is already in the folder: a media folder that refuses chown is no reason
+            # to read the whole video again.
+            logger.warning(f"OPENSUBTITLES: kept {os.path.basename(out_srt)}, but could not give it "
+                           f"the video's owner and mode: {e}")
+        logger.info(f"OPENSUBTITLES: Downloaded {os.path.basename(out_srt)} (hash match)")
+        return out_srt
+    except OpenSubtitlesError as e:
+        logger.warning(f"OPENSUBTITLES: {e}")
+    except (requests.RequestException, OSError, ValueError, KeyError, TypeError) as e:
+        logger.warning(f"OPENSUBTITLES: Could not download a subtitle for "
+                       f"{os.path.basename(video_path)}: {e}")
+    await in_media_pool(_remove_partial_subtitle, partial)
+    return None
+
+
 # ================= ENGLISH SOURCE LOOKUP =================
 
 # What a finished translate job's message says about where its English came from, so an
 # off-sync translation can be traced back to the source it was translated from.
 SOURCE_FROM_SIDECAR = "existing .en.srt"
 SOURCE_FROM_EXTRACTION = "extracted from the video"
+SOURCE_FROM_OPENSUBTITLES_HASH = "OpenSubtitles hash match"
 
 
 @dataclass(frozen=True)
@@ -622,8 +757,8 @@ class EnglishSource:
 
 async def find_english_source(video_path: str,
                               on_phase: Callable[[str], None] | None = None) -> EnglishSource | None:
-    """One step for the English source a translate job needs: the `.en.srt` already next to
-    the video, or the one extracted from the video.
+    """One step for the English source a translate job needs: the `.en.srt` already next to the
+    video, the subtitle OpenSubtitles made for this exact file, or the one extracted from the video.
 
     Returns the source and where it came from, or None when the title has no English source
     anywhere. `on_phase(message)` (optional) is how a running job reports the step it is in while
@@ -632,6 +767,10 @@ async def find_english_source(video_path: str,
     sidecar = sidecar_subtitle_path(video_path, SOURCE_LANG)
     if await in_media_pool(os.path.exists, sidecar):
         return EnglishSource(sidecar, SOURCE_FROM_SIDECAR)
+
+    downloaded = await download_english_sub_from_opensubtitles(video_path, on_phase)
+    if downloaded is not None:
+        return EnglishSource(downloaded, SOURCE_FROM_OPENSUBTITLES_HASH)
 
     extracted = await extract_english_sub_from_mkv(video_path, on_phase)
     if extracted is None:
@@ -649,7 +788,8 @@ def _english_and_video_files(folder: str) -> tuple[list[str], list[str]]:
 
 
 def _match_owner_and_mode(path: str, source: str) -> None:
-    """Give a saved subtitle the mode and owner of the English one it came from.
+    """Give a saved subtitle the mode and owner of the file it came from: the English subtitle a
+    translation came from, or the video a download came from.
 
     Media-folder calls, so they wait in the media pool like the save before them."""
     os.chmod(path, 0o644)
@@ -1143,8 +1283,8 @@ async def run_in(pool, fn, *args, **kwargs):
     return await asyncio.get_running_loop().run_in_executor(pool, functools.partial(fn, *args, **kwargs))
 
 
-async def in_lookup_pool(fn, *args):
-    return await run_in(LOOKUP_POOL, fn, *args)
+async def in_lookup_pool(fn, *args, **kwargs):
+    return await run_in(LOOKUP_POOL, fn, *args, **kwargs)
 
 
 async def in_media_pool(fn, *args, **kwargs):

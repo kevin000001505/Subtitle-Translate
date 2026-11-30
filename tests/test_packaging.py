@@ -26,6 +26,16 @@ def compose_section(name):
     return m.group(1) if m else ""
 
 
+def test_the_opensubtitles_account_reaches_the_backend_from_the_env_file():
+    """OpenSubtitles is optional: every entry is empty by default, so a stack with no account keeps
+    extracting, and filling in the three lines of .env turns the download on."""
+    backend = compose_section("backend")
+    env_example = open(os.path.join(ROOT, ".env.example")).read()
+    for name in ("OPENSUBTITLES_API_KEY", "OPENSUBTITLES_USERNAME", "OPENSUBTITLES_PASSWORD"):
+        assert f"- {name}=${{{name}:-}}" in backend, f"{name} never reaches the backend"
+        assert f"\n{name}=" in env_example, f"{name} is missing from .env.example"
+
+
 def test_the_compose_wires_the_webroot_check_and_restart_policies():
     frontend = compose_section("frontend")
     backend = compose_section("backend")

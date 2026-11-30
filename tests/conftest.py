@@ -15,10 +15,13 @@ import pytest
 # calls the real Gemini API).
 for _name in ("GEMINI_API_KEY", "GEMINI_MODEL", "TRANSLATOR_BACKEND",
               "PARAGRAPH_GAP_MS", "PARAGRAPH_MAX_CHARS", "CONTEXT_LINES",
-              "TRANSLATE_GEMMA_URL", "TRANSLATE_GEMMA_MODEL", "TRANSLATE_GEMMA_API_KEY"):
+              "TRANSLATE_GEMMA_URL", "TRANSLATE_GEMMA_MODEL", "TRANSLATE_GEMMA_API_KEY",
+              "OPENSUBTITLES_API_KEY", "OPENSUBTITLES_USERNAME", "OPENSUBTITLES_PASSWORD"):
     os.environ.pop(_name, None)
 
 import main  # noqa: E402
+import requests  # noqa: E402
+import subtitle_fetch  # noqa: E402
 import translate_gemma  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from media_servers import Jellyfin, PathMap  # noqa: E402
@@ -110,6 +113,145 @@ class FakeGemini:
         return _Resp()
 
 
+# The subtitle this OpenSubtitles fake serves. It names itself, so a test can tell a downloaded
+# source from an extracted one.
+OPENSUBTITLES_SRT = """1
+00:00:01,000 --> 00:00:02,000
+Downloaded hello
+
+2
+00:00:03,000 --> 00:00:04,000
+Downloaded goodbye
+"""
+
+
+def opensubtitles_result(file_id=101, download_count=50, moviehash_match=True,
+                         name="Arrival (2016) 1080p.mkv"):
+    """One subtitle in the shape OpenSubtitles' GET /subtitles answers with.
+
+    `moviehash_match` is true when the subtitle was made for the exact file the search hashed.
+    `download_count` is how many people took it, which is how the job picks between results."""
+    return {"id": file_id, "type": "subtitle", "attributes": {
+        "name": name,
+        "language": "eng",
+        "moviehash_match": moviehash_match,
+        "download_count": download_count,
+        "ai_translated": 0,
+        "machine_translated": 0,
+        "files": [{"file_id": file_id, "subtitle_format": "srt"}],
+    }}
+
+
+class OpenSubtitlesResponse:
+    """A `requests.Response` in the shape `subtitle_fetch.OpenSubtitlesClient` reads: `ok`,
+    `status_code`, `reason`, `json()`, `content` and `raise_for_status()`."""
+
+    def __init__(self, status_code=200, body=None, content=b""):
+        self.status_code = status_code
+        self.ok = status_code < 400
+        self.reason = "Not Allowed" if status_code == 429 else ""
+        self._body = body
+        self.content = content
+        self.text = content.decode()
+
+    def json(self):
+        if self._body is None:
+            raise ValueError("this answer carries no JSON body")
+        return self._body
+
+    def raise_for_status(self):
+        if not self.ok:
+            raise requests.HTTPError(f"{self.status_code} {self.reason}")
+
+
+class FakeOpenSubtitles:
+    """Stands in for the OpenSubtitles REST API v1 at the HTTP calls its client makes: POST /login,
+    GET /subtitles, POST /download, and the GET of the file a download link points at.
+
+    Installed as `subtitle_fetch.requests`, so it answers only the OpenSubtitles client and no
+    other HTTP call in the test. A test asks for the answer it needs (`no_results`, `quota_error`,
+    `network_error`, `empty_file`) and reads back what the job asked for: `searches`, `logins` and
+    the `downloaded` file ids."""
+
+    def __init__(self):
+        self.results = [opensubtitles_result()]
+        self.file_text = OPENSUBTITLES_SRT
+        self.link_url = "https://dl.opensubtitles.com/download/fake-subtitle"
+        # 200 answers with the results above; a status code answers an error; an exception is
+        # raised instead of answering at all.
+        self.search_answer = 200
+        self.download_answer = 200
+        self.searches = []
+        self.logins = []
+        self.downloaded = []
+
+    # ---------- the answers a test asks for ----------
+    def no_results(self):
+        """No subtitle matches the search."""
+        self.results = []
+
+    def quota_error(self):
+        """The account's download quota is used up: the download-link request is refused."""
+        self.download_answer = 429
+
+    def network_error(self):
+        """The API is unreachable."""
+        self.search_answer = requests.ConnectionError("network is unreachable")
+
+    def empty_file(self):
+        """The download answers, but the file it serves holds no subtitle."""
+        self.file_text = ""
+
+    # ---------- the `requests` module the client calls ----------
+    def get(self, url, headers=None, params=None, timeout=None, **kwargs):
+        path = path_of(url)
+        if path.endswith("/subtitles"):
+            self.searches.append(dict(params or {}))
+            if isinstance(self.search_answer, Exception):
+                raise self.search_answer
+            if self.search_answer != 200:
+                return OpenSubtitlesResponse(self.search_answer, body={"message": "Search failed"})
+            return OpenSubtitlesResponse(200, body={
+                "total_count": len(self.results), "total_pages": 1, "page": 1, "data": self.results})
+        # Anything else is the file a download link pointed at.
+        return OpenSubtitlesResponse(200, content=self.file_text.encode())
+
+    def post(self, url, headers=None, json=None, data=None, files=None, timeout=None, **kwargs):
+        path = path_of(url)
+        if path.endswith("/login"):
+            self.logins.append({"username": (json or {}).get("username"),
+                                "password": (json or {}).get("password")})
+            return OpenSubtitlesResponse(200, body={"token": "fake-login-token", "status": "success"})
+        if path.endswith("/download"):
+            self.downloaded.append((json or {}).get("file_id"))
+            if isinstance(self.download_answer, Exception):
+                raise self.download_answer
+            if self.download_answer != 200:
+                return OpenSubtitlesResponse(self.download_answer, body={
+                    "status": "not_allowed", "message": "Download requests exceeded"})
+            return OpenSubtitlesResponse(200, body={"status": "success", "link": self.link_url,
+                                                    "file_name": "Arrival (2016).en.srt", "remaining": 14})
+        raise AssertionError(f"unexpected OpenSubtitles POST: {path}")
+
+    def delete(self, url, headers=None, timeout=None, **kwargs):
+        return OpenSubtitlesResponse(200, body={"status": "success"})
+
+
+@pytest.fixture
+def opensubtitles(monkeypatch):
+    """OpenSubtitles configured with an account, and its HTTP calls answered by a fake.
+
+    The backend keeps one OpenSubtitles client and caches its login token in it, so the fixture
+    clears it for every test: no test inherits another test's token or account."""
+    fake = FakeOpenSubtitles()
+    monkeypatch.setattr(subtitle_fetch, "requests", fake)
+    monkeypatch.setattr(main, "OPENSUBTITLES_API_KEY", "test-api-key")
+    monkeypatch.setattr(main, "OPENSUBTITLES_USERNAME", "test-user")
+    monkeypatch.setattr(main, "OPENSUBTITLES_PASSWORD", "test-password")
+    monkeypatch.setattr(main, "_opensubtitles_client", None)
+    return fake
+
+
 @pytest.fixture(autouse=True)
 def isolated_app(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "DB_FILE", str(tmp_path / "queue.db"))
@@ -149,8 +291,10 @@ def make_mkv(tmp_path):
     if shutil.which("ffmpeg") is None:
         pytest.skip("ffmpeg not installed")
 
-    def make(path, subtitle=True):
-        cmd = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=16x16:d=5"]
+    def make(path, subtitle=True, large=False):
+        """`large=True` writes a video of at least 128 KB: the smallest file OpenSubtitles can hash."""
+        source = "testsrc=s=160x120:d=5" if large else "color=c=black:s=16x16:d=5"
+        cmd = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", source]
         if subtitle:
             srt = tmp_path / "source.srt"
             srt.write_text(SAMPLE_SRT)
@@ -159,6 +303,8 @@ def make_mkv(tmp_path):
         else:
             cmd += ["-map", "0", "-c:v", "ffv1"]
         subprocess.run(cmd + ["-y", str(path)], check=True)
+        if large:
+            assert path.stat().st_size >= 131072, "the large video is too small to hash"
         return path
     return make
 
