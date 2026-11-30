@@ -1,8 +1,12 @@
 # SQLite over Postgres, and no Celery or Redis
 
-Subtitle Translate keeps its job queue, library index and benchmark results in one
-SQLite file (`queue_data/queue.db`) with WAL enabled, worked by a single in-process
-runner. Postgres, Celery and Redis were each considered and rejected: llama-swap
+Subtitle Translate will keep its job queue, library index and benchmark results in
+one SQLite file (`queue_data/queue.db`), worked by a single in-process runner, and
+will enable WAL. Today the queue already lives there; the index and benchmark
+tables do not exist yet, and nothing sets `journal_mode`, so WAL is work this
+decision commits to rather than a property to rely on.
+
+Postgres, Celery and Redis were each considered and rejected: llama-swap
 serves one model at a time, so concurrent workers would thrash it swapping models
 rather than add throughput, which removes the only reason to run a distributed queue.
 
