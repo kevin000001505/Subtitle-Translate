@@ -51,7 +51,7 @@ def test_the_backend_answers_while_a_legacy_shift_waits_for_the_media_folder(med
 
 
 def test_a_legacy_shift_keeps_waiting_longer_than_any_page_waits(media_stall, library):
-    """No library page waits for the media folder any more, so no page deadline is
+    """No page waits for the media folder any more, so no page deadline is
     a legacy request's deadline: this shift is still waiting past MEDIA_WAIT_SECONDS,
     a fixed test wait longer than any page used to wait, and it answers with its
     usual body once the folder does, not with an error."""

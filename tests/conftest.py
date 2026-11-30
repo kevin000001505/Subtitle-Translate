@@ -387,13 +387,13 @@ class FakeJellyfinHttp(FakeHttp):
             # episode's streams sees them here too. A test that wrote this route
             # itself keeps what it wrote: setting ("GET", "/Shows/zz/Episodes") to a
             # status code is how a test makes Jellyfin fail for that show.
-            own = self.own_show_listings.get(path)
-            if self.routes.get(("GET", path)) is own:      # absent, or still the fake's own body
+            wrote = self.own_show_listings.get(path)      # the body this fake wrote for this show
+            if self.routes.get(("GET", path)) is wrote:   # absent, or still that body
                 episodes = self.episode_items or JELLYFIN_EPISODES
                 items = [item for item in episodes["Items"] if item.get("SeriesId") == show_id.group(1)]
-                own = {"Items": items, "TotalRecordCount": len(items)}
-                self.routes[("GET", path)] = own
-                self.own_show_listings[path] = own
+                listing = {"Items": items, "TotalRecordCount": len(items)}
+                self.routes[("GET", path)] = listing
+                self.own_show_listings[path] = listing
         return super().request(method, url, params, headers, timeout)
 
 

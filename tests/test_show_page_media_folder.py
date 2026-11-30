@@ -10,21 +10,13 @@ See the stalled media folder harness in conftest: the file checks and file opens
 under the test library root wait on an event, and every request shares one event
 loop, as uvicorn serves them in production.
 """
-from conftest import (SEVERANCE_S01E01, asgi_client, episodes_with_streams, jellyfin_subtitle_stream,
-                      request_within, run_scenario, seasons_of)
+from conftest import (asgi_client, jellyfin_lists_a_sidecar_for_the_movie_and_one_episode, request_within,
+                      run_scenario, seasons_of)
 
 # The badges Jellyfin's listing gives Severance: a zh-TW sidecar next to S01E01,
 # nothing next to S01E02, and no file at all for the season 2 episode. No badge
 # here comes from a file under the test media folder.
 SEVERANCE_SEASONS = [(1, [(1, "done"), (2, "missing")]), (2, [(1, "unavailable")])]
-
-
-def jellyfin_lists_a_sidecar_for_one_episode(http):
-    """Tell this Jellyfin fake it scanned a zh-TW subtitle next to Severance S01E01.
-
-    Nothing is written under the test media folder for it, and the same listing
-    answers the library page and this show page."""
-    episodes_with_streams(http, "e1", jellyfin_subtitle_stream(f"{SEVERANCE_S01E01}.zh-TW.srt", lang="zho"))
 
 
 def test_a_show_page_answers_with_its_badges_while_the_media_folder_is_stalled(media_stall, library):
@@ -35,7 +27,7 @@ def test_a_show_page_answers_with_its_badges_while_the_media_folder_is_stalled(m
 
     The page waits for nothing here, so the stall is the whole difference: a page
     that still checked the folder would answer 503 instead of these badges."""
-    jellyfin_lists_a_sidecar_for_one_episode(library.http)
+    jellyfin_lists_a_sidecar_for_the_movie_and_one_episode(library.http)
     media_stall.stall()
 
     async def scenario():
@@ -57,12 +49,12 @@ def test_a_show_page_answers_with_its_badges_while_the_media_folder_is_stalled(m
     run_scenario(scenario())
 
 
-def test_a_show_page_answers_the_same_badges_while_the_media_folder_stalls_and_after(
+def test_a_show_page_answers_the_same_badges_while_the_media_folder_stalls_and_after_it_answers(
         media_stall, library):
     """Story 24: the answer does not depend on the media folder at all. The page
     gives these badges while the folder is stalled, and the same badges once the
     folder answers again, with no restart and no changed listing."""
-    jellyfin_lists_a_sidecar_for_one_episode(library.http)
+    jellyfin_lists_a_sidecar_for_the_movie_and_one_episode(library.http)
     media_stall.stall()
 
     async def scenario():

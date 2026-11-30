@@ -938,13 +938,11 @@ POSTER_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="poster")
 # wait forever, it never fails by itself, and the thread waiting there cannot
 # be cancelled. It gets its own pool, so a stuck folder cannot take the lookup,
 # model and poster pools with it. A job or a legacy request waits for the folder
-# as long as it takes, in a thread no other request depends on. No library page
-# waits here: the library page and a show page answer their badges out of the
-# media server's own listings, so a stalled media folder can hold no page and can
-# fill this pool with no request that gave up.
-# A check that waits holds one media worker until the folder answers, so at most
-# MEDIA_POOL_WORKERS of them wait at once; the lookup, model and poster pools,
-# and the event loop, stay free whatever the media folder does.
+# as long as it takes, in a thread no other request depends on. No page waits
+# here: the library pages and a show page answer their badges out of the media
+# server's own listings, so a stalled media folder can hold no page.
+# At most MEDIA_POOL_WORKERS checks wait there at once; the lookup, model and
+# poster pools, and the event loop, stay free whatever the media folder does.
 MEDIA_POOL_WORKERS = 8
 MEDIA_POOL = ThreadPoolExecutor(max_workers=MEDIA_POOL_WORKERS, thread_name_prefix="media")
 GEMINI_RETRY_SECONDS = 600
@@ -963,10 +961,9 @@ async def in_media_pool(fn, *args, **kwargs):
     """Media-folder work a job or a legacy request waits for as long as the
     media folder takes.
 
-    It runs in a thread, so a folder that answers slowly never holds the event
-    loop the requests are served on. Only a job or a legacy request waits here, and
-    it waits as long as the folder takes: a library page answers its badges out of
-    the media server's listings, so it asks this pool for nothing."""
+    It runs in a thread, so a folder that answers slowly never holds the event loop
+    the requests are served on. No page calls this: a badge comes from a media
+    server's listings."""
     return await run_in(MEDIA_POOL, fn, *args, **kwargs)
 
 

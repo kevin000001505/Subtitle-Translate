@@ -454,7 +454,7 @@ def test_the_source_sidecar_is_not_the_chosen_language_on_the_show_page(library)
     assert episode_badges(library) == [(1, 1, "missing"), (1, 2, "missing"), (2, 1, "unavailable")]
 
 
-def test_an_embedded_subtitle_track_does_not_make_an_episode_done(library):
+def test_an_embedded_subtitle_track_does_not_make_an_episode_done_on_the_show_page(library):
     """A subtitle inside the video file is not a sidecar this backend wrote.
 
     The zh-TW file sits on the test media folder, and Jellyfin lists the same
