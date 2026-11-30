@@ -1136,7 +1136,18 @@ def _subtitle_status(item, lang, active, known_sidecars) -> str:
         return "unmapped" if item.unmapped else "unavailable"
     if (path, lang) in active:
         return "running"
-    return "done" if sidecar_subtitle_path(path, lang) in known_sidecars else "missing"
+    return "done" if _sidecar_subtitle_for(item, lang) in known_sidecars else "missing"
+
+
+def _sidecar_subtitle_for(item, lang) -> str | None:
+    """The one sidecar that can make this item done for this language: the
+    `<lang>.srt` next to its video, or None when the item has no file to put one
+    next to.
+
+    The rule and the collector both ask here, so they cannot disagree about which
+    path a badge is about: a collector that checked another path would answer
+    missing for every item, silently."""
+    return sidecar_subtitle_path(item.path, lang) if item.path else None
 
 
 def _badge_statuses(items, lang, active, known_sidecars) -> list[str]:
@@ -1150,17 +1161,34 @@ def _badge_statuses(items, lang, active, known_sidecars) -> list[str]:
 
 
 def _sidecar_subtitles_on_disk(items, lang) -> list[set[str]]:
-    """One set per item, in the given order: that item's sidecar subtitle paths
-    that are on the media folder.
+    """The badge evidence the media folder gives today: one set per item, in the
+    given order — that item's sidecar for this language when its file is on the
+    media folder, and an empty set when it is not.
 
     Called in the media pool, so one library page needs one batch of checks and
-    no title card or episode card looks the files up again. This is the badge
-    evidence's source today; the rule above only takes it as data."""
+    no title card or episode card looks the files up again. A set holds at most
+    the one path this caller checks, because it checks only the path the rule
+    asks about; the rule takes the known sidecars as a set whatever their source.
+    This is the badge evidence's source today; the rule above only takes it as
+    data."""
     known = []
     for item in items:
-        sidecar = sidecar_subtitle_path(item.path, lang) if item.path else None
+        sidecar = _sidecar_subtitle_for(item, lang)
         known.append({sidecar} if sidecar and os.path.exists(sidecar) else set())
     return known
+
+
+async def _badge_statuses_from_media_folder(server, items, lang, active) -> list[str]:
+    """Each item's badge, in the given order: today's caller of the badge rule.
+
+    It collects the evidence with one batch of media-folder checks — in the media
+    pool, under the page's deadline, 503 naming the media folder when the folder
+    gives no answer — and hands it to the rule as data. Both pages call it here,
+    so a change to where badge evidence comes from changes this function and the
+    two pages, not the rule."""
+    known_sidecars = await media_folder_or_503(server.media_folder, _sidecar_subtitles_on_disk,
+                                               items, lang)
+    return _badge_statuses(items, lang, active, known_sidecars)
 
 
 def _badge_order(titles, episodes_by_show) -> list:
@@ -1177,23 +1205,24 @@ def _badge_order(titles, episodes_by_show) -> list:
 
 def _show_rollup(episodes, statuses) -> dict:
     """A show card's own fields, rolled up from its episodes' statuses: the
-    done / usable count, then the badge.
+    done / available count, then the badge.
 
-    A running episode wins. A show with no episode a job could use is unmapped
-    — naming one such episode's server path — or unavailable. Otherwise the
-    count decides: done when every usable episode is translated, partial when
-    some are, missing when none are. The unusable episodes are not counted."""
-    usable = [status for status in statuses if status not in ("unavailable", "unmapped")]
+    A running episode wins. A show with no available episode — no episode with a
+    file a job could use — is unmapped, naming one such episode's server path, or
+    unavailable. Otherwise the count decides: done when every available episode is
+    translated, partial when some are, missing when none are. An episode with no
+    file, and an episode with a file outside the path map, is not available."""
+    available = [status for status in statuses if status not in ("unavailable", "unmapped")]
     done = statuses.count("done")
-    rollup = {"done": done, "total": len(usable)}
+    rollup = {"done": done, "total": len(available)}
     if "running" in statuses:
         rollup["status"] = "running"
-    elif not usable and "unmapped" in statuses:
+    elif not available and "unmapped" in statuses:
         rollup["status"] = "unmapped"
         rollup["server_path"] = next(e.server_path for e in episodes if e.unmapped)
-    elif not usable:
+    elif not available:
         rollup["status"] = "unavailable"
-    elif done == len(usable):
+    elif done == len(available):
         rollup["status"] = "done"
     else:
         rollup["status"] = "partial" if done else "missing"
@@ -1229,9 +1258,7 @@ async def library_endpoint(server_name: str, lang: LangCode = DEFAULT_TARGET_LAN
     titles, episodes_by_show = await _library(server_name, refresh)
     active = jobs.active_targets(DB_FILE)
     order = _badge_order(titles, episodes_by_show)
-    known_sidecars = await media_folder_or_503(server.media_folder, _sidecar_subtitles_on_disk,
-                                               order, lang)
-    badges = iter(_badge_statuses(order, lang, active, known_sidecars))
+    badges = iter(await _badge_statuses_from_media_folder(server, order, lang, active))
     result = []
     for title in titles:
         entry = {"id": title.id, "kind": title.kind, "name": title.name, "year": title.year,
@@ -1255,9 +1282,7 @@ async def show_endpoint(server_name: str, show_id: str, lang: LangCode = DEFAULT
     except MediaServerError as e:
         raise HTTPException(502, str(e))
     active = jobs.active_targets(DB_FILE)
-    known_sidecars = await media_folder_or_503(server.media_folder, _sidecar_subtitles_on_disk,
-                                               episodes, lang)
-    statuses = _badge_statuses(episodes, lang, active, known_sidecars)
+    statuses = await _badge_statuses_from_media_folder(server, episodes, lang, active)
     seasons: dict[int, list] = {}
     for e, status in zip(episodes, statuses):
         seasons.setdefault(e.season, []).append({
