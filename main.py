@@ -271,6 +271,7 @@ def init_db():
     conn.commit()
     conn.close()
     jobs.init(DB_FILE)
+    benchmark.init(DB_FILE)
 
 def log_api_call():
     try:
@@ -1586,6 +1587,102 @@ async def benchmark_candidates_endpoint(server: str, source_lang: LangCode, targ
     titles, episodes_by_show = await _library(server)   # _library answers 404 for an unknown server
     return {"server": server, "source_lang": source_lang, "target_lang": target_lang,
             "candidates": benchmark.candidates(titles, episodes_by_show, source_lang, target_lang)}
+
+
+class CaseRequest(BaseModel):
+    """What the operator registered: the candidate, by the server and id the candidate
+    list named it with, and the two languages of the pair.
+
+    No file path: registration re-discovers the pair from these four fields, so a
+    caller cannot point it at a file of their choosing."""
+    server: str
+    kind: Literal["movie", "show", "episode"]
+    id: str = Field(min_length=1)
+    source_lang: LangCode
+    target_lang: LangCode
+
+
+@app.post("/benchmark/cases")
+async def register_benchmark_cases(req: CaseRequest):
+    """Register this candidate - or, for a show, every episode of it that holds a
+    pair - as a benchmark test case.
+
+    This is the explicit operator action that reads subtitle files: both are opened
+    in the media pool, the reference is copied and hashed into the case, and
+    coverage is measured so a reference from a different release is refused here
+    rather than after it has wasted a run.
+
+    One answer, three lists, as POST /jobs answers: a show is many candidates, so a
+    pair the service would not take is reported next to the cases it did take
+    rather than turned into an error that hides them."""
+    titles, episodes_by_show = await _library(req.server)   # _library answers 404 for an unknown server
+    chosen = list(benchmark.selected(titles, episodes_by_show, req.source_lang, req.target_lang,
+                                     kind=req.kind, item_id=req.id))
+    if not chosen:
+        raise HTTPException(404, f"{req.kind} {req.id!r} is not in the {req.server} library")
+    created, refused, skipped = [], [], []
+    for item, title, candidate in chosen:
+        if candidate is None:
+            # An unaired episode has no file and no pair either, and saying "no pair"
+            # about it would send the operator looking for a subtitle that could
+            # never help: the two are reported apart.
+            reason = "no file" if not item.path else "no pair"
+            skipped.append({"id": item.id, "title": title, "reason": reason})
+            continue
+        source_naming, target_naming = candidate["source"]["naming"], candidate["target"]["naming"]
+        try:
+            read = await in_media_pool(benchmark.read_pair, item.path, source_naming, target_naming,
+                                       get_smart_chunks)
+        except OSError as e:
+            # The server listed a sidecar it has not rescanned since: discovery
+            # opens no file, so a listing that has moved on is found out here. One
+            # such episode must not fail the rest of a show's registration.
+            logger.warning(f"BENCHMARK {title}: {e}")
+            skipped.append({"id": item.id, "title": title, "reason": "unreadable"})
+            continue
+        if read["coverage"] < benchmark.MIN_COVERAGE:
+            refused.append({"id": item.id, "title": title, "reason": "coverage",
+                            "coverage": read["coverage"]})
+            continue
+        created.append(benchmark.add_case(
+            DB_FILE, server=req.server, item_id=item.id, title=title, video_path=item.path,
+            source_lang=req.source_lang, target_lang=req.target_lang,
+            source_naming=source_naming, target_naming=target_naming,
+            reference_text=read["text"], reference_hash=read["hash"], coverage=read["coverage"]))
+    return {"server": req.server, "source_lang": req.source_lang, "target_lang": req.target_lang,
+            "threshold": benchmark.MIN_COVERAGE,
+            "created": created, "refused": refused, "skipped": skipped}
+
+
+@app.post("/benchmark/cases/check")
+async def check_benchmark_references():
+    """Read every case's reference file again and record whether it still matches the
+    snapshot the case holds.
+
+    An action, not a page: it opens files, so it goes through the media pool and the
+    operator asks for it. The case list then reports the answer without opening
+    anything, which is what keeps a stalled media folder from holding that page."""
+    for case in benchmark.cases(DB_FILE):
+        found = await in_media_pool(benchmark.disk_hash, case["video_path"], case["target_naming"])
+        benchmark.record_check(DB_FILE, case["id"], found)
+    return {"cases": benchmark.cases(DB_FILE)}
+
+
+@app.get("/benchmark/cases")
+def list_benchmark_cases():
+    """The registered test cases, from stored data alone.
+
+    No subtitle file is opened here: this answers a page, and a stalled media folder
+    must not be able to hold one."""
+    return {"cases": benchmark.cases(DB_FILE)}
+
+
+@app.delete("/benchmark/cases/{case_id}")
+def remove_benchmark_case(case_id: int):
+    """Forget this test case and the snapshot it holds."""
+    if not benchmark.remove(DB_FILE, case_id):
+        raise HTTPException(404, f"No benchmark case {case_id}")
+    return {"removed": case_id}
 
 
 @app.get("/library/{server_name}")

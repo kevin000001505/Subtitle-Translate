@@ -99,6 +99,15 @@ def sidecar_spelling(video_path: str, sidecar_path: str) -> str | None:
     return sidecar_path[len(stem) + 1:-len(".srt")]
 
 
+def sidecar_named(video_path: str, naming: str) -> str:
+    """`Arrival.mkv` and `.cht.srt` -> `Arrival.cht.srt`: the file a naming names.
+
+    The inverse of `sidecar_spelling`, and the only way back from a naming an
+    operator was shown to the file it was read from: a benchmark test case stores
+    the naming it matched, never a path a caller handed it."""
+    return f"{os.path.splitext(video_path)[0]}{naming}"
+
+
 # The spellings a real library uses for a sidecar's language, each mapped onto the
 # LANGUAGES codes it can mean. A library filled by Bazarr, by OpenSubtitles, by hand
 # and by other tools over years holds several spellings of the same language, and only

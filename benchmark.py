@@ -5,28 +5,37 @@ listed sidecars (GLOSSARY) - and opens no file, so the Benchmark tab can never h
 on a stalled media folder. Registration, which does read files, is a separate and
 explicitly operator-driven step.
 """
-from subtitle_files import sidecar_langs, sidecar_spelling, subtitle_suffix
+import hashlib
+import os
+import sqlite3
+import time
+from pathlib import Path
+
+import pysubs2
+
+from subtitle_files import sidecar_langs, sidecar_named, sidecar_spelling, subtitle_suffix
 
 
 def candidates(titles, episodes_by_show, source_lang: str, target_lang: str) -> list[dict]:
     """Every title holding a listed sidecar in both languages, each as the tab shows it."""
     found = (_candidate(item, source_lang, target_lang, **shown)
-             for item, shown in _offerable(titles, episodes_by_show))
+             for _owner, item, shown in _offerable(titles, episodes_by_show))
     return [entry for entry in found if entry]
 
 
 def _offerable(titles, episodes_by_show):
-    """Every item the tab could offer, each with what the tab names it by.
+    """Every item the tab could offer: the title it belongs to, the item itself, and
+    what the tab names it by.
 
     A movie is one item. Each episode of a show is its own: a show is not one piece
     of dialogue, and a rolled-up card would hide which of its episodes hold a pair."""
     for title in titles:
         if title.kind == "movie":
-            yield title, {"kind": "movie", "name": title.name}
+            yield title, title, {"kind": "movie", "name": title.name}
         else:
             for episode in episodes_by_show.get(title.id, []):
-                yield episode, {"kind": "episode", "name": episode.name, "show": title.name,
-                                "season": episode.season, "number": episode.number}
+                yield title, episode, {"kind": "episode", "name": episode.name, "show": title.name,
+                                       "season": episode.season, "number": episode.number}
 
 
 def _candidate(item, source_lang: str, target_lang: str, **shown) -> dict | None:
@@ -72,3 +81,244 @@ def _unrecognised(spellings: list[str]) -> dict | None:
     if not unknown:
         return None
     return {"naming": subtitle_suffix(unknown[0]), "status": "unrecognised"}
+
+
+DEFAULT_SAMPLE_SIZE = 30
+# A pair whose coverage falls below this is refused at registration: a reference
+# from a different release scores every model near zero, and that symptom is
+# indistinguishable from every model being bad.
+MIN_COVERAGE = float(os.getenv("BENCHMARK_MIN_COVERAGE", "0.6"))
+
+
+def selected(titles, episodes_by_show, source_lang: str, target_lang: str, *, kind: str, item_id: str):
+    """What registration will read for this selection: (item, name, candidate) each.
+
+    A show expands to every episode of it, so registering a show registers every
+    episode that holds a pair - and an episode that holds only one side comes back
+    with a candidate of None, to be reported rather than silently left out.
+
+    The pair is re-discovered here, from the same listings the candidate list
+    answered from, so registration takes a server, a kind and an id and never a
+    file path: a caller must not be able to point registration at a file of their
+    own choosing."""
+    for owner, item, shown in _offerable(titles, episodes_by_show):
+        if kind == "show":
+            if shown["kind"] != "episode" or owner.id != item_id:
+                continue
+        elif shown["kind"] != kind or item.id != item_id:
+            continue
+        yield item, case_title(shown), _candidate(item, source_lang, target_lang, **shown)
+
+
+def case_title(shown: dict) -> str:
+    """What a case is called in the case list and the jobs panel.
+
+    An episode is named by its show and its number, as a translate job names one:
+    "Good News" alone says nothing about which show a score belongs to."""
+    if shown["kind"] != "episode":
+        return shown["name"]
+    return f"{shown['show']} S{shown['season']:02d}E{shown['number']:02d}"
+
+
+# ================= REGISTRATION: READING THE PAIR =================
+
+def read_pair(video_path: str, source_naming: str, target_naming: str, paragraphs,
+              size: int = DEFAULT_SAMPLE_SIZE) -> dict:
+    """Open both subtitles and return the snapshot a case is made of: the
+    reference's own text, its hash, and the coverage measured against the source.
+
+    This is the one part of a benchmark that reads the media folder, so it runs in
+    the media pool (GLOSSARY) on an explicit operator action and never during a
+    page load. `paragraphs` is the service's paragraph grouping, passed in because
+    it lives in main."""
+    source = pysubs2.load(sidecar_named(video_path, source_naming))
+    data = _read_bytes(sidecar_named(video_path, target_naming))
+    text = _decode(data)
+    return {"text": text, "hash": _hash(data),
+            "coverage": coverage(source, pysubs2.SSAFile.from_string(text), paragraphs, size)}
+
+
+def disk_hash(video_path: str, target_naming: str) -> str | None:
+    """What the reference file hashes to now, or None when there is no such file.
+
+    Media pool only, like read_pair: this is the explicit check an operator asks
+    for, never something a page does."""
+    try:
+        return _hash(_read_bytes(sidecar_named(video_path, target_naming)))
+    except OSError:
+        return None
+
+
+def _read_bytes(path: str) -> bytes:
+    """Read a subtitle file. Through Path, so it is a media-folder open like every
+    other read this service makes of one."""
+    return Path(path).read_bytes()
+
+
+def _hash(data: bytes) -> str:
+    """The hash a case stores beside its snapshot, and the one the file on disk is
+    checked against later: the bytes themselves, so a reference re-encoded or
+    re-downloaded is seen to have changed whatever its name and timestamps say."""
+    return hashlib.sha256(data).hexdigest()
+
+
+def _decode(data: bytes) -> str:
+    """A subtitle file as text. utf-8 is what Bazarr, OpenSubtitles and this service
+    all write; a byte that is not utf-8 is replaced rather than refused, so one
+    oddly encoded reference cannot fail a whole show's registration - and the cue
+    count the case reports is there for the operator to notice it by."""
+    return data.decode("utf-8-sig", errors="replace")
+
+
+def coverage(source, reference, paragraphs, size: int = DEFAULT_SAMPLE_SIZE) -> float:
+    """The share of the sampled source paragraphs that hold an overlapping reference cue.
+
+    The sample here spans the source subtitle's WHOLE runtime: `size` paragraphs
+    evenly spaced across every paragraph it holds, or all of them when it holds
+    fewer. It is deliberately NOT restricted to the region the reference covers.
+
+    A benchmark run's own sample (issue #65) is a different sample, drawn from the
+    paragraphs that DO have reference cover - it has to be, since a paragraph with
+    no reference cue cannot be scored. Measuring coverage over that same region
+    would make coverage ~1.0 by construction and could never catch the reference
+    from a different release that this number exists to catch.
+
+    The size of the sample is not visible in the number: an evenly spaced sample
+    over the whole runtime and every paragraph of that runtime agree to within one
+    paragraph, whatever the pair. It is a sample because the glossary defines
+    coverage over one, and because a feature-length pair is thousands of cues
+    against thousands of cues."""
+    sampled = _evenly_spaced(paragraphs(source), size)
+    if not sampled:
+        return 0.0
+    covered = sum(_is_covered(reference, paragraph) for paragraph in sampled)
+    return round(covered / len(sampled), 4)
+
+
+def _evenly_spaced(items: list, size: int) -> list:
+    """`size` of these, spread evenly from the first to the last; all of them when
+    there are no more than `size`."""
+    if size < 1 or not items:
+        return []
+    if len(items) <= size:
+        return list(items)
+    if size == 1:
+        return [items[0]]
+    step = (len(items) - 1) / (size - 1)
+    return [items[round(i * step)] for i in range(size)]
+
+
+def _is_covered(reference, paragraph) -> bool:
+    """Whether any reference cue overlaps this paragraph's span.
+
+    Two independently authored subtitles never share cue boundaries, so overlap -
+    not equality - is what says the reference has something to say here."""
+    start, end = paragraph[0][1].start, paragraph[-1][1].end
+    return any(cue.start < end and cue.end > start for cue in reference)
+
+
+# ================= STORAGE: THE REGISTERED TEST CASES =================
+
+def _connect(db_file):
+    conn = sqlite3.connect(db_file, timeout=10)
+    conn.row_factory = sqlite3.Row
+    # WAL, per ADR 0001: one SQLite file, and the mode is a property of the file,
+    # so every connection to it sets the same mode the job queue does.
+    conn.execute("PRAGMA journal_mode=WAL")
+    return conn
+
+
+def init(db_file):
+    with _connect(db_file) as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS benchmark_cases (
+            id INTEGER PRIMARY KEY, server TEXT NOT NULL, item_id TEXT NOT NULL,
+            title TEXT NOT NULL, video_path TEXT NOT NULL, source_lang TEXT NOT NULL,
+            target_lang TEXT NOT NULL, source_naming TEXT NOT NULL, target_naming TEXT NOT NULL,
+            reference_text TEXT NOT NULL, reference_hash TEXT NOT NULL,
+            reference_disk_hash TEXT, reference_checked_at REAL,
+            coverage REAL NOT NULL, created_at REAL NOT NULL)""")
+
+
+def add_case(db_file, *, server, item_id, title, video_path, source_lang, target_lang,
+             source_naming, target_naming, reference_text, reference_hash, coverage) -> dict:
+    """Store one registered case, and answer with it as the case list shows it."""
+    now = time.time()
+    with _connect(db_file) as conn:
+        cursor = conn.execute(
+            "INSERT INTO benchmark_cases (server, item_id, title, video_path, source_lang,"
+            " target_lang, source_naming, target_naming, reference_text, reference_hash,"
+            " reference_disk_hash, reference_checked_at, coverage, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (server, item_id, title, video_path, source_lang, target_lang, source_naming,
+             target_naming, reference_text, reference_hash,
+             # The file was just read and the snapshot is a copy of it, so the case
+             # starts out matching the disk: a check now would say exactly this.
+             reference_hash, now, coverage, now))
+        return _case(conn.execute("SELECT * FROM benchmark_cases WHERE id = ?",
+                                  (cursor.lastrowid,)).fetchone())
+
+
+def record_check(db_file, case_id, found: str | None):
+    """Store what the reference file hashed to just now - None when it is gone - so
+    the case list can report a reference that no longer matches its snapshot
+    without opening a file itself."""
+    with _connect(db_file) as conn:
+        conn.execute("UPDATE benchmark_cases SET reference_disk_hash = ?, reference_checked_at = ?"
+                     " WHERE id = ?", (found, time.time(), case_id))
+
+
+def cases(db_file) -> list[dict]:
+    """Every registered case, oldest first, read from stored data alone.
+
+    No file is opened here: this answers a page, and no page asks the media pool
+    (GLOSSARY) for anything."""
+    with _connect(db_file) as conn:
+        return [_case(row) for row in
+                conn.execute("SELECT * FROM benchmark_cases ORDER BY id").fetchall()]
+
+
+def remove(db_file, case_id) -> bool:
+    """Drop this case and the snapshot it holds. False when no such case is registered.
+
+    The snapshot goes with the case: it was a copy taken for this case alone, and a
+    case nobody can reach is not something to score against."""
+    with _connect(db_file) as conn:
+        return conn.execute("DELETE FROM benchmark_cases WHERE id = ?", (case_id,)).rowcount > 0
+
+
+def _case(row) -> dict:
+    """One case as the API shows it.
+
+    The snapshot's own text is not in here - a case list of a hundred episodes
+    would carry a megabyte of subtitle nobody is reading - but its cue count is, so
+    the operator can see what the case actually holds."""
+    return {"id": row["id"], "server": row["server"], "item_id": row["item_id"],
+            "title": row["title"], "video_path": row["video_path"],
+            "source_lang": row["source_lang"], "target_lang": row["target_lang"],
+            "source_naming": row["source_naming"], "target_naming": row["target_naming"],
+            "coverage": row["coverage"], "created_at": row["created_at"],
+            "reference": {"hash": row["reference_hash"],
+                          "cues": _cue_count(row["reference_text"]),
+                          "status": _reference_status(row),
+                          "checked_at": row["reference_checked_at"]}}
+
+
+def _reference_status(row) -> str:
+    """Whether the file this case was registered from is still the text the case holds.
+
+    matched / changed / missing is what the operator needs to know before trusting
+    two runs months apart against each other. unchecked is the honest answer for a
+    case whose file has not been read since - nothing here opens a file."""
+    if row["reference_checked_at"] is None:
+        return "unchecked"
+    if not row["reference_disk_hash"]:
+        return "missing"
+    return "matched" if row["reference_disk_hash"] == row["reference_hash"] else "changed"
+
+
+def _cue_count(text: str) -> int:
+    """How many cues the snapshot holds, for the operator to recognise it by."""
+    try:
+        return len(pysubs2.SSAFile.from_string(text))
+    except Exception:       # a report field, never a decision: an unparseable snapshot reads as none
+        return 0

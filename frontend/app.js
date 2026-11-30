@@ -47,6 +47,23 @@ const NAMING_NOTE = {
     unrecognised: 'no alias recognises this naming',
 };
 
+// What a registered case says about the reference file it was snapshotted from.
+// The case always holds its own copy, so none of these stops it being run: they
+// say whether a score taken today is comparable with one taken months ago.
+const REFERENCE_NOTE = {
+    changed: 'the file on disk is no longer this text',
+    missing: 'the file on disk is gone',
+    unchecked: 'not checked since it was registered',
+};
+
+// Why a candidate could not become a case. Coverage is reported with its own
+// number, so it is not in here.
+const SKIP_REASON = {
+    'no pair': 'has a subtitle in only one of the two languages',
+    'no file': 'has no video file',
+    unreadable: 'the media server lists a subtitle that is not on disk',
+};
+
 const state = {
     config: null,
     server: null,
@@ -207,6 +224,7 @@ function setOp(op) {
     if (benchmarking) {
         $('library-state').classList.add('hidden');
         loadCandidates();
+        loadCases();
     } else if (leavingBenchmark) {
         loadLibrary();
     }
@@ -322,6 +340,103 @@ async function loadCandidates() {
     }
 }
 
+async function registerCandidate(candidate, button) {
+    // One row, one candidate: the list names each episode separately, because each
+    // holds its own dialogue. Registering a whole show in one call is in the API
+    // (kind: "show") and has no control here yet.
+    button.disabled = true;
+    try {
+        const body = await api('/benchmark/cases', {
+            method: 'POST',
+            body: JSON.stringify({ server: state.server, kind: candidate.kind, id: candidate.id,
+                                   source_lang: state.sourceLang, target_lang: state.lang }),
+        });
+        toast(registrationOutcome(body));
+        loadCases();
+    } catch (e) {
+        toast(`Could not register: ${e.message}`);
+    } finally {
+        button.disabled = false;
+    }
+}
+
+function registrationOutcome(body) {
+    // The number alone would hide a refusal, and a refusal is the whole reason
+    // coverage is measured: it is named with the coverage found.
+    const lines = body.created.map(c => `${c.title}: registered, ${percent(c.coverage)} covered`);
+    for (const r of body.refused) {
+        lines.push(`${r.title}: refused, only ${percent(r.coverage)} of it covered` +
+                   ` (${percent(body.threshold)} needed)`);
+    }
+    for (const s of body.skipped) lines.push(`${s.title}: ${SKIP_REASON[s.reason] || s.reason}`);
+    return lines.join(' · ') || 'Nothing to register';
+}
+
+async function loadCases() {
+    const status = $('cases-state');
+    try {
+        renderCases((await api('/benchmark/cases')).cases);
+    } catch (e) {
+        status.classList.remove('hidden');
+        status.textContent = `Could not read the test cases: ${e.message}`;
+    }
+}
+
+async function checkReferences() {
+    // Reading the files is an action, never a page load: the button is the action.
+    const button = $('check-references');
+    button.disabled = true;
+    try {
+        const cases = (await api('/benchmark/cases/check', { method: 'POST' })).cases;
+        renderCases(cases);
+        const moved = cases.filter(c => c.reference.status !== 'matched');
+        toast(moved.length ? `${moved.length} reference(s) no longer match their snapshot`
+                           : 'Every reference still matches its snapshot');
+    } catch (e) {
+        toast(`Could not check the references: ${e.message}`);
+    } finally {
+        button.disabled = false;
+    }
+}
+
+async function removeCase(id) {
+    try {
+        await api(`/benchmark/cases/${id}`, { method: 'DELETE' });
+        loadCases();
+    } catch (e) {
+        toast(`Could not remove the case: ${e.message}`);
+    }
+}
+
+function renderCases(cases) {
+    const status = $('cases-state');
+    const list = $('cases');
+    list.innerHTML = '';
+    status.classList.toggle('hidden', cases.length > 0);
+    if (!cases.length) {
+        status.textContent = 'No test case registered yet. Register a candidate above.';
+        return;
+    }
+    for (const c of cases) {
+        const row = el('li', { className: 'candidate' });
+        row.append(el('span', { className: 'candidate-name', textContent: c.title }));
+        const detail = el('span', { className: 'candidate-naming' });
+        detail.append(el('span', { className: 'muted',
+                                   textContent: `${c.source_lang}→${c.target_lang} · ` }),
+                      el('code', { textContent: c.target_naming }),
+                      el('span', { className: 'muted',
+                                   textContent: ` ${c.reference.cues} cues · ${percent(c.coverage)} covered` }));
+        const note = REFERENCE_NOTE[c.reference.status];
+        if (note) detail.append(el('span', { className: `chip-warn ${c.reference.status}`, textContent: note }));
+        detail.append(el('button', { className: 'link', textContent: 'Remove',
+                                     onclick: () => removeCase(c.id) }));
+        row.append(detail);
+        list.append(row);
+    }
+}
+
+function percent(share) { return `${Math.round(share * 100)}%`; }
+
 function candidateLabel(c) {
     const episode = `S${String(c.season).padStart(2, '0')}E${String(c.number).padStart(2, '0')}`;
     return c.kind === 'episode' ? `${c.show} ${episode} — ${c.name}` : c.name;
@@ -351,6 +466,8 @@ function renderCandidates(candidates) {
                       ...namingSide(c.source),
                       el('span', { className: 'muted', textContent: ` ${state.lang}: ` }),
                       ...namingSide(c.target));
+        naming.append(el('button', { className: 'link', textContent: 'Register',
+                                     onclick: (e) => registerCandidate(c, e.target) }));
         row.append(naming);
         list.append(row);
     }
@@ -608,6 +725,7 @@ async function init() {
     $('clear-selection').onclick = clearSelection;
     $('reload').onclick = () => loadLibrary(true);
     $('show-apply').onclick = () => $('show-dialog').close();
+    $('check-references').onclick = checkReferences;
     $('jobs-toggle').onclick = () => $('jobs-panel').classList.toggle('collapsed');
     $('jobs-clear').onclick = async () => { await api('/jobs/finished', { method: 'DELETE' }); refreshJobs(); };
     setOp('translate');

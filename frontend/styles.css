@@ -217,6 +217,18 @@ main { padding: 20px 24px; }
 
 .candidate-name { font-weight: 600; }
 
+/* The registered test cases sit under the candidate list, in the same rows. */
+.cases-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin: 20px 0 8px;
+}
+
+.cases-head h2 { font-size: 1rem; margin: 0; }
+
+.candidate-naming .link { margin-left: 12px; }
+
 .candidate-naming code {
     padding: 1px 5px;
     border-radius: 4px;
