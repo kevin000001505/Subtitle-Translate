@@ -118,7 +118,7 @@ def test_both_library_pages_answer_with_their_badges_while_the_media_folder_is_s
     it.
 
     The stall is the whole difference: each of these pages used to give up on the
-    folder and answer 503. The legacy shift held on the folder is what proves the
+    folder and answer 503. The legacy sync held on the folder is what proves the
     folder is stalled while both pages answer."""
     jellyfin_lists_a_sidecar_for_the_movie_and_one_episode(library.http)
     media_stall.stall()

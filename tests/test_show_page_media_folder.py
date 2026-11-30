@@ -24,7 +24,7 @@ def test_a_show_page_answers_with_its_badges_while_the_media_folder_is_stalled(m
     header and languages (/config), the job list, the model list, a poster and a new
     job (a media-server lookup with no file check) answer with it.
 
-    The legacy shift stuck on the folder is the control: the folder really is
+    The legacy sync stuck on the folder is the control: the folder really is
     stalled, and it is what a page used to wait on. A page that still checked the
     folder would answer 503 here instead of these badges."""
     jellyfin_lists_a_sidecar_for_the_movie_and_one_episode(library.http)
@@ -48,7 +48,7 @@ def test_a_show_page_answers_with_its_badges_while_the_media_folder_is_stalled(m
                 response = await request_within(client, method, path, **kwargs)
                 assert response.status_code == 200, (method, path, response.text)
 
-            assert not waiting.done(), "the shift answered while the media folder was stalled"
+            assert not waiting.done(), "the sync answered while the media folder was stalled"
             await release_and_finish(media_stall, waiting)
 
     run_scenario(scenario())
@@ -60,7 +60,7 @@ def test_a_show_page_answers_the_same_badges_while_the_media_folder_stalls_and_a
     gives these badges while the folder is stalled, and the same badges once the
     folder answers again, with no restart and no changed listing.
 
-    The shift that answers once the folder does is the proof that the folder really
+    The sync that answers once the folder does is the proof that the folder really
     stopped answering, and then started again."""
     jellyfin_lists_a_sidecar_for_the_movie_and_one_episode(library.http)
     media_stall.stall()

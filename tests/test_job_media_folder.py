@@ -155,12 +155,11 @@ def test_every_media_worker_waiting_on_the_media_folder_does_not_take_the_backen
         async with asgi_client() as client:
             await queue_job(client, items=[{"kind": "movie", "id": "m1"}])
 
-            # Each legacy shift waits on the folder as long as it takes and holds one
+            # Each legacy sync waits on the folder as long as it takes and holds one
             # media worker: together they fill the pool.
-            shifts = [asyncio.create_task(client.post("/shift",
-                                                      json={"path": str(library.show), "offset_ms": 1000}))
-                      for _ in range(main.MEDIA_POOL_WORKERS)]
-            assert await media_folder_is_stuck(media_stall), "no shift reached the media folder"
+            syncs = [asyncio.create_task(client.post("/sync", json={"path": str(library.show)}))
+                     for _ in range(main.MEDIA_POOL_WORKERS)]
+            assert await media_folder_is_stuck(media_stall), "no sync reached the media folder"
 
             # With every media worker waiting on the mount, both pages answer with
             # their badges even with nothing cached, the other endpoints answer, and
@@ -187,7 +186,7 @@ def test_every_media_worker_waiting_on_the_media_folder_does_not_take_the_backen
 
             job = asyncio.create_task(main.run_next_job())
             try:
-                # No media worker is free: the job waits behind the stuck shifts.
+                # No media worker is free: the job waits behind the stuck syncs.
                 await asyncio.wait_for(asyncio.shield(job), MEDIA_WAIT_SECONDS)
             except asyncio.TimeoutError:
                 pass                               # the job is still waiting on the folder
@@ -197,7 +196,7 @@ def test_every_media_worker_waiting_on_the_media_folder_does_not_take_the_backen
 
             media_stall.release()
             assert await asyncio.wait_for(job, REQUEST_DEADLINE_SECONDS) is True
-            await asyncio.wait_for(asyncio.gather(*shifts), SCENARIO_DEADLINE_SECONDS)
+            await asyncio.wait_for(asyncio.gather(*syncs), SCENARIO_DEADLINE_SECONDS)
 
     run_scenario(scenario())
 

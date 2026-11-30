@@ -654,7 +654,7 @@ async def media_folder_is_stuck(stalled: StalledMediaFolder,
 
 
 async def a_request_stuck_on_the_media_folder(client, stalled: StalledMediaFolder, path) -> asyncio.Task:
-    """Start a legacy /shift over `path`, and wait until its media-folder check is
+    """Start a legacy /sync over `path`, and wait until its media-folder check is
     stuck. Returns the pending task.
 
     No page asks the media pool for anything (GLOSSARY: badge), so a stall test that
@@ -662,7 +662,7 @@ async def a_request_stuck_on_the_media_folder(client, stalled: StalledMediaFolde
     the page answers. The test releases the stall and awaits the task
     (release_and_finish).
     """
-    waiting = asyncio.create_task(client.post("/shift", json={"path": str(path), "offset_ms": 1000}))
+    waiting = asyncio.create_task(client.post("/sync", json={"path": str(path)}))
     assert await media_folder_is_stuck(stalled), "no request reached the stalled media folder"
     assert not waiting.done(), "the request answered while the media folder was stalled"
     return waiting
