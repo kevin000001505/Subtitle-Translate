@@ -154,7 +154,7 @@ def test_an_episode_sidecar_counts_on_its_show_card(library):
     assert statuses(library)["Severance"] == ("partial", 1, 2)
 
 
-def test_an_embedded_subtitle_track_does_not_make_a_movie_done(library):
+def test_a_subtitle_track_inside_the_video_does_not_make_a_movie_done(library):
     """A subtitle inside the video file is not a sidecar this backend wrote.
 
     The `Arrival.zh-TW.srt` file is on the media folder here, and Jellyfin lists
@@ -405,7 +405,7 @@ def test_config_lists_servers_and_languages(library):
     assert body["default_lang"] == "zh-TW"
 
 
-def test_show_page_lists_seasons_and_episode_status(library):
+def test_show_page_lists_seasons_and_their_episode_badges(library):
     """The show page groups its episodes by season, each carrying its own badge.
 
     Jellyfin lists the zh-TW sidecar next to S01E02 and nothing next to S01E01, and
@@ -454,7 +454,7 @@ def test_the_source_sidecar_is_not_the_chosen_language_on_the_show_page(library)
     assert episode_badges(library) == [(1, 1, "missing"), (1, 2, "missing"), (2, 1, "unavailable")]
 
 
-def test_an_embedded_subtitle_track_does_not_make_an_episode_done_on_the_show_page(library):
+def test_a_subtitle_track_inside_the_video_does_not_make_an_episode_done_on_the_show_page(library):
     """A subtitle inside the video file is not a sidecar this backend wrote.
 
     The zh-TW file sits on the test media folder, and Jellyfin lists the same
@@ -493,6 +493,19 @@ def test_an_unmapped_episode_names_its_server_path_on_the_show_page(library):
 
     assert (episode["status"], episode["server_path"]) == (
         "unmapped", "/data/JellyBridge/Discover/The Expanse (2015)/S01E01.mkv")
+
+
+def test_a_show_page_names_jellyfin_when_jellyfin_has_no_such_show(library):
+    """Story 18 for the show page: a show id Jellyfin does not have is a Jellyfin
+    error, so the page names Jellyfin, not the media folder.
+
+    The fake answers a one-show listing only for a show its episode items name, so
+    it still expresses "no such show", and this page cannot answer an empty season
+    list for a id nobody asked Jellyfin about."""
+    response = library.client.get("/library/jellyfin/shows/s9")
+
+    assert response.status_code == 502, response.text
+    assert "Jellyfin" in response.json()["detail"], response.json()
 
 
 def test_a_special_in_a_shows_library_is_not_listed_as_an_episode(library):

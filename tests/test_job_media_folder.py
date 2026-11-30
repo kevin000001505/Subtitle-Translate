@@ -14,7 +14,7 @@ import pysubs2
 
 import main
 from conftest import (MEDIA_WAIT_SECONDS, SAMPLE_SRT, REQUEST_DEADLINE_SECONDS, SCENARIO_DEADLINE_SECONDS,
-                      asgi_client, badges_of,
+                      SEVERANCE_SEASONS, asgi_client, badges_of,
                       jellyfin_lists_a_sidecar_for_the_movie_and_one_episode, media_folder_is_stuck,
                       request_within, run_scenario, seasons_of)
 
@@ -198,8 +198,7 @@ def test_every_media_worker_waiting_on_the_media_folder_does_not_take_the_backen
 
             show = await request_within(client, "GET", "/library/jellyfin/shows/s1")
             assert show.status_code == 200, show.text
-            assert seasons_of(show.json()) == [(1, [(1, "done"), (2, "missing")]),
-                                               (2, [(1, "unavailable")])]   # Jellyfin's listing, unchanged
+            assert seasons_of(show.json()) == SEVERANCE_SEASONS   # Jellyfin's listing, unchanged
 
             response = await request_within(client, "GET", "/jobs")
             assert response.status_code == 200, response.text

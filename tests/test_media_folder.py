@@ -11,9 +11,10 @@ import os
 import re
 
 import main
-from conftest import (REQUEST_DEADLINE_SECONDS, SCENARIO_DEADLINE_SECONDS, asgi_client,
-                      backend_answers_while, badges_of, jellyfin_lists_a_sidecar_for_the_movie_and_one_episode,
-                      media_folder_is_stuck, request_within, run_scenario, seasons_of)
+from conftest import (REQUEST_DEADLINE_SECONDS, SCENARIO_DEADLINE_SECONDS, SEVERANCE_SEASONS,
+                      a_request_stuck_on_the_media_folder, asgi_client, backend_answers_while, badges_of,
+                      jellyfin_lists_a_sidecar_for_the_movie_and_one_episode, media_folder_is_stuck,
+                      release_and_finish, request_within, run_scenario, seasons_of)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -21,9 +22,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # the deadline, so every one of these names must stay out of every one of these files.
 REMOVED_WITH_THE_PAGE_DEADLINE = ("MEDIA_FOLDER_TIMEOUT_SECONDS", "media_folder_or_503",
                                   "local_roots")
-FILES_WITHOUT_THE_PAGE_DEADLINE = ("main.py", "media_servers.py", "jobs.py",
-                                        "docker-compose.yml", "docker-compose.override.yml",
-                                        ".env.example", "README.md", "GLOSSARY.md")
+# The files #38 names, plus the module whose property and helper went with the
+# deadline, and the glossary that now says no page waits in the media pool.
+FILES_WITHOUT_THE_PAGE_DEADLINE = ("main.py", "media_servers.py", "docker-compose.yml",
+                                   ".env.example", "README.md", "GLOSSARY.md")
 
 
 def read(*parts) -> str:
@@ -116,12 +118,15 @@ def test_both_library_pages_answer_with_their_badges_while_the_media_folder_is_s
     it.
 
     The stall is the whole difference: each of these pages used to give up on the
-    folder and answer 503."""
+    folder and answer 503. The legacy shift held on the folder is what proves the
+    folder is stalled while both pages answer."""
     jellyfin_lists_a_sidecar_for_the_movie_and_one_episode(library.http)
     media_stall.stall()
 
     async def scenario():
         async with asgi_client() as client:
+            waiting = await a_request_stuck_on_the_media_folder(client, media_stall, library.root)
+
             response = await request_within(client, "GET", "/library/jellyfin")
             assert response.status_code == 200, response.text
             assert badges_of(response) == LIBRARY_BADGES
@@ -130,10 +135,9 @@ def test_both_library_pages_answer_with_their_badges_while_the_media_folder_is_s
             assert show.status_code == 200, show.text
             # The same listing evidence: Jellyfin lists a zh-TW sidecar next to
             # S01E01 and nothing next to S01E02.
-            assert seasons_of(show.json()) == [(1, [(1, "done"), (2, "missing")]),
-                                                (2, [(1, "unavailable")])]
+            assert seasons_of(show.json()) == SEVERANCE_SEASONS
 
-            media_stall.release()
+            await release_and_finish(media_stall, waiting)
             response = await request_within(client, "GET", "/library/jellyfin")
             assert response.status_code == 200
             assert badges_of(response) == LIBRARY_BADGES
