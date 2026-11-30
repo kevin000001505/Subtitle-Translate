@@ -45,6 +45,7 @@ def _row(row) -> dict:
 
 
 def init(db_file):
+    now = time.time()
     with _connect(db_file) as conn:
         conn.execute("""CREATE TABLE IF NOT EXISTS jobs (
             id INTEGER PRIMARY KEY, op TEXT NOT NULL, server TEXT, item_id TEXT,
@@ -53,12 +54,12 @@ def init(db_file):
             params TEXT, status TEXT NOT NULL, progress REAL NOT NULL DEFAULT 0,
             message TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL)""")
         conn.execute("""UPDATE jobs SET status = 'failed', message = 'Interrupted by a restart',
-                        updated_at = ? WHERE status = 'running'""", (time.time(),))
+                        updated_at = ? WHERE status = 'running'""", (now,))
         # Shift timing is no longer a job this service can run, so a shift job still
         # queued from an earlier version ends here, next to the rule for a job that
         # was running. Finished shift rows stay as they are.
         conn.execute("""UPDATE jobs SET status = 'failed', message = 'Shift timing was removed',
-                        updated_at = ? WHERE status = 'queued' AND op = 'shift'""", (time.time(),))
+                        updated_at = ? WHERE status = 'queued' AND op = 'shift'""", (now,))
 
 
 def add(db_file, *, op, video_path, target_lang, title="", server=None, item_id=None,

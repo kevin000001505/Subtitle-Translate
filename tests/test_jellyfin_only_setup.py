@@ -55,10 +55,26 @@ def web_ui_no_media_server_messages():
     """The messages the web UI shows when no media server is configured.
 
     They are the string literals in frontend/app.js that name a media server and
-    say it is not configured, in either quote style."""
-    literals = re.findall(r"'([^']*)'|\"([^\"]*)\"", read("frontend", "app.js"))
-    messages = [single or double for single, double in literals]
-    return [m for m in messages if "media server" in m.lower() and "configured" in m.lower()]
+    say it is not configured, in either quote style. Each line is read on its own,
+    and comment lines are dropped: an apostrophe in a comment or in a section header
+    is not the start of a message, and must not pair with a quote further down the
+    file."""
+    messages, in_block = [], False
+    for line in read("frontend", "app.js").splitlines():
+        stripped = line.strip()
+        if in_block:
+            in_block = "*/" not in stripped
+            continue
+        if stripped.startswith("/*"):
+            in_block = "*/" not in stripped
+            continue
+        if stripped.startswith("//"):
+            continue
+        for single, double in re.findall(r"'([^']*)'|\"([^\"]*)\"", line):
+            message = single or double
+            if "media server" in message.lower() and "configured" in message.lower():
+                messages.append(message)
+    return messages
 
 
 def glossary_entry(term):
