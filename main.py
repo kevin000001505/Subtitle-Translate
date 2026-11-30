@@ -18,15 +18,16 @@ import subprocess
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from concurrent.futures import ThreadPoolExecutor
-from typing import Literal
+from typing import Callable, Literal
 import requests
 from pydantic import model_validator
 import jobs
 from media_servers import MediaServerError, configured_servers
+from subtitle_fetch import OpenSubtitlesClient, OpenSubtitlesError
 from translate_gemma import (TRANSLATE_GEMMA_MODEL, TranslateGemmaClient, list_models,
                              models_url as llama_swap_models_url)
 from subtitle_files import (DEFAULT_TARGET_LANG, LANGUAGES, SOURCE_LANG, canonical_lang, is_source_subtitle,
-                            is_video_file, output_subtitle_path, sidecar_subtitle_path,
+                            is_video_file, output_subtitle_path, partial_subtitle_path, sidecar_subtitle_path,
                             strip_source_suffix)
 
 try:
@@ -46,6 +47,12 @@ translate_gemma_client = TranslateGemmaClient()
 
 # Which translator to use by default: "translatemgemma" or "gemini"
 TRANSLATOR_BACKEND = os.getenv("TRANSLATOR_BACKEND", "translatemgemma")
+
+# OpenSubtitles: the English subtitle a job can download instead of extracting. All three are
+# empty by default, and without an API key the step is skipped entirely.
+OPENSUBTITLES_API_KEY = os.getenv("OPENSUBTITLES_API_KEY", "")
+OPENSUBTITLES_USERNAME = os.getenv("OPENSUBTITLES_USERNAME", "")
+OPENSUBTITLES_PASSWORD = os.getenv("OPENSUBTITLES_PASSWORD", "")
 
 
 @dataclass(frozen=True)
@@ -395,27 +402,147 @@ def _sync_candidates(folder_path: str, target_lang: str) -> tuple[bool, int, lis
     return True, len(video_files), files
 
 
-async def extract_english_sub_from_mkv(mkv_path: str) -> str | None:
+def _partial_is_a_subtitle(path: str) -> bool:
+    """Whether ffmpeg's partial holds a subtitle: a file that parses with at least one cue.
+
+    ffmpeg can exit 0 having written nothing, and an empty `.en.srt` is exactly what a job must
+    never be left with: the next job would translate it instead of extracting again."""
+    try:
+        return bool(pysubs2.load(path))
+    except Exception:
+        return False
+
+
+def _remove_partial_subtitle(path: str) -> None:
+    """Remove `<video>.en.srt.partial` when there is one - including one a killed run left."""
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+
+
+# What a running translate job shows while ffmpeg reads the video: the phase it is in, with the
+# percentage when the video's duration is known. It is cleared before translation starts, so the
+# job's progress keeps meaning translation only.
+PHASE_EXTRACTING = "Extracting the English subtitle from the video"
+
+# The fields of an ffmpeg progress block. This job reads out_time_us and progress; the rest are
+# only ever ffmpeg's own text when it fails.
+_PROGRESS_BLOCK_FIELD = re.compile(r"[A-Za-z0-9_]+=")
+_MAX_ERROR_LINES = 60
+
+
+def _format_duration_us(probe: dict) -> float | None:
+    """The video's duration in microseconds from ffprobe's format block, or None when it names
+    none ("N/A", no duration, or no format block at all).
+
+    ffmpeg reports its own progress as `out_time_us`, in microseconds, so the fraction needs the
+    same unit."""
+    try:
+        duration_seconds = float(probe.get("format", {}).get("duration"))
+    except (TypeError, ValueError):
+        return None
+    return duration_seconds * 1_000_000 if duration_seconds > 0 else None
+
+
+def _run_ffmpeg_extraction(cmd: list[str], duration_us: float | None,
+                           phase: Callable[[str], None]) -> tuple[int, str]:
+    """Run the extraction ffmpeg in this thread, reading its progress lines as they arrive.
+
+    ffmpeg reads the whole video, which over an NFS media folder can take tens of minutes, so the
+    progress lines are what lets the job say how far it has got. Only a change of whole percent
+    is reported: a slow read writes the job record about a hundred times, not once per line. With
+    no duration to divide by, the percentage is unknown and only the phase shows. ffmpeg's own
+    output shares the pipe with the progress lines, so a long error report cannot fill a buffer
+    and stall ffmpeg while this reads.
+
+    Returns ffmpeg's exit code and everything it printed that was not a progress-block field.
+    """
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True) as process:
+        reported_percent = None
+        out_time_us = 0
+        other_output = []
+
+        def report(fraction: float) -> None:
+            nonlocal reported_percent
+            percent = int(min(max(fraction, 0.0), 1.0) * 100)
+            if percent == reported_percent:
+                return
+            reported_percent = percent
+            phase(f"{PHASE_EXTRACTING} ({percent}%)")
+
+        try:
+            for line in process.stdout:
+                line = line.strip()
+                if line.startswith("out_time_us="):
+                    try:
+                        out_time_us = int(line.split("=", 1)[1])
+                    except ValueError:
+                        pass                          # "N/A" before the first cue is written
+                    continue
+                if line.startswith("progress="):
+                    if duration_us is None:
+                        continue
+                    # The final block means the whole file was read. out_time_us alone would stop at
+                    # the last cue, which is short of the video's length.
+                    report(1.0 if line == "progress=end" else out_time_us / duration_us)
+                    continue
+                if _PROGRESS_BLOCK_FIELD.match(line) or len(other_output) >= _MAX_ERROR_LINES:
+                    continue  # a block field this job reads none of, or more error text than needed
+                other_output.append(line)
+        finally:
+            # ffmpeg goes down before this returns or raises: a child still reading the video
+            # would recreate the partial its caller removes on every failure path.
+            if process.poll() is None:
+                process.terminate()
+            exit_code = process.wait()
+
+    return exit_code, "\n".join(other_output)
+
+
+async def extract_english_sub_from_mkv(mkv_path: str,
+                                       on_phase: Callable[[str], None] | None = None) -> str | None:
     """
     Extract English subtitle from a specific MKV file.
     Returns the path to the extracted .en.srt file, or None if failed.
+
+    ffmpeg writes to `<video>.en.srt.partial`, which becomes `<video>.en.srt` only when ffmpeg
+    succeeded and wrote a subtitle. A partial left by a killed run is removed before extracting,
+    and the partial is removed on every failure path, so no failed or interrupted extraction
+    leaves an `.en.srt` for the next job to mistake for a real source.
+
+    `on_phase(message)` (optional) is how a job reports this step while it runs: it is called
+    with `PHASE_EXTRACTING` before ffmpeg starts, and with the percentage as ffmpeg reads. The
+    legacy folder flow passes no callback, and its behaviour is unchanged.
     """
+
+    def phase(message: str) -> None:
+        if on_phase is not None:
+            on_phase(message)
+
     if not await in_media_pool(os.path.exists, mkv_path):
         logger.error(f"MKV file not found: {mkv_path}")
         return None
+
+    out_srt = sidecar_subtitle_path(mkv_path, SOURCE_LANG)
+    partial = partial_subtitle_path(out_srt)
+    await in_media_pool(_remove_partial_subtitle, partial)
 
     logger.info(f"EXTRACT: Probing MKV: {mkv_path}")
 
     # Probe subtitle streams
     probe_cmd = [
         "ffprobe", "-v", "quiet", "-print_format", "json",
-        "-show_streams", "-select_streams", "s", mkv_path
+        "-show_streams", "-show_format", "-select_streams", "s", mkv_path
     ]
     try:
         probe_result = await asyncio.to_thread(
             subprocess.run, probe_cmd, capture_output=True, text=True
         )
-        streams = json.loads(probe_result.stdout).get("streams", [])
+        probe = json.loads(probe_result.stdout)
+        streams = probe.get("streams", [])
+        duration_us = _format_duration_us(probe)
 
         # Find English subtitle stream by language tag
         eng_stream = None
@@ -433,26 +560,36 @@ async def extract_english_sub_from_mkv(mkv_path: str) -> str | None:
             logger.warning(f"EXTRACT: No subtitle streams found in {mkv_path}")
             return None
 
-        # Extract to .en.srt
+        # Extract to the partial. `-f srt` is needed because ffmpeg picks the format from the
+        # output extension, and `.partial` names no format it knows.
         stream_index = eng_stream["index"]
-        out_srt = sidecar_subtitle_path(mkv_path, SOURCE_LANG)
-
+        # `-progress pipe:1 -nostats`: ffmpeg writes its progress as `key=value` lines on stdout,
+        # and drops the human-readable stats it would otherwise mix in.
         extract_cmd = [
             "ffmpeg", "-v", "quiet", "-i", mkv_path,
-            "-map", f"0:{stream_index}", "-y", out_srt
+            "-map", f"0:{stream_index}", "-f", "srt",
+            "-progress", "pipe:1", "-nostats", "-y", partial
         ]
-        result = await asyncio.to_thread(
-            subprocess.run, extract_cmd, capture_output=True, text=True
+        phase(PHASE_EXTRACTING)
+        exit_code, ffmpeg_output = await asyncio.to_thread(
+            _run_ffmpeg_extraction, extract_cmd, duration_us, phase
         )
 
-        if result.returncode == 0 and await in_media_pool(os.path.exists, out_srt):
-            logger.info(f"EXTRACT: Extracted -> {os.path.basename(out_srt)}")
-            return out_srt
-        else:
-            logger.error(f"EXTRACT: ffmpeg failed: {result.stderr}")
+        if exit_code != 0:
+            logger.error(f"EXTRACT: ffmpeg failed: {ffmpeg_output[-300:]}")
+            await in_media_pool(_remove_partial_subtitle, partial)
             return None
+        if not await in_media_pool(_partial_is_a_subtitle, partial):
+            logger.error(f"EXTRACT: ffmpeg wrote no subtitle to {os.path.basename(partial)}")
+            await in_media_pool(_remove_partial_subtitle, partial)
+            return None
+
+        await in_media_pool(os.replace, partial, out_srt)
+        logger.info(f"EXTRACT: Extracted -> {os.path.basename(out_srt)}")
+        return out_srt
     except Exception as e:
         logger.error(f"EXTRACT: Error probing/extracting {mkv_path}: {e}")
+        await in_media_pool(_remove_partial_subtitle, partial)
         return None
 
 async def find_or_extract_english_sub(folder: str) -> str | None:
@@ -476,6 +613,244 @@ async def find_or_extract_english_sub(folder: str) -> str | None:
     return await extract_english_sub_from_mkv(mkv_path)
 
 
+# ================= ENGLISH SOURCE AND ITS LABELS =================
+
+# What a finished translate job's message says about where its English came from, so an
+# off-sync translation can be traced back to the source it was translated from.
+SOURCE_FROM_SIDECAR = "existing .en.srt"
+SOURCE_FROM_EXTRACTION = "extracted from the video"
+SOURCE_FROM_OPENSUBTITLES_HASH = "OpenSubtitles hash match"
+SOURCE_FROM_OPENSUBTITLES_TITLE = "OpenSubtitles title match"
+
+
+@dataclass(frozen=True)
+class EnglishSource:
+    """The English subtitle a translate job translates, and where it came from.
+
+    `label` is the source part of the job's finished message:
+    `Wrote <file> (English: <label>)`."""
+    path: str
+    label: str
+
+
+# ================= OPENSUBTITLES ENGLISH SOURCE =================
+
+# What a running translate job shows while it asks OpenSubtitles for its English source. Like the
+# extraction phase, it is cleared when the lookup ends.
+PHASE_SEARCHING = "Searching OpenSubtitles for an English subtitle"
+
+# The one OpenSubtitles client this process uses, built on first use and kept: its login token is
+# reused by every later job, so a batch of jobs logs in once. The client replaces that token itself
+# when the API refuses it (a 401), so no job has to log in again by itself.
+_opensubtitles_client: OpenSubtitlesClient | None = None
+
+# Whether this process has already said why it downloads nothing. The account settings are read once
+# at startup and never change while the process runs, so a half-configured account is reported once,
+# not once per job.
+_opensubtitles_account_reported = False
+
+
+def _opensubtitles_account() -> OpenSubtitlesClient | None:
+    """The OpenSubtitles account this backend can download with, or None when it has none.
+
+    A download needs a login token, so an API key with no username and password is no use here: the
+    step is skipped and the job extracts, as it does when OpenSubtitles is not configured. The reason
+    is logged once for the whole process, so a batch of jobs logs one line, not one per job."""
+    global _opensubtitles_client, _opensubtitles_account_reported
+    if not OPENSUBTITLES_API_KEY:
+        return None
+    if not (OPENSUBTITLES_USERNAME and OPENSUBTITLES_PASSWORD):
+        if not _opensubtitles_account_reported:
+            _opensubtitles_account_reported = True
+            logger.warning("OPENSUBTITLES: OPENSUBTITLES_API_KEY is set with no OPENSUBTITLES_USERNAME "
+                           "and OPENSUBTITLES_PASSWORD, so no subtitle is downloaded")
+        return None
+    if _opensubtitles_client is None:
+        _opensubtitles_client = OpenSubtitlesClient(api_key=OPENSUBTITLES_API_KEY,
+                                                    app_name="SubtitleTranslate", app_version="1.0")
+    return _opensubtitles_client
+
+
+def _most_downloaded(results: list[dict]) -> dict | None:
+    """The search result the most people downloaded, or None when none has a file to download.
+
+    How many people downloaded a subtitle is what every choice between results rests on, because it
+    is the subtitle most viewers found usable."""
+    candidates = [result for result in results if result.get("attributes", {}).get("files")]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda result: result["attributes"].get("download_count") or 0)
+
+
+def _best_hash_match(search: dict) -> dict | None:
+    """The subtitle a search says was made for this exact file: the result with `moviehash_match`
+    true that the most people downloaded.
+
+    A result that is not a hash match is a subtitle for another release of the same title, so it is
+    not this file's source and is left out."""
+    return _most_downloaded([result for result in search.get("data", [])
+                             if result.get("attributes", {}).get("moviehash_match")])
+
+
+def _title_query(video_path: str) -> str:
+    """What a title search looks for: the video's file name without its extension.
+
+    OpenSubtitles reads the title, the year and the SxxEyy out of that name itself, so a job sends
+    the name as it is and adds no search words of its own."""
+    return os.path.splitext(os.path.basename(video_path))[0]
+
+
+def _best_title_match(search: dict) -> dict | None:
+    """The English subtitle the most people downloaded among the results of a title search.
+
+    A title match is a subtitle for the same title, not for this exact file, so it may not fit this
+    release's timing: a job takes one only when no hash match exists."""
+    return _most_downloaded(search.get("data", []))
+
+
+# Every OpenSubtitles search this backend makes: English only, and no machine- or AI-translated
+# subtitle, so the English a job translates was written by a person.
+OPENSUBTITLES_SEARCH_FILTERS = {"languages": SOURCE_LANG, "ai_translated": "exclude",
+                                "machine_translated": "exclude"}
+
+
+def _write_subtitle_file(path: str, content: bytes) -> None:
+    """Write a downloaded subtitle to its partial path."""
+    with open(path, "wb") as fh:
+        fh.write(content)
+
+
+async def _opensubtitles_file_hash(video_path: str) -> str | None:
+    """The OpenSubtitles hash of this video, read in the media pool, or None.
+
+    None is a file OpenSubtitles cannot hash - one under 128 KB - and not a failure: such a video is
+    matched by title instead, and a job never waits on it."""
+    try:
+        return await in_media_pool(OpenSubtitlesClient.compute_movie_hash, video_path)
+    except (OSError, ValueError) as e:
+        logger.info(f"OPENSUBTITLES: No file hash for {os.path.basename(video_path)}: {e}")
+        return None
+
+
+async def download_english_sub_from_opensubtitles(video_path: str,
+                                                  on_phase: Callable[[str], None] | None = None) -> EnglishSource | None:
+    """Take the English subtitle OpenSubtitles has for this video, or return None.
+
+    The video's OpenSubtitles hash - its size plus its first and last 64 KB, read in the media
+    pool - is searched for with `languages=en`, and the hash match the most people downloaded is
+    taken. When there is no hash match - and for a file under 128 KB, which has no hash at all - a
+    search is made with the video's file name as the title, and the result the most people
+    downloaded is taken. Either way the subtitle is fetched to `<video>.en.srt.partial`, and becomes
+    `<video>.en.srt` only when it parses as a subtitle with at least one cue. Every HTTP call runs
+    in the lookup pool, so a slow API never holds the event loop.
+
+    Returns the source and what found it - a hash match for this exact file, or a title match -
+    which is where a finished job's message says its English came from.
+
+    Every failure - no account configured, a network error, a quota error, no match in either
+    search, an empty or unparseable file - returns None with the partial removed. OpenSubtitles
+    never fails a job, and never leaves an `.en.srt` the next job would mistake for a real source.
+    """
+    client = _opensubtitles_account()
+    if client is None:
+        return None
+
+    def phase(message: str) -> None:
+        if on_phase is not None:
+            on_phase(message)
+
+    out_srt = sidecar_subtitle_path(video_path, SOURCE_LANG)
+    partial = partial_subtitle_path(out_srt)
+    phase(PHASE_SEARCHING)
+    await in_media_pool(_remove_partial_subtitle, partial)
+
+    movie_hash = await _opensubtitles_file_hash(video_path)
+
+    try:
+        match = None
+        if movie_hash:
+            search = await in_lookup_pool(client.search_subtitles, moviehash=movie_hash,
+                                          **OPENSUBTITLES_SEARCH_FILTERS)
+            match = _best_hash_match(search)
+            if match is not None:
+                label = SOURCE_FROM_OPENSUBTITLES_HASH
+        if match is None:
+            if movie_hash:
+                logger.info(f"OPENSUBTITLES: No subtitle for hash {movie_hash} "
+                            f"of {os.path.basename(video_path)}")
+            search = await in_lookup_pool(client.search_subtitles, query=_title_query(video_path),
+                                          **OPENSUBTITLES_SEARCH_FILTERS)
+            match, label = _best_title_match(search), SOURCE_FROM_OPENSUBTITLES_TITLE
+        if match is None:
+            logger.info(f"OPENSUBTITLES: No English subtitle for {os.path.basename(video_path)} by title")
+            return None
+
+        file_id = match["attributes"]["files"][0]["file_id"]
+        if not client.token:
+            await in_lookup_pool(client.login, OPENSUBTITLES_USERNAME, OPENSUBTITLES_PASSWORD)
+        link = await in_lookup_pool(client.download, file_id=file_id)
+        # The bytes are fetched in the lookup pool and written in the media pool: a media folder
+        # that answers slowly must hold no lookup thread.
+        content = await in_lookup_pool(client.fetch_file, link["link"])
+        await in_media_pool(_write_subtitle_file, partial, content)
+
+        if not await in_media_pool(_partial_is_a_subtitle, partial):
+            logger.warning(f"OPENSUBTITLES: {os.path.basename(video_path)}: the downloaded file "
+                           f"holds no subtitle")
+            await in_media_pool(_remove_partial_subtitle, partial)
+            return None
+
+        await in_media_pool(os.replace, partial, out_srt)
+        try:
+            await in_media_pool(_match_owner_and_mode, out_srt, video_path)
+        except OSError as e:
+            # The subtitle is already in the folder: a media folder that refuses chown is no reason
+            # to read the whole video again.
+            logger.warning(f"OPENSUBTITLES: kept {os.path.basename(out_srt)}, but could not give it "
+                           f"the video's owner and mode: {e}")
+        logger.info(f"OPENSUBTITLES: Downloaded {os.path.basename(out_srt)} ({label})")
+        return EnglishSource(out_srt, label)
+    except OpenSubtitlesError as e:
+        if e.status_code == 401:
+            # The client already logged in again and sent the request once more: the account itself
+            # is what the API refuses, and asking for another login changes nothing.
+            logger.warning("OPENSUBTITLES: OpenSubtitles refused this account's login token even "
+                           "after logging in again")
+        else:
+            logger.warning(f"OPENSUBTITLES: {e}")
+    except (requests.RequestException, OSError, ValueError, KeyError, TypeError) as e:
+        logger.warning(f"OPENSUBTITLES: Could not download a subtitle for "
+                       f"{os.path.basename(video_path)}: {e}")
+    await in_media_pool(_remove_partial_subtitle, partial)
+    return None
+
+
+# ================= ENGLISH SOURCE LOOKUP =================
+
+
+async def find_english_source(video_path: str,
+                              on_phase: Callable[[str], None] | None = None) -> EnglishSource | None:
+    """One step for the English source a translate job needs: the `.en.srt` already next to the
+    video, the subtitle OpenSubtitles has for it, or the one extracted from the video.
+
+    Returns the source and where it came from, or None when the title has no English source
+    anywhere. `on_phase(message)` (optional) is how a running job reports the step it is in while
+    this looks; a step that never ran says nothing. The legacy `/translate` folder flow keeps
+    calling extract_english_sub_from_mkv directly, with no source lookup and no label."""
+    sidecar = sidecar_subtitle_path(video_path, SOURCE_LANG)
+    if await in_media_pool(os.path.exists, sidecar):
+        return EnglishSource(sidecar, SOURCE_FROM_SIDECAR)
+
+    downloaded = await download_english_sub_from_opensubtitles(video_path, on_phase)
+    if downloaded is not None:
+        return downloaded
+
+    extracted = await extract_english_sub_from_mkv(video_path, on_phase)
+    if extracted is None:
+        return None
+    return EnglishSource(extracted, SOURCE_FROM_EXTRACTION)
+
+
 def _english_and_video_files(folder: str) -> tuple[list[str], list[str]]:
     """The .en.srt names and the video names in folder, from one media-folder
     listing read in the media pool. The only place this backend lists a media
@@ -486,7 +861,8 @@ def _english_and_video_files(folder: str) -> tuple[list[str], list[str]]:
 
 
 def _match_owner_and_mode(path: str, source: str) -> None:
-    """Give a saved subtitle the mode and owner of the English one it came from.
+    """Give a saved subtitle the mode and owner of the file it came from: the English subtitle a
+    translation came from, or the video a download came from.
 
     Media-folder calls, so they wait in the media pool like the save before them."""
     os.chmod(path, 0o644)
@@ -926,8 +1302,8 @@ async def run_in(pool, fn, *args, **kwargs):
     return await asyncio.get_running_loop().run_in_executor(pool, functools.partial(fn, *args, **kwargs))
 
 
-async def in_lookup_pool(fn, *args):
-    return await run_in(LOOKUP_POOL, fn, *args)
+async def in_lookup_pool(fn, *args, **kwargs):
+    return await run_in(LOOKUP_POOL, fn, *args, **kwargs)
 
 
 async def in_media_pool(fn, *args, **kwargs):
@@ -950,16 +1326,26 @@ async def run_translate_job(job, report) -> tuple[str, str]:
     out_path = sidecar_subtitle_path(video, lang)
     if await in_media_pool(os.path.exists, out_path) and not job["overwrite"]:
         return "skipped", f"{os.path.basename(out_path)} already exists"
-    source = sidecar_subtitle_path(video, SOURCE_LANG)
-    if not await in_media_pool(os.path.exists, source):
-        source = await extract_english_sub_from_mkv(video)
-        if source is None:
-            return "failed", "No English subtitle (no .en.srt and none in the video)"
+
+    said_a_phase = False
+
+    def phase(message: str) -> None:
+        """What this job shows while it looks for its English source. Only a message: the job's
+        progress keeps meaning translation only."""
+        nonlocal said_a_phase
+        said_a_phase = True
+        jobs.update(DB_FILE, job["id"], message=message)
+
+    english = await find_english_source(video, phase)
+    if english is None:
+        return "failed", "No English subtitle (no .en.srt and none in the video)"
+    if said_a_phase:
+        phase("")        # the lookup is over: from here the job shows translation progress only
     translator = Translator(backend=job["backend"], model=job["model"])
-    outcome = await translate_single_subtitle(source, translator, lang, progress=report,
+    outcome = await translate_single_subtitle(english.path, translator, lang, progress=report,
                                               queue_on_limit=False, require_all=True)
     if outcome:
-        return "done", f"Wrote {os.path.basename(out_path)}"
+        return "done", f"Wrote {os.path.basename(out_path)} (English: {english.label})"
     if outcome.limit:
         _gemini_blocked_until = time.time() + GEMINI_RETRY_SECONDS
         return "queued", "Waiting for Gemini's daily limit"

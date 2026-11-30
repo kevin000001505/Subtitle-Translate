@@ -536,7 +536,8 @@ def test_a_shift_job_queued_before_the_upgrade_is_marked_failed_when_the_queue_s
 
     finished = {(j["op"], j["title"]): (j["status"], j["message"])
                 for j in library.client.get("/jobs").json()["jobs"]}
-    assert finished[("translate", "Arrival")] == ("done", "Wrote Arrival.zh-TW.srt")
+    assert finished[("translate", "Arrival")] == ("done",
+                                                   "Wrote Arrival.zh-TW.srt (English: existing .en.srt)")
     assert finished[("shift", "Arrival")] == ("failed", "Shift timing was removed")
     assert finished[("shift", "Severance S01E01")] == ("failed", "Shift timing was removed")
     assert [s.text for s in pysubs2.load(str(library.movie / "Arrival.zh-TW.srt"))] == \

@@ -15,10 +15,13 @@ import pytest
 # calls the real Gemini API).
 for _name in ("GEMINI_API_KEY", "GEMINI_MODEL", "TRANSLATOR_BACKEND",
               "PARAGRAPH_GAP_MS", "PARAGRAPH_MAX_CHARS", "CONTEXT_LINES",
-              "TRANSLATE_GEMMA_URL", "TRANSLATE_GEMMA_MODEL", "TRANSLATE_GEMMA_API_KEY"):
+              "TRANSLATE_GEMMA_URL", "TRANSLATE_GEMMA_MODEL", "TRANSLATE_GEMMA_API_KEY",
+              "OPENSUBTITLES_API_KEY", "OPENSUBTITLES_USERNAME", "OPENSUBTITLES_PASSWORD"):
     os.environ.pop(_name, None)
 
 import main  # noqa: E402
+import requests  # noqa: E402
+import subtitle_fetch  # noqa: E402
 import translate_gemma  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from media_servers import Jellyfin, PathMap  # noqa: E402
@@ -110,6 +113,184 @@ class FakeGemini:
         return _Resp()
 
 
+# The subtitle this OpenSubtitles fake serves. It names itself, so a test can tell a downloaded
+# source from an extracted one.
+OPENSUBTITLES_SRT = """1
+00:00:01,000 --> 00:00:02,000
+Downloaded hello
+
+2
+00:00:03,000 --> 00:00:04,000
+Downloaded goodbye
+"""
+
+
+def opensubtitles_result(file_id=101, download_count=50, moviehash_match=True,
+                         name="Arrival (2016) 1080p.mkv"):
+    """One subtitle in the shape OpenSubtitles' GET /subtitles answers with.
+
+    `moviehash_match` is true when the subtitle was made for the exact file the search hashed.
+    `download_count` is how many people took it, which is how the job picks between results."""
+    return {"id": file_id, "type": "subtitle", "attributes": {
+        "name": name,
+        "language": "eng",
+        "moviehash_match": moviehash_match,
+        "download_count": download_count,
+        "ai_translated": 0,
+        "machine_translated": 0,
+        "files": [{"file_id": file_id, "subtitle_format": "srt"}],
+    }}
+
+
+class OpenSubtitlesResponse:
+    """A `requests.Response` in the shape `subtitle_fetch.OpenSubtitlesClient` reads: `ok`,
+    `status_code`, `reason`, `json()`, `content` and `raise_for_status()`."""
+
+    def __init__(self, status_code=200, body=None, content=b""):
+        self.status_code = status_code
+        self.ok = status_code < 400
+        self.reason = "Not Allowed" if status_code == 429 else ""
+        self._body = body
+        self.content = content
+        self.text = content.decode()
+
+    def json(self):
+        if self._body is None:
+            raise ValueError("this answer carries no JSON body")
+        return self._body
+
+    def raise_for_status(self):
+        if not self.ok:
+            raise requests.HTTPError(f"{self.status_code} {self.reason}")
+
+
+class FakeOpenSubtitles:
+    """Stands in for the OpenSubtitles REST API v1 at the HTTP calls its client makes: POST /login,
+    GET /subtitles, POST /download, and the GET of the file a download link points at.
+
+    Installed as `subtitle_fetch.requests`, so it answers only the OpenSubtitles client and no
+    other HTTP call in the test. A test asks for the answer it needs (`no_results`,
+    `title_match_only`, `quota_error`, `network_error`, `empty_file`) and reads back what the job
+    asked for: `hash_searches`, `title_searches`, `logins` and the `downloaded` file ids.
+
+    The two searches a job can make are answered apart, because they can have different answers:
+    `hash_results` for the search that carries this file's hash, `title_results` for the search
+    that carries this video's file name."""
+
+    def __init__(self):
+        self.hash_results = [opensubtitles_result()]
+        self.title_results = [opensubtitles_result()]
+        self.file_text = OPENSUBTITLES_SRT
+        self.link_url = "https://dl.opensubtitles.com/download/fake-subtitle"
+        # 200 answers with the results above; a status code answers an error; an exception is
+        # raised instead of answering at all.
+        self.search_answer = 200
+        self.download_answer = 200
+        # How many download-link requests still answer 401 - what an expired login token looks like.
+        self.download_refusals = 0
+        self.searches = []
+        self.logins = []
+        self.downloaded = []
+
+    # ---------- what the job asked for ----------
+    @property
+    def hash_searches(self) -> list:
+        """The searches made with this file's hash."""
+        return [s for s in self.searches if "moviehash" in s]
+
+    @property
+    def title_searches(self) -> list:
+        """The searches made with this video's file name."""
+        return [s for s in self.searches if "query" in s]
+
+    # ---------- the answers a test asks for ----------
+    def no_results(self):
+        """No subtitle matches either search."""
+        self.hash_results = self.title_results = []
+
+    def title_match_only(self, *results):
+        """Nothing was made for this exact file, but the title search has these matches."""
+        self.hash_results = []
+        self.title_results = list(results) or [opensubtitles_result(moviehash_match=False)]
+
+    def quota_error(self):
+        """The account's download quota is used up: the download-link request is refused."""
+        self.download_answer = 429
+
+    def network_error(self):
+        """The API is unreachable."""
+        self.search_answer = requests.ConnectionError("network is unreachable")
+
+    def empty_file(self):
+        """The download answers, but the file it serves holds no subtitle."""
+        self.file_text = ""
+
+    def token_expired(self, refusals: int = 1):
+        """The account's login token is no longer accepted: the next `refusals` download-link
+        requests answer 401, and every later one answers normally.
+
+        One refusal is the case a client can fix by logging in again; more than one is the case it
+        cannot, and must stop asking."""
+        self.download_refusals = refusals
+
+    # ---------- the `requests` module the client calls ----------
+    def get(self, url, headers=None, params=None, timeout=None, **kwargs):
+        path = path_of(url)
+        if path.endswith("/subtitles"):
+            params = dict(params or {})
+            self.searches.append(params)
+            if isinstance(self.search_answer, Exception):
+                raise self.search_answer
+            if self.search_answer != 200:
+                return OpenSubtitlesResponse(self.search_answer, body={"message": "Search failed"})
+            results = self.hash_results if "moviehash" in params else self.title_results
+            return OpenSubtitlesResponse(200, body={
+                "total_count": len(results), "total_pages": 1, "page": 1, "data": results})
+        # Anything else is the file a download link pointed at.
+        return OpenSubtitlesResponse(200, content=self.file_text.encode())
+
+    def post(self, url, headers=None, json=None, data=None, files=None, timeout=None, **kwargs):
+        path = path_of(url)
+        if path.endswith("/login"):
+            self.logins.append({"username": (json or {}).get("username"),
+                                "password": (json or {}).get("password")})
+            return OpenSubtitlesResponse(200, body={"token": "fake-login-token", "status": "success"})
+        if path.endswith("/download"):
+            self.downloaded.append((json or {}).get("file_id"))
+            if self.download_refusals:
+                self.download_refusals -= 1
+                return OpenSubtitlesResponse(401, body={"status": "invalid_token",
+                                                        "message": "Invalid token"})
+            if isinstance(self.download_answer, Exception):
+                raise self.download_answer
+            if self.download_answer != 200:
+                return OpenSubtitlesResponse(self.download_answer, body={
+                    "status": "not_allowed", "message": "Download requests exceeded"})
+            return OpenSubtitlesResponse(200, body={"status": "success", "link": self.link_url,
+                                                    "file_name": "Arrival (2016).en.srt", "remaining": 14})
+        raise AssertionError(f"unexpected OpenSubtitles POST: {path}")
+
+    def delete(self, url, headers=None, timeout=None, **kwargs):
+        return OpenSubtitlesResponse(200, body={"status": "success"})
+
+
+@pytest.fixture
+def opensubtitles(monkeypatch):
+    """OpenSubtitles configured with an account, and its HTTP calls answered by a fake.
+
+    The backend keeps one OpenSubtitles client and caches its login token in it, and says once per
+    process why it downloads nothing, so the fixture clears both for every test: no test inherits
+    another test's token, client or warning."""
+    fake = FakeOpenSubtitles()
+    monkeypatch.setattr(subtitle_fetch, "requests", fake)
+    monkeypatch.setattr(main, "OPENSUBTITLES_API_KEY", "test-api-key")
+    monkeypatch.setattr(main, "OPENSUBTITLES_USERNAME", "test-user")
+    monkeypatch.setattr(main, "OPENSUBTITLES_PASSWORD", "test-password")
+    monkeypatch.setattr(main, "_opensubtitles_client", None)
+    monkeypatch.setattr(main, "_opensubtitles_account_reported", False)
+    return fake
+
+
 @pytest.fixture(autouse=True)
 def isolated_app(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "DB_FILE", str(tmp_path / "queue.db"))
@@ -160,19 +341,25 @@ def media(tmp_path):
 
 @pytest.fixture
 def make_mkv(tmp_path):
-    """Writes a tiny MKV with an English subtitle track (needs ffmpeg)."""
+    """Writes a tiny MKV (needs ffmpeg): with an English subtitle track, or with none
+    when `subtitle=False` - the video a job can find no English source in."""
     if shutil.which("ffmpeg") is None:
         pytest.skip("ffmpeg not installed")
 
-    def make(path):
-        srt = tmp_path / "source.srt"
-        srt.write_text(SAMPLE_SRT)
-        subprocess.run(
-            ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=16x16:d=5",
-             "-i", str(srt), "-map", "0", "-map", "1", "-c:v", "ffv1", "-c:s", "srt",
-             "-metadata:s:s:0", "language=eng", "-y", str(path)],
-            check=True,
-        )
+    def make(path, subtitle=True, large=False):
+        """`large=True` writes a video of at least 128 KB: the smallest file OpenSubtitles can hash."""
+        source = "testsrc=s=160x120:d=5" if large else "color=c=black:s=16x16:d=5"
+        cmd = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", source]
+        if subtitle:
+            srt = tmp_path / "source.srt"
+            srt.write_text(SAMPLE_SRT)
+            cmd += ["-i", str(srt), "-map", "0", "-map", "1", "-c:v", "ffv1", "-c:s", "srt",
+                    "-metadata:s:s:0", "language=eng"]
+        else:
+            cmd += ["-map", "0", "-c:v", "ffv1"]
+        subprocess.run(cmd + ["-y", str(path)], check=True)
+        if large:
+            assert path.stat().st_size >= 131072, "the large video is too small to hash"
         return path
     return make
 
@@ -484,6 +671,72 @@ def seasons_of(body) -> list:
     badges reads the answer here."""
     return [(s["season"], [(e["number"], e["status"]) for e in s["episodes"]])
             for s in body["seasons"]]
+
+
+# ---------- the job record and the title's folder, as a viewer sees them ----------
+
+# The messages a running translate job shows while it looks for its English source (GLOSSARY:
+# Search phase, Extraction phase). Every test names the phase it expects from here.
+SEARCH_PHASE_MESSAGE = "Searching OpenSubtitles for an English subtitle"
+EXTRACTION_PHASE_MESSAGE = "Extracting the English subtitle from the video"
+
+
+def job_updates(monkeypatch) -> list:
+    """Every update the job worker writes to the job record, in order, as the fields it wrote.
+
+    The same spy as tests/test_library.py::test_progress_is_reported_while_translating."""
+    seen = []
+    real_update = main.jobs.update
+    monkeypatch.setattr(main.jobs, "update",
+                        lambda db, jid, **fields: (seen.append(fields), real_update(db, jid, **fields)))
+    return seen
+
+
+def messages_of(seen) -> list:
+    """The messages a running job showed, in order."""
+    return [fields["message"] for fields in seen if "message" in fields]
+
+
+def phase_updates(seen, phase: str) -> list:
+    """The job-record updates that carry this phase's message, in order."""
+    return [fields for fields in seen if (fields.get("message") or "").startswith(phase)]
+
+
+def job_view(lib) -> tuple:
+    """The queue's newest finished job, as a viewer sees it: (status, message).
+
+    The queue lists the job it finished last first, so a test that runs two jobs reads
+    `finished_jobs` instead."""
+    job = lib.client.get("/jobs").json()["jobs"][0]
+    return job["status"], job["message"]
+
+
+def finished_jobs(lib) -> list:
+    """Every job the queue finished, as a viewer sees it: (status, message), in a fixed order.
+
+    The queue itself lists the job it finished last first, so the pairs are sorted here: a test that
+    cares about which job ran first reads the messages, not this list's order."""
+    return sorted((job["status"], job["message"]) for job in lib.client.get("/jobs").json()["jobs"])
+
+
+def folder_view(folder) -> list:
+    """What the title's folder holds: its file names."""
+    return sorted(p.name for p in folder.iterdir())
+
+
+def a_video_with_no_en_srt(library, make_mkv, **mkv_options) -> None:
+    """The movie with no `.en.srt` next to it: the job must look for its English source (GLOSSARY).
+
+    `mkv_options` go to `make_mkv`, so a test names the video it needs - `large=True` for one
+    OpenSubtitles can hash, `subtitle=False` for one with no English to extract."""
+    (library.movie / "Arrival.en.srt").unlink()
+    make_mkv(library.movie / "Arrival.mkv", **mkv_options)
+
+
+def a_second_video_with_no_en_srt(library, make_mkv, **mkv_options) -> None:
+    """Another title a job can run on, so a test can watch one process run two jobs."""
+    (library.show / "S01E01.en.srt").unlink()
+    make_mkv(library.show / "S01E01.mkv", **mkv_options)
 
 
 # ---------- stalled media folder harness ----------
