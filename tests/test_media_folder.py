@@ -151,7 +151,7 @@ def test_a_job_that_waits_for_the_media_folder_does_not_hold_the_backend(media_s
     async def scenario():
         async with asgi_client() as client:
             created = await request_within(client, "POST", "/jobs",
-                                           json={"server": "jellyfin", "op": "shift",
+                                           json={"server": "jellyfin", "op": "sync",
                                                  "items": [{"kind": "movie", "id": "m1"}]})
             assert created.status_code == 200, created.text
 

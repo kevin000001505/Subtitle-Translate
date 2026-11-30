@@ -1,6 +1,7 @@
 import asyncio
 import subprocess
 
+import pysubs2
 from fastapi.testclient import TestClient
 
 import jobs
@@ -279,19 +280,34 @@ def test_a_queued_or_running_job_shows_running_ahead_of_a_finished_one(library):
     assert statuses(library, "ja")["Severance"] == ("missing", 0, 2)
 
 
+def test_a_finished_shift_job_stays_in_the_job_list_and_marks_no_badge_done(library):
+    """Stories 4, 10: the queue no longer runs shift jobs, but the shift jobs a user
+    already finished stay in the job list until the user clears finished jobs, and
+    they are still not translations: the badge stays missing."""
+    (library.movie / "Arrival.zh-TW.srt").write_text(SAMPLE_SRT)      # what that job acted on
+    job, _ = jobs.add(main.DB_FILE, op="shift", video_path=str(library.movie / "Arrival.mkv"),
+                      target_lang="zh-TW", title="Arrival", server="jellyfin", item_id="m1",
+                      params={"offset_ms": 1000})
+    jobs.update(main.DB_FILE, job["id"], status="done", progress=100, message="Shifted +1000 ms")
+
+    listed = library.client.get("/jobs").json()["jobs"]
+    assert [(j["op"], j["title"], j["status"], j["message"]) for j in listed] == \
+        [("shift", "Arrival", "done", "Shifted +1000 ms")]
+    assert statuses(library)["Arrival"][0] == "missing"
+
+
 def test_only_translate_jobs_mark_a_badge_done(library, monkeypatch):
-    """A finished shift job and a finished sync job act on the same video and language
-    as a translate job would, and neither translated anything. The sidecar is on the
-    media folder, but the library page reads the listing, which names no ja sidecar,
-    and these jobs are not translations: the badge stays missing."""
+    """A finished sync job acts on the same video and language as a translate job
+    would, and it did not translate anything. The sidecar is on the media folder,
+    but the library page reads the listing, which names no ja sidecar, and this job
+    is not a translation: the badge stays missing."""
     monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", ""))
     (library.movie / "Arrival.ja.srt").write_text(SAMPLE_SRT)
 
-    queue(library, op="shift", lang="ja", offset_ms=1000, items=[{"kind": "movie", "id": "m1"}])
     queue(library, op="sync", lang="ja", items=[{"kind": "movie", "id": "m1"}])
     run_all()
 
-    assert [j["status"] for j in library.client.get("/jobs").json()["jobs"]] == ["done", "done"]
+    assert [j["status"] for j in library.client.get("/jobs").json()["jobs"]] == ["done"]
     assert statuses(library, "ja")["Arrival"][0] == "missing"
 
 
@@ -412,12 +428,12 @@ def test_a_translate_job_that_skipped_still_refreshes_the_item_in_jellyfin(libra
 
 
 def test_a_job_that_wrote_nothing_asks_jellyfin_for_no_rescan(library, monkeypatch):
-    """No zh-TW sidecar exists, so the shift job skips and changes nothing: the item
+    """No zh-TW sidecar exists, so the sync job skips and changes nothing: the item
     needs no rescan. A translate job that skips is the other case - there a sidecar
     really is on the media folder, and Jellyfin may never have listed it."""
     monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", ""))
 
-    queue(library, op="shift", items=[{"kind": "movie", "id": "m1"}])
+    queue(library, op="sync", items=[{"kind": "movie", "id": "m1"}])
     run_all()
 
     assert library.client.get("/jobs").json()["jobs"][0]["status"] == "skipped"
@@ -498,22 +514,43 @@ def test_a_job_running_at_restart_is_marked_failed(library):
     assert (job["status"], job["message"]) == ("failed", "Interrupted by a restart")
 
 
-def test_shift_and_sync_jobs_act_on_the_chosen_language(library, monkeypatch):
+def test_a_shift_job_queued_before_the_upgrade_is_marked_failed_when_the_queue_starts(library):
+    """Story 3: a shift job queued before Shift timing was removed cannot run - the
+    worker has no runner for it. When the job queue starts, it ends failed with the
+    reason, and the translate job queued behind it runs as usual."""
+    jobs.add(main.DB_FILE, op="shift", video_path=str(library.movie / "Arrival.mkv"),
+             target_lang="zh-TW", title="Arrival", server="jellyfin", item_id="m1",
+             params={"offset_ms": 1000})
+    queue(library, items=[{"kind": "movie", "id": "m1"}])
+
+    jobs.init(main.DB_FILE)          # the job queue starts
+
+    assert {j["op"]: (j["status"], j["message"]) for j in library.client.get("/jobs").json()["jobs"]} == \
+        {"shift": ("failed", "Shift timing was removed"), "translate": ("queued", "")}
+
+    run_all()
+
+    finished = {j["op"]: j for j in library.client.get("/jobs").json()["jobs"]}
+    assert (finished["translate"]["status"], finished["translate"]["message"]) == \
+        ("done", "Wrote Arrival.zh-TW.srt")
+    assert finished["shift"]["status"] == "failed"
+    assert [s.text for s in pysubs2.load(str(library.movie / "Arrival.zh-TW.srt"))] == \
+        ["zh-TW: Hello", "zh-TW: Goodbye"]
+
+
+def test_sync_jobs_act_on_the_chosen_language(library, monkeypatch):
     calls = []
     monkeypatch.setattr(subprocess, "run",
                         lambda cmd, **kw: calls.append(cmd) or subprocess.CompletedProcess(cmd, 0, "", ""))
     (library.movie / "Arrival.ja.srt").write_text(SAMPLE_SRT)
 
-    queue(library, op="shift", lang="ja", offset_ms=1000, items=[{"kind": "movie", "id": "m1"}])
     queue(library, op="sync", lang="ja", items=[{"kind": "movie", "id": "m1"}])
-    queue(library, op="shift", lang="ko", items=[{"kind": "movie", "id": "m1"}])
+    queue(library, op="sync", lang="ko", items=[{"kind": "movie", "id": "m1"}])
     run_all()
 
-    import pysubs2
-    assert [s.start for s in pysubs2.load(str(library.movie / "Arrival.ja.srt"))] == [2000, 4000]
     ja, en = str(library.movie / "Arrival.ja.srt"), str(library.movie / "Arrival.en.srt")
     assert calls == [["ffsubsync", en, "-i", ja, "-o", ja]]
-    assert [j["status"] for j in library.client.get("/jobs").json()["jobs"]] == ["skipped", "done", "done"]
+    assert [j["status"] for j in library.client.get("/jobs").json()["jobs"]] == ["skipped", "done"]
 
 
 def test_models_list_llama_swap_and_gemini(library, monkeypatch, gemini):
@@ -751,10 +788,12 @@ def test_a_partly_failed_translation_fails_and_writes_nothing(library, llama, mo
 
 
 def test_a_request_with_different_settings_is_not_dropped_as_a_duplicate(library):
-    (library.movie / "Arrival.zh-TW.srt").write_text(SAMPLE_SRT)
-    assert queue(library, op="shift", offset_ms=5000, items=[{"kind": "movie", "id": "m1"}])["created"] == 1
-    assert queue(library, op="shift", offset_ms=-5000, items=[{"kind": "movie", "id": "m1"}])["created"] == 1
-    assert queue(library, op="shift", offset_ms=-5000, items=[{"kind": "movie", "id": "m1"}])["already_queued"] == 1
+    """Two jobs for one title and language are different work when their settings
+    differ: a sync job aligned against the audio is not the queued sync job aligned
+    against the English subtitle. Only an identical queued job counts as a duplicate."""
+    assert queue(library, op="sync", priority="srt", items=[{"kind": "movie", "id": "m1"}])["created"] == 1
+    assert queue(library, op="sync", priority="audio", items=[{"kind": "movie", "id": "m1"}])["created"] == 1
+    assert queue(library, op="sync", priority="audio", items=[{"kind": "movie", "id": "m1"}])["already_queued"] == 1
 
 
 def test_a_gemini_job_over_the_daily_limit_waits_instead_of_failing(library, gemini, monkeypatch):
@@ -772,6 +811,18 @@ def test_a_gemini_job_over_the_daily_limit_waits_instead_of_failing(library, gem
 def test_an_episode_without_its_show_is_refused(library):
     response = library.client.post("/jobs", json={"server": "jellyfin", "items": [{"kind": "episode", "id": "e1"}]})
     assert response.status_code == 422
+
+
+def test_a_shift_job_request_is_refused(library):
+    """Story 6: Shift timing is no longer a job the queue can run. A stale client
+    that still asks for one learns it at the request, the same way it learns any
+    other op the API does not know, and nothing is queued."""
+    response = library.client.post("/jobs", json={"server": "jellyfin", "op": "shift",
+                                                  "offset_ms": 1000,
+                                                  "items": [{"kind": "movie", "id": "m1"}]})
+
+    assert response.status_code == 422
+    assert library.client.get("/jobs").json()["jobs"] == []
 
 
 def test_an_unreachable_server_while_queueing_is_a_502(library):

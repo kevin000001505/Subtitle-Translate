@@ -2,7 +2,8 @@
 
 Jobs live in SQLite next to the legacy queue, so they survive a restart. A
 job that was running when the backend stopped is marked failed on startup,
-never lost silently.
+never lost silently. A shift job still queued from the version that offered
+Shift timing is marked failed there too: no runner takes it.
 """
 import json
 import sqlite3
@@ -53,6 +54,11 @@ def init(db_file):
             message TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL)""")
         conn.execute("""UPDATE jobs SET status = 'failed', message = 'Interrupted by a restart',
                         updated_at = ? WHERE status = 'running'""", (time.time(),))
+        # Shift timing is no longer a job this service can run, so a shift job still
+        # queued from an earlier version ends here, next to the rule for a job that
+        # was running. Finished shift rows stay as they are.
+        conn.execute("""UPDATE jobs SET status = 'failed', message = 'Shift timing was removed',
+                        updated_at = ? WHERE status = 'queued' AND op = 'shift'""", (time.time(),))
 
 
 def add(db_file, *, op, video_path, target_lang, title="", server=None, item_id=None,
@@ -135,8 +141,8 @@ def badge_targets(db_file) -> BadgeTargets:
     its sidecar; one that skipped found a sidecar already there. Either way the
     title is translated, even while the media server still lists its old view of
     the item. Only a translate job counts, and only one that translated: a
-    finished shift or sync job changed a subtitle that was already there, and a
-    failed job saved nothing."""
+    finished sync job changed a subtitle that was already there, and a failed job
+    saved nothing."""
     with _connect(db_file) as conn:
         rows = conn.execute("SELECT video_path, target_lang, op, status FROM jobs").fetchall()
     active, translated = set(), set()

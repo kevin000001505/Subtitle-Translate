@@ -42,7 +42,7 @@ def test_a_show_page_answers_with_its_badges_while_the_media_folder_is_stalled(m
                                          ("GET", "/jobs", {}),
                                          ("GET", "/models", {}),
                                          ("GET", "/poster/jellyfin/m1", {}),
-                                         ("POST", "/jobs", {"json": {"server": "jellyfin", "op": "shift",
+                                         ("POST", "/jobs", {"json": {"server": "jellyfin", "op": "sync",
                                                                      "items": [{"kind": "movie",
                                                                                 "id": "m1"}]}})):
                 response = await request_within(client, method, path, **kwargs)

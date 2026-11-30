@@ -1036,17 +1036,6 @@ async def run_translate_job(job, report) -> tuple[str, str]:
     return "failed", outcome.reason or f"Translation with {job['model']} failed"
 
 
-async def run_shift_job(job, report) -> tuple[str, str]:
-    target = sidecar_subtitle_path(job["video_path"], job["target_lang"])
-    if not await in_media_pool(os.path.exists, target):
-        return "skipped", f"No {os.path.basename(target)} to shift"
-    offset = int(job["params"].get("offset_ms", 0))
-    shifted, failed = await in_media_pool(_shift_subtitle_files, [target], offset)
-    if not shifted:
-        return "failed", (failed[0]["error"] if failed else f"Could not save {os.path.basename(target)}")
-    return "done", f"Shifted {offset:+d} ms"
-
-
 async def run_sync_job(job, report) -> tuple[str, str]:
     video = job["video_path"]
     target = sidecar_subtitle_path(video, job["target_lang"])
@@ -1060,7 +1049,7 @@ async def run_sync_job(job, report) -> tuple[str, str]:
     return "done", f"Synced against the {'English subtitle' if method == 'srt' else 'audio'}"
 
 
-JOB_RUNNERS = {"translate": run_translate_job, "shift": run_shift_job, "sync": run_sync_job}
+JOB_RUNNERS = {"translate": run_translate_job, "sync": run_sync_job}
 
 
 async def run_next_job() -> bool:
@@ -1087,7 +1076,7 @@ async def run_next_job() -> bool:
     # A done job wrote a sidecar; a translate job that skipped found one already on the
     # media folder. Either way the file may be new to the media server, so the item
     # needs the refresh that keeps a badge true after the queue clears its finished
-    # jobs. A shift or sync job that skipped changed nothing, so it asks for none.
+    # jobs. A sync job that skipped changed nothing, so it asks for none.
     needs_rescan = status == "done" or (status == "skipped" and job["op"] == "translate")
     if needs_rescan and server and job["item_id"]:
         try:
@@ -1322,12 +1311,11 @@ class JobItem(BaseModel):
 
 class JobRequest(BaseModel):
     server: str
-    op: Literal["translate", "shift", "sync"] = "translate"
+    op: Literal["translate", "sync"] = "translate"
     lang: LangCode = DEFAULT_TARGET_LANG
     backend: Literal["llama-swap", "gemini"] = "llama-swap"
     model: str = Field(default=TRANSLATE_GEMMA_MODEL, min_length=1)
     overwrite: bool = False
-    offset_ms: int = 0
     priority: Literal["auto", "srt", "audio"] = "auto"
     items: list[JobItem] = Field(min_length=1)
 
@@ -1367,7 +1355,7 @@ async def create_jobs(req: JobRequest):
                     continue
                 label = f"{show.name if show else show_id} S{e.season:02d}E{e.number:02d}"
                 targets.append((e.id, label, e))
-    params = {"shift": {"offset_ms": req.offset_ms}, "sync": {"priority": req.priority}}.get(req.op, {})
+    params = {"sync": {"priority": req.priority}}.get(req.op, {})
     created = existing = 0
     for item_id, name, target in targets:
         path = target.path if target else None

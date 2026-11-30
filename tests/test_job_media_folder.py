@@ -70,33 +70,10 @@ def test_a_translate_job_that_waits_for_the_media_folder_holds_only_itself(media
         ["zh-TW: Hello", "zh-TW: Goodbye"]
 
 
-def test_a_shift_job_that_waits_for_the_media_folder_holds_only_itself(media_stall, library):
-    """Story 16: a shift job stuck on the media folder leaves the backend answering
-    and stays visible as running. When the folder answers, it shifts the
-    subtitle as it always has."""
-    (library.movie / "Arrival.zh-TW.srt").write_text(SAMPLE_SRT)
-    media_stall.stall()
-
-    async def scenario():
-        async with asgi_client() as client:
-            await queue_job(client, op="shift", offset_ms=1000, items=[{"kind": "movie", "id": "m1"}])
-            job = await start_job(media_stall)
-
-            await job_is_listed_as_running(client, [("shift", "Arrival", "running")])
-
-            media_stall.release()
-            assert await asyncio.wait_for(job, REQUEST_DEADLINE_SECONDS) is True
-
-    run_scenario(scenario())
-
-    finished = library.client.get("/jobs").json()["jobs"][0]
-    assert (finished["status"], finished["message"]) == ("done", "Shifted +1000 ms")
-    assert [s.start for s in pysubs2.load(str(library.movie / "Arrival.zh-TW.srt"))] == [2000, 4000]
-
-
 def test_a_sync_job_that_waits_for_the_media_folder_holds_only_itself(media_stall, library, monkeypatch):
-    """Story 16: the same for a sync job. The ffsubsync call stands in for a real
-    one, as in the sync tests."""
+    """Story 16: a sync job stuck on the media folder leaves the backend answering
+    and stays visible as running. When the folder answers, it syncs the subtitle as
+    it always has. The ffsubsync call stands in for a real one, as in the sync tests."""
     calls = []
 
     def fake_run(cmd, **kwargs):
