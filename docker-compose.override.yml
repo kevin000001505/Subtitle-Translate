@@ -10,3 +10,4 @@ services:
       - ./subtitle_fetch.py:/app/subtitle_fetch.py:ro
       - ./media_servers.py:/app/media_servers.py:ro
       - ./jobs.py:/app/jobs.py:ro
+      - ./benchmark.py:/app/benchmark.py:ro

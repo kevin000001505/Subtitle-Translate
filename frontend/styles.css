@@ -192,3 +192,47 @@ main { padding: 20px 24px; }
     .run { margin-left: 0; width: 100%; justify-content: space-between; }
     .grid { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 12px; }
 }
+
+/* The Benchmark tab's candidate list: one row per title or episode, with the
+   subtitle naming matched on each side and any warning about that naming. */
+.candidates {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.candidate {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    align-items: baseline;
+    justify-content: space-between;
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: var(--panel);
+}
+
+.candidate-name { font-weight: 600; }
+
+.candidate-naming code {
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.08);
+}
+
+.chip-warn {
+    margin-left: 6px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 0.8em;
+    background: rgba(234, 179, 8, 0.16);
+    color: var(--partial);
+}
+
+.chip-warn.unrecognised {
+    background: rgba(239, 68, 68, 0.16);
+    color: var(--failed);
+}

@@ -6,6 +6,7 @@
      3. Preferences (localStorage)
      4. Pickers (server, language, model, operation)
      5. Library grid
+     5b. Benchmark candidates
      6. Selection
      7. Show dialog
      8. Running jobs
@@ -33,11 +34,25 @@ const STATUS_LABEL = {
 };
 const SOURCE_LANG = 'en';
 
+// What every tab says when there is no media server to ask: it names the one
+// setting that configures one.
+const NO_MEDIA_SERVER = 'No media server configured. Set JELLYFIN_URL in .env and restart the backend.';
+
+// What the Benchmark tab says about the naming it matched for one side of a pair.
+// A naming no alias recognises, and one that says Chinese without saying which
+// Chinese, are shown rather than resolved by guesswork: scoring Traditional output
+// against a Simplified reference looks exactly like a bad model.
+const NAMING_NOTE = {
+    ambiguous: 'cannot tell Traditional from Simplified',
+    unrecognised: 'no alias recognises this naming',
+};
+
 const state = {
     config: null,
     server: null,
     lang: 'zh-TW',
     op: 'translate',
+    sourceLang: SOURCE_LANG,    // benchmark only: the language a pair is scored from
     kind: 'all',
     query: '',
     titles: [],
@@ -87,7 +102,8 @@ function renderServerTabs() {
             state.selection.clear();
             updateRunButton();
             renderServerTabs();
-            loadLibrary();
+            if (state.op === 'benchmark') loadCandidates();
+            else loadLibrary();
         };
         tabs.append(b);
     }
@@ -103,7 +119,25 @@ function renderLanguages() {
     select.onchange = () => {
         state.lang = select.value;
         updateRunButton();
-        loadLibrary();
+        // The target language is the one control both tabs share, so the tab in
+        // front is the one that reloads: the grid would otherwise take back the
+        // state line the candidate list is using.
+        if (state.op === 'benchmark') loadCandidates();
+        else loadLibrary();
+    };
+
+    // The source language is data on the Benchmark tab only: a translate job always
+    // translates the English source.
+    const source = $('source-lang');
+    source.innerHTML = '';
+    for (const l of state.config.languages) {
+        source.append(el('option', { value: l.code, textContent: `${l.name} (${l.code})` }));
+    }
+    source.value = state.sourceLang;
+    source.onchange = () => {
+        state.sourceLang = source.value;
+        prefs.set('source_lang', source.value);
+        loadCandidates();
     };
 }
 
@@ -149,19 +183,40 @@ async function loadModels() {
 }
 
 function setOp(op) {
+    const leavingBenchmark = state.op === 'benchmark' && op !== 'benchmark';
     state.op = op;
-    for (const b of document.querySelectorAll('#op-tabs .op')) b.classList.toggle('active', b.dataset.op === op);
-    for (const name of Object.keys(OPS)) {
-        for (const node of document.querySelectorAll(`.op-${name}`)) node.classList.toggle('hidden', name !== op);
+    for (const b of document.querySelectorAll('#op-tabs .op')) {
+        b.classList.toggle('active', b.dataset.op === op);
+        for (const node of document.querySelectorAll(`.op-${b.dataset.op}`)) {
+            node.classList.toggle('hidden', b.dataset.op !== op);
+        }
+    }
+    // Benchmark lists what is usable as material; it selects and runs nothing yet.
+    const benchmarking = op === 'benchmark';
+    $('run-row').classList.toggle('hidden', benchmarking);
+    $('grid').classList.toggle('hidden', benchmarking);
+    $('benchmark').classList.toggle('hidden', !benchmarking);
+    // Search, the kind filter and reload belong to the grid, and the candidate
+    // list is not it. They come back with the grid.
+    for (const id of ['search', 'kind-filter', 'reload']) {
+        $(id).classList.toggle('hidden', benchmarking);
     }
     updateRunButton();
+    // The grid and the candidate list share the one state line, so whichever is in
+    // front writes it: loadCandidates for the list, the library's own load for the grid.
+    if (benchmarking) {
+        $('library-state').classList.add('hidden');
+        loadCandidates();
+    } else if (leavingBenchmark) {
+        loadLibrary();
+    }
 }
 
 // 5. Library grid ──────────────────────────────────────────────
 async function loadLibrary(refresh = false) {
     const status = $('library-state');
     if (!state.server) {
-        status.textContent = 'No media server configured. Set JELLYFIN_URL in .env and restart the backend.';
+        status.textContent = NO_MEDIA_SERVER;
         status.classList.remove('hidden');
         $('grid').innerHTML = '';
         return;
@@ -242,6 +297,65 @@ function unmappedHint(name, serverPath) {
     return `${name}: ${serverPath} is outside ${variable} in .env, so this app can't reach the file`;
 }
 
+// 5b. Benchmark candidates ────────────────────────────────────
+async function loadCandidates() {
+    const status = $('benchmark-state');
+    const list = $('candidates');
+    status.classList.remove('hidden');
+    list.innerHTML = '';
+    if (!state.server) {
+        status.textContent = NO_MEDIA_SERVER;
+        return;
+    }
+    if (state.sourceLang === state.lang) {
+        status.textContent = 'Pick two different languages: a benchmark scores a translation against a human one.';
+        return;
+    }
+    status.textContent = 'Looking for titles with both subtitles…';
+    const query = new URLSearchParams({ server: state.server, source_lang: state.sourceLang,
+                                        target_lang: state.lang });
+    try {
+        const body = await api(`/benchmark/candidates?${query}`);
+        renderCandidates(body.candidates);
+    } catch (e) {
+        status.textContent = `Could not look for candidates: ${e.message}`;
+    }
+}
+
+function candidateLabel(c) {
+    const episode = `S${String(c.season).padStart(2, '0')}E${String(c.number).padStart(2, '0')}`;
+    return c.kind === 'episode' ? `${c.show} ${episode} — ${c.name}` : c.name;
+}
+
+function namingSide(side) {
+    const note = NAMING_NOTE[side.status];
+    const naming = el('code', { textContent: side.naming });
+    if (!note) return [naming];
+    return [naming, el('span', { className: `chip-warn ${side.status}`, textContent: note })];
+}
+
+function renderCandidates(candidates) {
+    const status = $('benchmark-state');
+    const list = $('candidates');
+    list.innerHTML = '';
+    if (!candidates.length) {
+        status.textContent = `No title has a subtitle in both ${state.sourceLang} and ${state.lang}.`;
+        return;
+    }
+    status.classList.add('hidden');
+    for (const c of candidates) {
+        const row = el('li', { className: 'candidate' });
+        row.append(el('span', { className: 'candidate-name', textContent: candidateLabel(c) }));
+        const naming = el('span', { className: 'candidate-naming' });
+        naming.append(el('span', { className: 'muted', textContent: `${state.sourceLang}: ` }),
+                      ...namingSide(c.source),
+                      el('span', { className: 'muted', textContent: ` ${state.lang}: ` }),
+                      ...namingSide(c.target));
+        row.append(naming);
+        list.append(row);
+    }
+}
+
 // 6. Selection ─────────────────────────────────────────────────
 function selectionKey(kind, id) { return `${kind}:${id}`; }
 
@@ -253,6 +367,7 @@ function toggleSelection(item, on) {
 }
 
 function updateRunButton() {
+    if (state.op === 'benchmark') return;   // the Benchmark tab runs nothing yet
     const n = state.selection.size;
     const items = [...state.selection.values()];
     const shows = items.filter(i => i.kind === 'show').length;
@@ -474,6 +589,9 @@ async function init() {
     const savedServer = prefs.get('server', '');
     state.server = names.includes(savedServer) ? savedServer : names[0] || null;
     state.lang = state.config.default_lang;
+    const codes = state.config.languages.map(l => l.code);
+    const savedSource = prefs.get('source_lang', '');
+    state.sourceLang = codes.includes(savedSource) ? savedSource : SOURCE_LANG;
 
     renderServerTabs();
     renderLanguages();

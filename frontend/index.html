@@ -24,7 +24,13 @@
     <div class="op-tabs" id="op-tabs" role="tablist">
         <button class="op active" data-op="translate">Translate</button>
         <button class="op" data-op="sync">Sync &amp; align</button>
+        <button class="op" data-op="benchmark">Benchmark</button>
     </div>
+
+    <label class="field op-benchmark hidden">
+        <span>Source</span>
+        <select id="source-lang"></select>
+    </label>
 
     <label class="field">
         <span>Language</span>
@@ -50,7 +56,7 @@
         </select>
     </label>
 
-    <div class="run">
+    <div class="run" id="run-row">
         <span id="selection-count" class="muted">Nothing selected</span>
         <button id="clear-selection" class="link hidden">Clear</button>
         <button id="run" class="primary" disabled>Translate</button>
@@ -62,6 +68,10 @@
 <main>
     <div id="library-state" class="state">Loading library…</div>
     <div id="grid" class="grid"></div>
+    <div id="benchmark" class="hidden">
+        <div id="benchmark-state" class="state hidden"></div>
+        <ol id="candidates" class="candidates"></ol>
+    </div>
 </main>
 
 <aside class="jobs" id="jobs-panel" aria-label="Jobs">

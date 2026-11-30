@@ -22,6 +22,7 @@ from typing import Callable, Literal
 import requests
 from pydantic import model_validator
 import jobs
+import benchmark
 from media_servers import MediaServerError, configured_servers
 from subtitle_fetch import OpenSubtitlesClient, OpenSubtitlesError
 from translate_gemma import (TRANSLATE_GEMMA_MODEL, TranslateGemmaClient, list_models,
@@ -1572,6 +1573,19 @@ async def models_endpoint():
         detail = f"HTTP {response.status_code}" if response is not None else type(e).__name__
         local, error = [], f"llama-swap did not answer at {llama_swap_models_url()} ({detail})"
     return {"local": [{"backend": "llama-swap", **m} for m in local], "local_error": error, "gemini": gemini}
+
+
+@app.get("/benchmark/candidates")
+async def benchmark_candidates_endpoint(server: str, source_lang: LangCode, target_lang: LangCode):
+    """The titles that hold a listed sidecar in both languages: what the Benchmark tab
+    offers as material, with the naming matched on each side.
+
+    It reads the media server's listings only and opens no file, so the tab cannot
+    wait on a stalled media folder. Both languages are named by the caller: unlike a
+    translate job, a benchmark has no source language of its own to fall back on."""
+    titles, episodes_by_show = await _library(server)   # _library answers 404 for an unknown server
+    return {"server": server, "source_lang": source_lang, "target_lang": target_lang,
+            "candidates": benchmark.candidates(titles, episodes_by_show, source_lang, target_lang)}
 
 
 @app.get("/library/{server_name}")
