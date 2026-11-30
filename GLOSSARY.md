@@ -53,15 +53,19 @@ The `CONTEXT_LINES` English cues just before a paragraph, sent with it so its fi
 _Avoid_: lead-in, history
 
 **English source**:
-The English subtitle a translate job translates, and where it came from. A job looks it up in one step, in this order: an existing `.en.srt` next to the video, then a **hash match** downloaded from OpenSubtitles, then extraction from the video. A finished job's message names it: `Wrote <file> (English: existing .en.srt)`, `(English: OpenSubtitles hash match)`, or `(English: extracted from the video)`.
+The English subtitle a translate job translates, and where it came from. A job looks it up in one step, in this order: an existing `.en.srt` next to the video, then a **hash match** downloaded from OpenSubtitles, then the best **title match** from OpenSubtitles, then extraction from the video. A finished job's message names it: `Wrote <file> (English: existing .en.srt)`, `(English: OpenSubtitles hash match)`, `(English: OpenSubtitles title match)`, or `(English: extracted from the video)`.
 _Avoid_: source file, input subtitle
 
 **Hash match**:
-A subtitle OpenSubtitles says was made for this exact video file. The job hashes the file — its size plus its first and last 64 KB — searches that hash with `languages=en`, and takes a result whose `moviehash_match` is true. It is the only OpenSubtitles source a job takes today, because its timing fits this release. A file under 128 KB has no hash, so a job cannot search by file for it.
+A subtitle OpenSubtitles says was made for this exact video file. The job hashes the file — its size plus its first and last 64 KB — searches that hash with `languages=en`, and takes a result whose `moviehash_match` is true. Its timing fits this release, so a job takes it before any **title match**. A file under 128 KB has no hash, so a job can only look for a title match for it.
 _Avoid_: moviehash, exact match (on its own)
 
+**Title match**:
+The English subtitle OpenSubtitles has for the same title, but not for this exact file. A job takes one only when its search by file hash found no hash match. It searches the video's file name without its extension, with `languages=en`, and takes the result the most people downloaded, then that result's first file. OpenSubtitles reads the title, the year and the SxxEyy out of the name itself. A title match may not fit this release's timing, which is why a finished job names it.
+_Avoid_: fuzzy match, wrong-language subtitle
+
 **Search phase**:
-What a translate job's message says while it asks OpenSubtitles for its **English source**: `Searching OpenSubtitles for an English subtitle`. A job writes no `progress` number while it searches. A job that already has an `.en.srt`, or that has no OpenSubtitles account, says nothing about searching.
+What a translate job's message says while it asks OpenSubtitles for its **English source**: `Searching OpenSubtitles for an English subtitle`. One phase covers both searches: the search by file hash, and the title search when it finds no hash match. A job writes no `progress` number while it searches. A job that already has an `.en.srt`, or that has no OpenSubtitles account, says nothing about searching.
 _Avoid_: searching status, OpenSubtitles status
 
 **Partial subtitle**:

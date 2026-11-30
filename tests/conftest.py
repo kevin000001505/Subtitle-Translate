@@ -169,12 +169,17 @@ class FakeOpenSubtitles:
     GET /subtitles, POST /download, and the GET of the file a download link points at.
 
     Installed as `subtitle_fetch.requests`, so it answers only the OpenSubtitles client and no
-    other HTTP call in the test. A test asks for the answer it needs (`no_results`, `quota_error`,
-    `network_error`, `empty_file`) and reads back what the job asked for: `searches`, `logins` and
-    the `downloaded` file ids."""
+    other HTTP call in the test. A test asks for the answer it needs (`no_results`,
+    `title_match_only`, `quota_error`, `network_error`, `empty_file`) and reads back what the job
+    asked for: `hash_searches`, `title_searches`, `logins` and the `downloaded` file ids.
+
+    The two searches a job can make are answered apart, because they can have different answers:
+    `hash_results` for the search that carries this file's hash, `title_results` for the search
+    that carries this video's file name."""
 
     def __init__(self):
-        self.results = [opensubtitles_result()]
+        self.hash_results = [opensubtitles_result()]
+        self.title_results = [opensubtitles_result()]
         self.file_text = OPENSUBTITLES_SRT
         self.link_url = "https://dl.opensubtitles.com/download/fake-subtitle"
         # 200 answers with the results above; a status code answers an error; an exception is
@@ -185,10 +190,26 @@ class FakeOpenSubtitles:
         self.logins = []
         self.downloaded = []
 
+    # ---------- what the job asked for ----------
+    @property
+    def hash_searches(self) -> list:
+        """The searches made with this file's hash."""
+        return [s for s in self.searches if "moviehash" in s]
+
+    @property
+    def title_searches(self) -> list:
+        """The searches made with this video's file name."""
+        return [s for s in self.searches if "query" in s]
+
     # ---------- the answers a test asks for ----------
     def no_results(self):
-        """No subtitle matches the search."""
-        self.results = []
+        """No subtitle matches either search."""
+        self.hash_results = self.title_results = []
+
+    def title_match_only(self, *results):
+        """Nothing was made for this exact file, but the title search has these matches."""
+        self.hash_results = []
+        self.title_results = list(results) or [opensubtitles_result(moviehash_match=False)]
 
     def quota_error(self):
         """The account's download quota is used up: the download-link request is refused."""
@@ -206,13 +227,15 @@ class FakeOpenSubtitles:
     def get(self, url, headers=None, params=None, timeout=None, **kwargs):
         path = path_of(url)
         if path.endswith("/subtitles"):
-            self.searches.append(dict(params or {}))
+            params = dict(params or {})
+            self.searches.append(params)
             if isinstance(self.search_answer, Exception):
                 raise self.search_answer
             if self.search_answer != 200:
                 return OpenSubtitlesResponse(self.search_answer, body={"message": "Search failed"})
+            results = self.hash_results if "moviehash" in params else self.title_results
             return OpenSubtitlesResponse(200, body={
-                "total_count": len(self.results), "total_pages": 1, "page": 1, "data": self.results})
+                "total_count": len(results), "total_pages": 1, "page": 1, "data": results})
         # Anything else is the file a download link pointed at.
         return OpenSubtitlesResponse(200, content=self.file_text.encode())
 

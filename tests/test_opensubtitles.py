@@ -17,6 +17,9 @@ from test_library import queue, run_all
 SEARCHING = "Searching OpenSubtitles for an English subtitle"
 EXTRACTING = "Extracting the English subtitle from the video"
 
+# The filters every OpenSubtitles search this backend makes carries.
+SEARCH_FILTERS = {"languages": "en", "ai_translated": "exclude", "machine_translated": "exclude"}
+
 
 def job_view(lib) -> tuple:
     """The queue's one job, as a viewer sees it: (status, message)."""
@@ -46,6 +49,11 @@ def job_updates(monkeypatch) -> list:
 def messages_of(seen) -> list:
     """The messages a running job showed, in order."""
     return [fields["message"] for fields in seen if "message" in fields]
+
+
+def filters_of(search) -> dict:
+    """The language and translation filters one recorded search carried."""
+    return {key: search.get(key) for key in SEARCH_FILTERS}
 
 
 def a_large_video_with_no_en_srt(library, make_mkv) -> None:
@@ -110,10 +118,38 @@ def test_a_job_says_it_is_searching_opensubtitles(library, make_mkv, opensubtitl
     assert cleared < progress, "the job still showed the search while it translated"
 
 
+def test_a_job_uses_the_best_match_for_its_title_when_nothing_was_made_for_this_file(library, make_mkv,
+                                                                                      opensubtitles):
+    a_large_video_with_no_en_srt(library, make_mkv)
+    opensubtitles.title_match_only()
+
+    queue(library, items=[{"kind": "movie", "id": "m1"}])
+    run_all()
+
+    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt (English: OpenSubtitles title match)")
+    assert subtitle_texts(library.movie, "Arrival.en.srt") == ["Downloaded hello", "Downloaded goodbye"]
+    assert folder_view(library.movie) == ["Arrival.en.srt", "Arrival.mkv", "Arrival.zh-TW.srt"]
+    assert opensubtitles.title_searches[0].get("query") == "Arrival", "no title search with the file name"
+
+
+def test_a_show_episode_is_searched_by_its_episode_file_name(library, make_mkv, opensubtitles):
+    """The episode name is what OpenSubtitles reads the show and SxxEyy out of, so a job sends it
+    unchanged."""
+    (library.show / "S01E01.en.srt").unlink()
+    make_mkv(library.show / "S01E01.mkv", large=True)
+    opensubtitles.title_match_only()
+
+    queue(library, items=[{"kind": "episode", "id": "e1", "show_id": "s1"}])
+    run_all()
+
+    assert opensubtitles.title_searches[0].get("query") == "S01E01"
+    assert job_view(library) == ("done", "Wrote S01E01.zh-TW.srt (English: OpenSubtitles title match)")
+
+
 def test_the_hash_match_with_the_most_downloads_is_the_one_used(library, make_mkv, opensubtitles):
     a_large_video_with_no_en_srt(library, make_mkv)
-    opensubtitles.results = [opensubtitles_result(file_id=101, download_count=3),
-                             opensubtitles_result(file_id=202, download_count=900)]
+    opensubtitles.hash_results = [opensubtitles_result(file_id=101, download_count=3),
+                                  opensubtitles_result(file_id=202, download_count=900)]
 
     queue(library, items=[{"kind": "movie", "id": "m1"}])
     run_all()
@@ -196,16 +232,19 @@ def test_a_job_makes_no_request_with_an_api_key_and_no_account(library, make_mkv
     assert opensubtitles.searches == []
 
 
-def test_a_video_too_small_to_hash_is_extracted_without_being_searched(library, make_mkv, opensubtitles):
-    """OpenSubtitles cannot hash a file under 128 KB, and that never holds up a job."""
+def test_a_video_too_small_to_hash_is_matched_by_title_with_no_hash_search(library, make_mkv, opensubtitles):
+    """OpenSubtitles cannot hash a file under 128 KB, and that never holds up a job: the title
+    search is the only search it makes."""
     (library.movie / "Arrival.en.srt").unlink()
     make_mkv(library.movie / "Arrival.mkv")
+    opensubtitles.title_match_only()
 
     queue(library, items=[{"kind": "movie", "id": "m1"}])
     run_all()
 
-    it_fell_back_to_extraction(library)
-    assert opensubtitles.searches == []
+    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt (English: OpenSubtitles title match)")
+    assert opensubtitles.hash_searches == [], "a file under 128 KB was searched by hash"
+    assert subtitle_texts(library.movie, "Arrival.en.srt") == ["Downloaded hello", "Downloaded goodbye"]
 
 
 def test_a_job_with_an_existing_en_srt_never_asks_opensubtitles(library, opensubtitles, monkeypatch):
@@ -256,10 +295,54 @@ def test_one_login_serves_every_job_of_one_run(library, make_mkv, opensubtitles)
     assert opensubtitles.logins == [{"username": "test-user", "password": "test-password"}]
 
 
-def test_a_subtitle_not_made_for_this_file_is_left_alone(library, make_mkv, opensubtitles):
+def test_a_hash_match_beats_a_more_downloaded_subtitle_not_made_for_this_file(library, make_mkv,
+                                                                              opensubtitles):
     a_large_video_with_no_en_srt(library, make_mkv)
-    opensubtitles.results = [opensubtitles_result(file_id=101, download_count=900, moviehash_match=False),
-                             opensubtitles_result(file_id=202, download_count=3, moviehash_match=False)]
+    opensubtitles.hash_results = [opensubtitles_result(file_id=101, download_count=900, moviehash_match=False),
+                                  opensubtitles_result(file_id=202, download_count=3)]
+
+    queue(library, items=[{"kind": "movie", "id": "m1"}])
+    run_all()
+
+    assert opensubtitles.downloaded == [202], "the job took a subtitle made for another release"
+    assert opensubtitles.title_searches == [], "the job searched by title although it had a hash match"
+    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt (English: OpenSubtitles hash match)")
+
+
+def test_the_title_match_with_the_most_downloads_is_the_one_used(library, make_mkv, opensubtitles):
+    a_large_video_with_no_en_srt(library, make_mkv)
+    opensubtitles.title_match_only(opensubtitles_result(file_id=101, download_count=4, moviehash_match=False),
+                                   opensubtitles_result(file_id=202, download_count=1500, moviehash_match=False),
+                                   opensubtitles_result(file_id=303, download_count=9, moviehash_match=False))
+
+    queue(library, items=[{"kind": "movie", "id": "m1"}])
+    run_all()
+
+    assert opensubtitles.downloaded == [202]
+    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt (English: OpenSubtitles title match)")
+
+
+def test_every_search_asks_for_english_and_no_machine_or_ai_translation(library, make_mkv, opensubtitles):
+    a_large_video_with_no_en_srt(library, make_mkv)
+    # A hash search with no hash match is what makes a job search by title too, so this test
+    # checks the filters on both searches.
+    opensubtitles.hash_results = [opensubtitles_result(file_id=101, moviehash_match=False)]
+    opensubtitles.title_results = [opensubtitles_result(file_id=202, moviehash_match=False)]
+
+    queue(library, items=[{"kind": "movie", "id": "m1"}])
+    run_all()
+
+    assert len(opensubtitles.searches) == 2
+    assert [filters_of(search) for search in opensubtitles.searches] == [SEARCH_FILTERS, SEARCH_FILTERS]
+
+
+def test_a_subtitle_not_made_for_this_file_is_not_a_hash_match(library, make_mkv, opensubtitles):
+    a_large_video_with_no_en_srt(library, make_mkv)
+    # A search by this file's hash answers with subtitles made for other releases, and the title
+    # search has nothing either, so the job has no OpenSubtitles source to take.
+    opensubtitles.hash_results = [opensubtitles_result(file_id=101, download_count=900, moviehash_match=False),
+                                  opensubtitles_result(file_id=202, download_count=3, moviehash_match=False)]
+    opensubtitles.title_results = []
 
     queue(library, items=[{"kind": "movie", "id": "m1"}])
     run_all()

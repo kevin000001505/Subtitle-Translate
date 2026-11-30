@@ -609,6 +609,26 @@ async def find_or_extract_english_sub(folder: str) -> str | None:
     return await extract_english_sub_from_mkv(mkv_path)
 
 
+# ================= ENGLISH SOURCE AND ITS LABELS =================
+
+# What a finished translate job's message says about where its English came from, so an
+# off-sync translation can be traced back to the source it was translated from.
+SOURCE_FROM_SIDECAR = "existing .en.srt"
+SOURCE_FROM_EXTRACTION = "extracted from the video"
+SOURCE_FROM_OPENSUBTITLES_HASH = "OpenSubtitles hash match"
+SOURCE_FROM_OPENSUBTITLES_TITLE = "OpenSubtitles title match"
+
+
+@dataclass(frozen=True)
+class EnglishSource:
+    """The English subtitle a translate job translates, and where it came from.
+
+    `label` is the source part of the job's finished message:
+    `Wrote <file> (English: <label>)`."""
+    path: str
+    label: str
+
+
 # ================= OPENSUBTITLES ENGLISH SOURCE =================
 
 # What a running translate job shows while it asks OpenSubtitles for its English source. Like the
@@ -652,24 +672,67 @@ def _best_hash_match(search: dict) -> dict | None:
     return max(matches, key=lambda result: result["attributes"].get("download_count") or 0)
 
 
+def _title_query(video_path: str) -> str:
+    """What a title search looks for: the video's file name without its extension.
+
+    OpenSubtitles reads the title, the year and the SxxEyy out of that name itself, so a job sends
+    the name as it is and adds no search words of its own."""
+    return os.path.splitext(os.path.basename(video_path))[0]
+
+
+def _best_title_match(search: dict) -> dict | None:
+    """The English subtitle the most people downloaded among the results of a title search.
+
+    A title match is a subtitle for the same title, not for this exact file, so it may not fit this
+    release's timing: a job takes one only when no hash match exists. How many people downloaded it
+    is what the choice rests on, because that is the subtitle most viewers found usable."""
+    candidates = [result for result in search.get("data", []) if result.get("attributes", {}).get("files")]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda result: result["attributes"].get("download_count") or 0)
+
+
+# Every OpenSubtitles search this backend makes: English only, and no machine- or AI-translated
+# subtitle, so the English a job translates was written by a person.
+OPENSUBTITLES_SEARCH_FILTERS = {"languages": SOURCE_LANG, "ai_translated": "exclude",
+                                "machine_translated": "exclude"}
+
+
 def _write_subtitle_file(path: str, content: bytes) -> None:
     """Write a downloaded subtitle to its temporary path."""
     with open(path, "wb") as fh:
         fh.write(content)
 
 
+async def _opensubtitles_file_hash(video_path: str) -> str | None:
+    """The OpenSubtitles hash of this video, read in the media pool, or None.
+
+    None is a file OpenSubtitles cannot hash - one under 128 KB - and not a failure: such a video is
+    matched by title instead, and a job never waits on it."""
+    try:
+        return await in_media_pool(OpenSubtitlesClient.compute_movie_hash, video_path)
+    except (OSError, ValueError) as e:
+        logger.info(f"OPENSUBTITLES: No file hash for {os.path.basename(video_path)}: {e}")
+        return None
+
+
 async def download_english_sub_from_opensubtitles(video_path: str,
-                                                  on_phase: Callable[[str], None] | None = None) -> str | None:
-    """Take the English subtitle OpenSubtitles has for this exact video file, or return None.
+                                                  on_phase: Callable[[str], None] | None = None) -> EnglishSource | None:
+    """Take the English subtitle OpenSubtitles has for this video, or return None.
 
     The video's OpenSubtitles hash - its size plus its first and last 64 KB, read in the media
-    pool - is searched for with `languages=en`. The hash match the most people downloaded is fetched
-    to `<video>.en.srt.partial`, and becomes `<video>.en.srt` only when it parses as a subtitle with
-    at least one cue. Every HTTP call runs in the lookup pool, so a slow API never holds the event
-    loop.
+    pool - is searched for with `languages=en`, and the hash match the most people downloaded is
+    taken. When there is no hash match - and for a file under 128 KB, which has no hash at all - a
+    search is made with the video's file name as the title, and the result the most people
+    downloaded is taken. Either way the subtitle is fetched to `<video>.en.srt.partial`, and becomes
+    `<video>.en.srt` only when it parses as a subtitle with at least one cue. Every HTTP call runs
+    in the lookup pool, so a slow API never holds the event loop.
 
-    Every failure - no account configured, a file too small to hash, a network error, a quota error,
-    no hash match, an empty or unparseable file - returns None with the partial removed. OpenSubtitles
+    Returns the source and what found it - a hash match for this exact file, or a title match -
+    which is where a finished job's message says its English came from.
+
+    Every failure - no account configured, a network error, a quota error, no match in either
+    search, an empty or unparseable file - returns None with the partial removed. OpenSubtitles
     never fails a job, and never leaves a half-written `.en.srt` for the next job to mistake for a
     real source.
     """
@@ -686,20 +749,25 @@ async def download_english_sub_from_opensubtitles(video_path: str,
     phase(PHASE_SEARCHING)
     await in_media_pool(_remove_partial_subtitle, partial)
 
-    try:
-        movie_hash = await in_media_pool(OpenSubtitlesClient.compute_movie_hash, video_path)
-    except (OSError, ValueError) as e:
-        logger.info(f"OPENSUBTITLES: No file hash for {os.path.basename(video_path)}: {e}")
-        return None
+    movie_hash = await _opensubtitles_file_hash(video_path)
 
     try:
-        search = await in_lookup_pool(client.search_subtitles, moviehash=movie_hash,
-                                      languages=SOURCE_LANG, ai_translated="exclude",
-                                      machine_translated="exclude")
-        match = _best_hash_match(search)
+        match = None
+        if movie_hash:
+            search = await in_lookup_pool(client.search_subtitles, moviehash=movie_hash,
+                                          **OPENSUBTITLES_SEARCH_FILTERS)
+            match = _best_hash_match(search)
+            if match is not None:
+                label = SOURCE_FROM_OPENSUBTITLES_HASH
         if match is None:
-            logger.info(f"OPENSUBTITLES: No subtitle for hash {movie_hash} "
-                        f"of {os.path.basename(video_path)}")
+            if movie_hash:
+                logger.info(f"OPENSUBTITLES: No subtitle for hash {movie_hash} "
+                            f"of {os.path.basename(video_path)}")
+            search = await in_lookup_pool(client.search_subtitles, query=_title_query(video_path),
+                                          **OPENSUBTITLES_SEARCH_FILTERS)
+            match, label = _best_title_match(search), SOURCE_FROM_OPENSUBTITLES_TITLE
+        if match is None:
+            logger.info(f"OPENSUBTITLES: No English subtitle for {os.path.basename(video_path)} by title")
             return None
 
         file_id = match["attributes"]["files"][0]["file_id"]
@@ -725,8 +793,8 @@ async def download_english_sub_from_opensubtitles(video_path: str,
             # to read the whole video again.
             logger.warning(f"OPENSUBTITLES: kept {os.path.basename(out_srt)}, but could not give it "
                            f"the video's owner and mode: {e}")
-        logger.info(f"OPENSUBTITLES: Downloaded {os.path.basename(out_srt)} (hash match)")
-        return out_srt
+        logger.info(f"OPENSUBTITLES: Downloaded {os.path.basename(out_srt)} ({label})")
+        return EnglishSource(out_srt, label)
     except OpenSubtitlesError as e:
         logger.warning(f"OPENSUBTITLES: {e}")
     except (requests.RequestException, OSError, ValueError, KeyError, TypeError) as e:
@@ -738,27 +806,11 @@ async def download_english_sub_from_opensubtitles(video_path: str,
 
 # ================= ENGLISH SOURCE LOOKUP =================
 
-# What a finished translate job's message says about where its English came from, so an
-# off-sync translation can be traced back to the source it was translated from.
-SOURCE_FROM_SIDECAR = "existing .en.srt"
-SOURCE_FROM_EXTRACTION = "extracted from the video"
-SOURCE_FROM_OPENSUBTITLES_HASH = "OpenSubtitles hash match"
-
-
-@dataclass(frozen=True)
-class EnglishSource:
-    """The English subtitle a translate job translates, and where it came from.
-
-    `label` is the source part of the job's finished message:
-    `Wrote <file> (English: <label>)`."""
-    path: str
-    label: str
-
 
 async def find_english_source(video_path: str,
                               on_phase: Callable[[str], None] | None = None) -> EnglishSource | None:
     """One step for the English source a translate job needs: the `.en.srt` already next to the
-    video, the subtitle OpenSubtitles made for this exact file, or the one extracted from the video.
+    video, the subtitle OpenSubtitles has for it, or the one extracted from the video.
 
     Returns the source and where it came from, or None when the title has no English source
     anywhere. `on_phase(message)` (optional) is how a running job reports the step it is in while
@@ -770,7 +822,7 @@ async def find_english_source(video_path: str,
 
     downloaded = await download_english_sub_from_opensubtitles(video_path, on_phase)
     if downloaded is not None:
-        return EnglishSource(downloaded, SOURCE_FROM_OPENSUBTITLES_HASH)
+        return downloaded
 
     extracted = await extract_english_sub_from_mkv(video_path, on_phase)
     if extracted is None:
