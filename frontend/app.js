@@ -18,8 +18,8 @@
 const API_BASE = '/api';
 
 const OPS = {
-    translate: { label: 'Translate', verb: 'translate' },
-    sync:      { label: 'Sync',      verb: 'sync' },
+    translate: { label: 'Translate' },
+    sync:      { label: 'Sync' },
 };
 
 const STATUS_LABEL = {
