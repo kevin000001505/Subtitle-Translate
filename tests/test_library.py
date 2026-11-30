@@ -32,6 +32,11 @@ def queue(lib, **body):
     return lib.client.post("/jobs", json={"server": "jellyfin", **body}).json()
 
 
+def jellyfin_title_lookups(lib) -> int:
+    """How many title and episode listings this Jellyfin fake has answered so far."""
+    return len([c for c in lib.http.calls if c["method"] == "GET" and c["path"] == "/Items"])
+
+
 def run_all():
     while asyncio.run(main.run_next_job()):
         pass
@@ -209,6 +214,131 @@ def test_a_subtitle_another_tool_left_next_to_the_video_shows_done_once_jellyfin
     assert statuses(library, "ko")["Arrival"][0] == "done"
 
 
+def test_a_finished_translate_job_marks_the_movie_done_before_jellyfin_rescans(library):
+    """The job finished, and Jellyfin has not rescanned the movie: its listing still
+    names no zh-TW sidecar. The job queue's own record makes the badge done, so the
+    viewer is not told to translate a movie they just translated."""
+    assert statuses(library)["Arrival"][0] == "missing"      # Jellyfin lists no zh-TW stream
+
+    queue(library, items=[{"kind": "movie", "id": "m1"}])
+    run_all()
+
+    assert statuses(library)["Arrival"][0] == "done"
+
+
+def test_a_translate_job_that_skipped_an_existing_sidecar_marks_the_movie_done(library):
+    """The sidecar was already on the media folder, so the job skipped and changed
+    nothing - and Jellyfin never listed that file either. The viewer has the
+    subtitle, so the badge says done whichever way the file got there."""
+    (library.movie / "Arrival.zh-TW.srt").write_text("keep me")
+
+    queue(library, items=[{"kind": "movie", "id": "m1"}])
+    run_all()
+
+    assert library.client.get("/jobs").json()["jobs"][0]["status"] == "skipped"
+    assert statuses(library)["Arrival"][0] == "done"
+
+
+def test_a_finished_translate_job_counts_on_the_show_card_and_the_show_page(library):
+    """The episode's job finished, and Jellyfin has not rescanned it: neither listing
+    names a zh-TW sidecar for that episode. The sidecar the job wrote is removed from
+    the media folder, so nothing but the job queue can answer done. Both pages answer
+    from it: the card counts 1 of 2 episodes done, and the show page reads that episode
+    done. Clearing the finished jobs ends the record, and both pages answer missing
+    again."""
+    queue(library, items=[{"kind": "episode", "id": "e1", "show_id": "s1"}])
+    run_all()
+    (library.show / "S01E01.zh-TW.srt").unlink()      # nothing but the job queue can answer done
+
+    assert statuses(library)["Severance"] == ("partial", 1, 2)
+    assert episode_badges(library) == [(1, 1, "done"), (1, 2, "missing"), (2, 1, "unavailable")]
+
+    library.client.delete("/jobs/finished")
+
+    assert statuses(library)["Severance"] == ("missing", 0, 2)
+    assert episode_badges(library) == [(1, 1, "missing"), (1, 2, "missing"), (2, 1, "unavailable")]
+
+
+def test_a_queued_or_running_job_shows_running_ahead_of_a_finished_one(library):
+    """The movie is translated for zh-TW, and a second job for the same title and
+    language is queued on another model: the badge says running, not done. On the
+    show, the finished episode still counts as done while a queued episode keeps the
+    card running. The two language badges answer separately: the queued ja job makes
+    the movie running for ja, and leaves the show - whose finished and queued jobs
+    are all zh-TW - missing for ja."""
+    queue(library, items=[{"kind": "movie", "id": "m1"}, {"kind": "episode", "id": "e1", "show_id": "s1"}])
+    run_all()
+    queue(library, model="qwen3-14b", items=[{"kind": "movie", "id": "m1"}])
+    queue(library, items=[{"kind": "episode", "id": "e2", "show_id": "s1"}])
+    queue(library, lang="ja", items=[{"kind": "movie", "id": "m1"}])
+
+    assert statuses(library)["Arrival"][0] == "running"
+    assert statuses(library)["Severance"] == ("running", 1, 2)
+    assert episode_badges(library) == [(1, 1, "done"), (1, 2, "running"), (2, 1, "unavailable")]
+    assert statuses(library, "ja")["Arrival"][0] == "running"
+    assert statuses(library, "ja")["Severance"] == ("missing", 0, 2)
+
+
+def test_only_translate_jobs_mark_a_badge_done(library, monkeypatch):
+    """A finished shift job and a finished sync job act on the same video and language
+    as a translate job would, and neither translated anything. The sidecar is on the
+    media folder, but the library page reads the listing, which names no ja sidecar,
+    and these jobs are not translations: the badge stays missing."""
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", ""))
+    (library.movie / "Arrival.ja.srt").write_text(SAMPLE_SRT)
+
+    queue(library, op="shift", lang="ja", offset_ms=1000, items=[{"kind": "movie", "id": "m1"}])
+    queue(library, op="sync", lang="ja", items=[{"kind": "movie", "id": "m1"}])
+    run_all()
+
+    assert [j["status"] for j in library.client.get("/jobs").json()["jobs"]] == ["done", "done"]
+    assert statuses(library, "ja")["Arrival"][0] == "missing"
+
+
+def test_a_failed_translate_job_does_not_mark_the_movie_done(library):
+    """The job is a translate job, and it finished, but it failed: no sidecar was
+    saved, so the movie is not translated. A badge that read every job that left the
+    active set would answer done and hide the movie from the viewer until somebody
+    clears the finished jobs."""
+    (library.movie / "Arrival.mkv").unlink()      # no video to translate, so the job fails
+    queue(library, items=[{"kind": "movie", "id": "m1"}])
+    run_all()
+
+    assert library.client.get("/jobs").json()["jobs"][0]["status"] == "failed"
+    assert statuses(library)["Arrival"][0] == "missing"
+
+
+def test_a_job_finished_after_the_first_load_shows_done_on_a_repeat_load(library):
+    """The listings are cached for LIBRARY_TTL_SECONDS, and a cached listing must not
+    hide a translation that finished after it was filled: the job queue's record is
+    read per request, next to the cache, so the repeat load answers done and asks
+    Jellyfin for nothing new."""
+    assert statuses(library)["Arrival"][0] == "missing"       # this load fills the library cache
+    lookups = jellyfin_title_lookups(library)
+
+    queue(library, items=[{"kind": "movie", "id": "m1"}])
+    run_all()
+
+    assert statuses(library)["Arrival"][0] == "done"
+    assert jellyfin_title_lookups(library) == lookups
+
+
+def test_the_badge_falls_back_to_jellyfin_once_the_finished_jobs_are_cleared(library):
+    """The job queue's record carries the badge only until Jellyfin has rescanned,
+    which the refresh after the job asked for. Once the finished jobs are cleared, the
+    listing decides again: missing while Jellyfin names no zh-TW sidecar for the
+    movie, done once it names one."""
+    queue(library, items=[{"kind": "movie", "id": "m1"}])
+    run_all()
+    assert statuses(library)["Arrival"][0] == "done"          # the job queue's record
+
+    library.client.delete("/jobs/finished")
+    assert statuses(library)["Arrival"][0] == "missing"       # Jellyfin still lists none
+
+    titles_with_streams(library.http, "m1", jellyfin_subtitle_stream(f"{ARRIVAL}.zh-TW.srt", lang="zho"))
+    assert badges_of(library.client.get("/library/jellyfin?refresh=true"))["Arrival"][0] == "done"
+
+
 def test_switching_the_language_changes_the_badges_without_a_new_server_lookup(library):
     """The listings carry the subtitle paths, and the library cache holds them with
     the rest of the listing: a language switch re-answers the badges out of the
@@ -265,6 +395,33 @@ def test_queued_movie_is_translated_and_refreshed_in_the_server(library):
     job = library.client.get("/jobs").json()["jobs"][0]
     assert (job["status"], job["progress"], job["title"]) == ("done", 100, "Arrival")
     assert ("POST", "/Items/m1/Refresh") in [(c["method"], c["path"]) for c in library.http.calls]
+
+
+def test_a_translate_job_that_skipped_still_refreshes_the_item_in_jellyfin(library):
+    """The sidecar was already on the media folder, so the job wrote nothing. Jellyfin
+    has never seen that file, so the item still needs the refresh a done job asks
+    for - otherwise the badge would have nothing to fall back to once the finished
+    jobs are cleared."""
+    (library.movie / "Arrival.zh-TW.srt").write_text("keep me")
+
+    queue(library, items=[{"kind": "movie", "id": "m1"}])
+    run_all()
+
+    assert library.client.get("/jobs").json()["jobs"][0]["status"] == "skipped"
+    assert ("POST", "/Items/m1/Refresh") in [(c["method"], c["path"]) for c in library.http.calls]
+
+
+def test_a_job_that_wrote_nothing_asks_jellyfin_for_no_rescan(library, monkeypatch):
+    """No zh-TW sidecar exists, so the shift job skips and changes nothing: the item
+    needs no rescan. A translate job that skips is the other case - there a sidecar
+    really is on the media folder, and Jellyfin may never have listed it."""
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", ""))
+
+    queue(library, op="shift", items=[{"kind": "movie", "id": "m1"}])
+    run_all()
+
+    assert library.client.get("/jobs").json()["jobs"][0]["status"] == "skipped"
+    assert ("POST", "/Items/m1/Refresh") not in [(c["method"], c["path"]) for c in library.http.calls]
 
 
 def test_the_same_movie_is_not_queued_twice(library):
