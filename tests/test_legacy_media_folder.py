@@ -30,8 +30,8 @@ def sync_progress(client, job_id) -> dict:
 
 
 def test_a_legacy_sync_keeps_waiting_longer_than_a_page_ever_did(media_stall, library, monkeypatch):
-    """No page waits for the media folder any more, so no page deadline is a legacy
-    request's deadline.
+    """Story 9: removing Shift timing leaves the legacy /sync flow exactly as it
+    was, and no page deadline is a legacy request's deadline any more.
 
     The page deadline #38 removed waited MEDIA_FOLDER_TIMEOUT_SECONDS — 20 s in
     production, and MEDIA_WAIT_SECONDS when its fixture shortened it for a test.

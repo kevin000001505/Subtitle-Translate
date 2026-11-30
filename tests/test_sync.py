@@ -1,5 +1,6 @@
 import json
 import subprocess
+import time
 
 from fastapi.testclient import TestClient
 
@@ -37,13 +38,14 @@ def test_syncing_a_folder_without_zh_tw_subtitles_reports_an_error(media, monkey
     (media / "Movie.mkv").write_bytes(b"")
     (media / "Movie.ja.srt").write_text(SAMPLE_SRT)
 
+    started_at = time.time()
     final = sync_and_wait(TestClient(main.app), path=str(media))
 
-    assert final == {
+    assert {key: value for key, value in final.items() if key != "finished_at"} == {
         "status": "error", "total": 0, "current": 0, "files": [],
         "message": "No zh-TW.srt files found to sync",
-        "finished_at": final["finished_at"],
     }
+    assert time.time() >= final["finished_at"] >= started_at, "the error job did not say when it ended"
 
 
 def test_syncing_a_folder_aligns_the_requested_language(media, monkeypatch):
