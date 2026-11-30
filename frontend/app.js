@@ -413,6 +413,7 @@ async function refreshJobs() {
 
 function renderJobs(list, active) {
     const badge = $('jobs-badge');
+    const refs = { auto: 'the best reference', srt: 'the English subtitle', audio: 'the audio' };
     badge.textContent = active;
     badge.classList.toggle('hidden', !active);
     const ol = $('jobs-list');
@@ -422,16 +423,15 @@ function renderJobs(list, active) {
         return;
     }
     for (const j of list) {
-        // The label and the wording come from the op. An op this version does not
-        // know - a shift job the user finished before Shift timing went - shows as
-        // plain "<op> <lang>" text, so the old row still reads.
-        const label = OPS[j.op]?.label;
-        const what = label === undefined ? `${j.op} ${j.target_lang}`
-                   : j.op === 'translate' ? `to ${j.target_lang} with ${j.model}`
-                   : `${j.target_lang} against ${{ auto: 'the best reference', srt: 'the English subtitle', audio: 'the audio' }[j.params.priority] || j.params.priority}`;
+        // One line per job says what its op did. An op this version does not know -
+        // a shift job the user finished before Shift timing went - shows as plain
+        // "<op> <lang>" text, so the old row still reads.
+        const meta = j.op === 'translate' ? `  ${OPS.translate.label} to ${j.target_lang} with ${j.model}`
+                   : j.op === 'sync' ? `  ${OPS.sync.label} ${j.target_lang} against ${refs[j.params.priority] || j.params.priority}`
+                   : `  ${j.op} ${j.target_lang}`;
         const li = el('li', { className: 'job' },
             el('div', {}, el('span', { className: 'job-title', textContent: j.title || j.video_path }),
-                el('span', { className: 'job-meta', textContent: `  ${label ? `${label} ${what}` : what}` })),
+                el('span', { className: 'job-meta', textContent: meta })),
             el('div', { className: `job-status ${j.status}`, textContent: j.status === 'running' ? `${Math.round(j.progress)}%` : j.status }));
         if (j.status === 'running') {
             const bar = el('div', { className: 'bar' }, el('div'));
