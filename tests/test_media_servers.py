@@ -1,9 +1,9 @@
 import pytest
 
 from conftest import (FakeHttp, FakeJellyfinHttp, JELLYFIN_EPISODES, JELLYFIN_ITEMS, JELLYFIN_LIBRARIES,
-                      SEVERANCE_EPISODES, jellyfin_routes, jellyfin_audio_stream,
-                      jellyfin_subtitle_stream, jellyfin_video_stream)
-from media_servers import MEDIA_FOLDER, Jellyfin, MediaServerError, PathMap, configured_servers
+                      SEVERANCE_EPISODES, SEVERANCE_S01E01, episodes_with_streams, jellyfin_routes,
+                      jellyfin_audio_stream, jellyfin_subtitle_stream, jellyfin_video_stream)
+from media_servers import Jellyfin, MediaServerError, PathMap, configured_servers
 
 
 def test_a_server_path_maps_to_the_backend_media_folder():
@@ -24,20 +24,6 @@ def test_a_path_no_rule_covers_maps_to_nothing():
 def test_a_malformed_path_map_is_refused():
     with pytest.raises(ValueError):
         PathMap("/data/media")
-
-
-def test_a_servers_media_folder_names_the_folders_its_rules_map_into():
-    """A page that gives up on a stalled media folder names it (GLOSSARY: media
-    folder), so the error points at the mount, not at the media server."""
-    server = Jellyfin("http://jf:8096", "key", PathMap("/data:/other,/data/media:/media"))
-    assert server.media_folder == "/media, /other"
-
-
-def test_a_server_with_no_path_map_names_the_containers_media_folder():
-    """A server with no rule holds no file this backend can open, but an error
-    about its media folder still names a folder."""
-    server = Jellyfin("http://jf:8096", "key", PathMap(""))
-    assert server.media_folder == MEDIA_FOLDER == "/media"
 
 
 def jellyfin(http=None):
@@ -102,6 +88,24 @@ def test_jellyfin_lists_no_sidecars_for_a_show_or_an_item_with_no_streams():
         "m2": frozenset(),                                        # Elsewhere: Jellyfin lists no streams
         "s1": frozenset(),                                        # a show carries none
     }
+
+
+def test_the_one_show_listing_carries_the_sidecars_its_episodes_badges_need():
+    """A show page answers every episode's badge out of this listing, so the client
+    asks for the media streams the two library listings ask for.
+
+    Jellyfin answers a request that did not name MediaStreams with items carrying no
+    streams at all: this test would then see no sidecar for any episode, and every
+    episode on the page would look untranslated."""
+    http = FakeJellyfinHttp(jellyfin_routes())
+    episodes_with_streams(http, "e1", jellyfin_subtitle_stream(f"{SEVERANCE_S01E01}.zh-TW.srt", lang="zho"))
+
+    paths = {e.id: e.subtitle_paths
+             for e in Jellyfin("http://jf:8096", "key", PathMap("/data/media:/media"), http).episodes("s1")}
+
+    assert paths["e1"] == {"/media/TV/Severance/S01E01.en.srt", "/media/TV/Severance/S01E01.zh-TW.srt"}
+    assert paths["e2"] == {"/media/TV/Severance/S01E02.en.srt"}
+    assert paths["e3"] == frozenset()
 
 
 def test_jellyfin_lists_only_titles_from_movies_and_tvshows_libraries():

@@ -5,9 +5,9 @@ media folder. Production mounts it as a hard NFS mount, so a file check or a
 subtitle read there can wait forever and never fails by itself. They do that
 work in the media folder's own threads, so a request or a queued path that is
 stuck there leaves /config, /jobs, /models and the posters answering, and each
-flow still finishes with its usual response once the folder answers again. A
-media-folder timeout belongs to the pages that must answer a browser: a legacy
-flow has none, and waits as long as the folder takes.
+flow still finishes with its usual response once the folder answers again. No flow
+has a media-folder deadline — #38 removed the last one a page had — so a legacy flow
+waits as long as the folder takes.
 
 See the stalled media folder harness in conftest.
 """
@@ -18,7 +18,7 @@ import subprocess
 import pysubs2
 
 import main
-from conftest import (SAMPLE_SRT, REQUEST_DEADLINE_SECONDS, asgi_client, backend_answers_while,
+from conftest import (MEDIA_WAIT_SECONDS, SAMPLE_SRT, REQUEST_DEADLINE_SECONDS, asgi_client, backend_answers_while,
                       media_folder_is_stuck, request_within, run_scenario)
 
 
@@ -50,12 +50,15 @@ def test_the_backend_answers_while_a_legacy_shift_waits_for_the_media_folder(med
     assert [s.start for s in pysubs2.load(str(target))] == [2000, 4000]
 
 
-def test_a_legacy_shift_keeps_waiting_past_the_time_a_page_waits_for_the_media_folder(
-        media_stall, library, short_media_wait):
-    """The media-folder timeout is the pages' (the library page, a show page). A
-    legacy request has none: it is still waiting long after a page would have
-    answered 503, and it answers with its usual body once the folder does, not
-    with an error."""
+def test_a_legacy_shift_keeps_waiting_longer_than_a_page_ever_did(media_stall, library):
+    """No page waits for the media folder any more, so no page deadline is a legacy
+    request's deadline.
+
+    The page deadline #38 removed waited MEDIA_FOLDER_TIMEOUT_SECONDS — 20 s in
+    production, and MEDIA_WAIT_SECONDS when its fixture shortened it for a test.
+    This shift is still waiting after 2 * MEDIA_WAIT_SECONDS, longer than that page
+    ever waited, and it answers with its usual body once the folder does, not with
+    an error."""
     target = library.movie / "Arrival.zh-TW.srt"
     target.write_text(SAMPLE_SRT)
     media_stall.stall()
@@ -66,8 +69,8 @@ def test_a_legacy_shift_keeps_waiting_past_the_time_a_page_waits_for_the_media_f
                                                     json={"path": str(target), "offset_ms": 1000}))
             assert await media_folder_is_stuck(media_stall), "the shift never reached the media folder"
 
-            try:                                    # a page would have given up by now
-                await asyncio.wait_for(asyncio.shield(shift), 3 * short_media_wait)
+            try:                                    # longer than any page ever waited
+                await asyncio.wait_for(asyncio.shield(shift), 2 * MEDIA_WAIT_SECONDS)
                 raise AssertionError("the legacy shift answered while the media folder was stalled")
             except TimeoutError:
                 pass

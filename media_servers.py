@@ -18,11 +18,6 @@ TIMEOUT = 15
 POSTER_TIMEOUT = 3   # a hung server must not hold browser connections for long
 
 
-# The container's media folder (GLOSSARY: media folder): the folder every path
-# map rule maps into. docker-compose.yml mounts ${MEDIA}/media here.
-MEDIA_FOLDER = "/media"
-
-
 class PathMap:
     """Comma-separated server_path:backend_path pairs, longest prefix wins."""
 
@@ -37,12 +32,6 @@ class PathMap:
                 raise ValueError(f"Path map entry {pair!r} must be server_path:backend_path")
             self.rules.append((server.strip().rstrip("/"), local.strip().rstrip("/")))
         self.rules.sort(key=lambda rule: len(rule[0]), reverse=True)
-
-    def local_roots(self) -> list[str]:
-        """The media-folder roots these rules map into, in order.
-
-        They name the folders this backend opens this server's files from."""
-        return sorted({local for _server, local in self.rules})
 
     def to_local(self, server_path: str | None) -> str | None:
         if not server_path:
@@ -137,14 +126,6 @@ class Jellyfin:
                         "Accept": "application/json"}
         self.path_map = path_map
         self.http = http or requests.Session()
-
-    @property
-    def media_folder(self) -> str:
-        """The media folder Jellyfin's files live in, as this backend names it.
-
-        Jellyfin with no path-map rule names the container's mount, so an error
-        about the media folder always names a folder."""
-        return ", ".join(self.path_map.local_roots()) or MEDIA_FOLDER
 
     def _send(self, method, path, params=None, timeout=TIMEOUT):
         """One call to Jellyfin, answered with Jellyfin's own response.
@@ -260,8 +241,13 @@ class Jellyfin:
         return {show: _by_episode(episodes) for show, episodes in by_show.items()}
 
     def episodes(self, show_id: str) -> list[Episode]:
-        """The episodes of one show, as its own page lists them."""
-        data = self._json("GET", f"/Shows/{show_id}/Episodes", params={"Fields": "Path"})
+        """The episodes of one show, as its own page lists them.
+
+        It asks for the media streams the way the two library listings do, so the
+        show page answers its episode badges out of this answer and reads no file:
+        a show whose folder is on a stalled mount is as fast to open as any other.
+        """
+        data = self._json("GET", f"/Shows/{show_id}/Episodes", params={"Fields": "Path,MediaStreams"})
         episodes = [self._episode(item) for item in data.get("Items", [])
                     if _type_matches(item, JELLYFIN_EPISODE_TYPE)]
         return _by_episode(episodes)

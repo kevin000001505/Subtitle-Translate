@@ -29,7 +29,7 @@ The folder the backend opens media files from: `/media` in the container, the lo
 _Avoid_: media drive, media share
 
 **Media pool**:
-The threads the backend uses to open media-folder files, separate from the lookup, model and poster pools. Only these threads can be held by a stalled **media folder**: one check holds one of the pool's `MEDIA_POOL_WORKERS` threads until the folder answers, and the lookup, model and poster pools and the event loop stay free. Only a show page waits at most `MEDIA_FOLDER_TIMEOUT_SECONDS` for them and then answers 503 naming the media folder; the library page asks the media pool for nothing, because it reads its badges from **listed sidecars**. A job or a legacy request (`/translate`, `/shift`, `/sync`) may wait longer, in a thread no page depends on.
+The threads the backend uses to open media-folder files, separate from the lookup, model and poster pools. Only these threads can be held by a stalled **media folder**: one check holds one of the pool's `MEDIA_POOL_WORKERS` threads until the folder answers, and the lookup, model and poster pools and the event loop stay free. Only a job or a legacy request (`/translate`, `/shift`, `/sync`) waits here, and it waits as long as the folder takes, in a thread no page depends on. No page asks the media pool for anything, because a **badge** comes from **listed sidecars**, never from a file check.
 _Avoid_: media thread, worker pool
 
 **Media library**:
@@ -37,5 +37,9 @@ A library that the media server indexes: a Jellyfin virtual folder. Only a libra
 _Avoid_: collection, shelf
 
 **Listed sidecar**:
-A subtitle file a media server reported next to an item's video file, in that item's media streams: a Subtitle stream outside the video, with a path a path map rule translates. The library page's badge counts these and counts no subtitle inside the video file. The backend never reads a stream's Language: Jellyfin normalises language tags (`zh-TW` can come back as `chi` or `zho`), so only the path says which subtitle a stream is.
+A subtitle file a media server reported next to an item's video file, in that item's media streams: a Subtitle stream outside the video, with a path a path map rule translates. A **badge** counts these and counts no subtitle inside the video file. The backend never reads a stream's Language: Jellyfin normalises language tags (`zh-TW` can come back as `chi` or `zho`), so only the path says which subtitle a stream is.
 _Avoid_: media-side subtitle (for the file itself), Jellyfin subtitle, embedded subtitle
+
+**Badge**:
+The one mark a title carries on a library page or a show page; the API names this field `status`. `done` when a **listed sidecar** for the chosen language exists, or when the **job queue** holds a translate job that finished for that title and language — the media server has not listed the sidecar that job wrote yet. `running` when the **job queue** holds a queued or running job for that title and language, `missing` when the title has a reachable file and neither is true, `unmapped` when the media server reports a file no path map rule reaches, and `unavailable` when the title has no file at all. Only a translate job answers done: a finished shift or sync job changed a subtitle that was already there, and a failed job saved nothing. The library pages and a show page answer their badges from the media server's listings and the job queue, and open no file in the **media folder**. A show carries its own badge, rolled up from its episodes': `running` when any episode is running, otherwise `done` when every available episode is done, `partial` when some are, `missing` when none are, and `unmapped` or `unavailable` when no episode is available. An episode is available when it has a file a job could use.
+_Avoid_: status icon, marker, translation state
