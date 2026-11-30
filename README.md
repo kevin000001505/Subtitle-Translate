@@ -15,7 +15,7 @@ Prerequisite: Docker with the Compose plugin.
 
 2. Create `.env` from the example and fill in the values. The comments in `.env.example` explain every entry; in particular:
 
-   - `MEDIA` — the host folder that holds your media folder; `${MEDIA}/media` is mounted at `/media` in the backend. Use the same value as the `MEDIA` your Jellyfin stack uses. No page waits for that folder: the library page and a show page read their badges from Jellyfin's own listings, so a media folder that stops answering holds only jobs and the legacy `/translate`, `/shift` and `/sync` requests, and those wait until it answers.
+   - `MEDIA` — the host folder that holds your media folder; `${MEDIA}/media` is mounted at `/media` in the backend. Use the same value as the `MEDIA` your Jellyfin stack uses. No page waits for that folder: the library page and a show page read their badges from Jellyfin's own listings, so a media folder that stops answering holds only jobs and the legacy `/translate` and `/sync` requests, and those wait until it answers.
    - `GEMINI_API_KEY` — leave it empty to turn Gemini off.
    - The Jellyfin entry is called from inside the backend container, so use an address it can reach (an address on the local network, or its service name if it is on the same Docker network).
 

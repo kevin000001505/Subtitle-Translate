@@ -8,7 +8,6 @@ the job as running, and queueing new work (a media-server lookup, no file check)
 still answers. See the stalled media folder harness in conftest.
 """
 import asyncio
-import subprocess
 
 import pysubs2
 
@@ -71,39 +70,10 @@ def test_a_translate_job_that_waits_for_the_media_folder_holds_only_itself(media
         ["zh-TW: Hello", "zh-TW: Goodbye"]
 
 
-def test_a_shift_job_that_waits_for_the_media_folder_holds_only_itself(media_stall, library):
-    """Story 16: a shift job stuck on the media folder leaves the backend answering
-    and stays visible as running. When the folder answers, it shifts the
-    subtitle as it always has."""
-    (library.movie / "Arrival.zh-TW.srt").write_text(SAMPLE_SRT)
-    media_stall.stall()
-
-    async def scenario():
-        async with asgi_client() as client:
-            await queue_job(client, op="shift", offset_ms=1000, items=[{"kind": "movie", "id": "m1"}])
-            job = await start_job(media_stall)
-
-            await job_is_listed_as_running(client, [("shift", "Arrival", "running")])
-
-            media_stall.release()
-            assert await asyncio.wait_for(job, REQUEST_DEADLINE_SECONDS) is True
-
-    run_scenario(scenario())
-
-    finished = library.client.get("/jobs").json()["jobs"][0]
-    assert (finished["status"], finished["message"]) == ("done", "Shifted +1000 ms")
-    assert [s.start for s in pysubs2.load(str(library.movie / "Arrival.zh-TW.srt"))] == [2000, 4000]
-
-
-def test_a_sync_job_that_waits_for_the_media_folder_holds_only_itself(media_stall, library, monkeypatch):
-    """Story 16: the same for a sync job. The ffsubsync call stands in for a real
-    one, as in the sync tests."""
-    calls = []
-
-    def fake_run(cmd, **kwargs):
-        calls.append(cmd)
-        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-    monkeypatch.setattr(subprocess, "run", fake_run)
+def test_a_sync_job_that_waits_for_the_media_folder_holds_only_itself(media_stall, library, ffsubsync):
+    """Story 16: a sync job stuck on the media folder leaves the backend answering
+    and stays visible as running. When the folder answers, it syncs the subtitle as
+    it always has."""
     (library.movie / "Arrival.zh-TW.srt").write_text(SAMPLE_SRT)
     media_stall.stall()
 
@@ -121,9 +91,9 @@ def test_a_sync_job_that_waits_for_the_media_folder_holds_only_itself(media_stal
 
     finished = library.client.get("/jobs").json()["jobs"][0]
     assert (finished["status"], finished["message"]) == ("done", "Synced against the English subtitle")
-    assert calls == [["ffsubsync", str(library.movie / "Arrival.en.srt"),
-                      "-i", str(library.movie / "Arrival.zh-TW.srt"),
-                      "-o", str(library.movie / "Arrival.zh-TW.srt")]]
+    assert ffsubsync == [["ffsubsync", str(library.movie / "Arrival.en.srt"),
+                          "-i", str(library.movie / "Arrival.zh-TW.srt"),
+                          "-o", str(library.movie / "Arrival.zh-TW.srt")]]
 
 
 def test_queueing_a_movie_answers_while_a_job_waits_for_the_media_folder(media_stall, library):
@@ -171,6 +141,10 @@ def test_every_media_worker_waiting_on_the_media_folder_does_not_take_the_backen
     more: with every worker stuck, the library page and the show page answer 200 with
     the badges Jellyfin listed for them, out of a cold library cache, and queueing
     still looks Jellyfin up.
+
+    Each legacy request starts a sync job once the folder answers. That job finds no
+    zh-TW sidecar in this library, so it answers "No zh-TW.srt files found to sync"
+    before it reaches ffsubsync, and no test here needs the stand-in.
     """
     jellyfin_lists_a_sidecar_for_the_movie_and_one_episode(library.http)
     media_stall.stall()
@@ -179,12 +153,11 @@ def test_every_media_worker_waiting_on_the_media_folder_does_not_take_the_backen
         async with asgi_client() as client:
             await queue_job(client, items=[{"kind": "movie", "id": "m1"}])
 
-            # Each legacy shift waits on the folder as long as it takes and holds one
+            # Each legacy sync waits on the folder as long as it takes and holds one
             # media worker: together they fill the pool.
-            shifts = [asyncio.create_task(client.post("/shift",
-                                                      json={"path": str(library.show), "offset_ms": 1000}))
-                      for _ in range(main.MEDIA_POOL_WORKERS)]
-            assert await media_folder_is_stuck(media_stall), "no shift reached the media folder"
+            syncs = [asyncio.create_task(client.post("/sync", json={"path": str(library.show)}))
+                     for _ in range(main.MEDIA_POOL_WORKERS)]
+            assert await media_folder_is_stuck(media_stall), "no sync reached the media folder"
 
             # With every media worker waiting on the mount, both pages answer with
             # their badges even with nothing cached, the other endpoints answer, and
@@ -211,7 +184,7 @@ def test_every_media_worker_waiting_on_the_media_folder_does_not_take_the_backen
 
             job = asyncio.create_task(main.run_next_job())
             try:
-                # No media worker is free: the job waits behind the stuck shifts.
+                # No media worker is free: the job waits behind the stuck syncs.
                 await asyncio.wait_for(asyncio.shield(job), MEDIA_WAIT_SECONDS)
             except asyncio.TimeoutError:
                 pass                               # the job is still waiting on the folder
@@ -221,7 +194,7 @@ def test_every_media_worker_waiting_on_the_media_folder_does_not_take_the_backen
 
             media_stall.release()
             assert await asyncio.wait_for(job, REQUEST_DEADLINE_SECONDS) is True
-            await asyncio.wait_for(asyncio.gather(*shifts), SCENARIO_DEADLINE_SECONDS)
+            await asyncio.wait_for(asyncio.gather(*syncs), SCENARIO_DEADLINE_SECONDS)
 
     run_scenario(scenario())
 

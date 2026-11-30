@@ -17,10 +17,12 @@
 // 1. CONFIG & STATE ────────────────────────────────────────────
 const API_BASE = '/api';
 
+// The ops the toolbar offers: the label on its button, and the one line it adds to
+// a job row. A job row whose op is not in this table is history: see renderJobs.
+const SYNC_REFERENCE = { auto: 'the best reference', srt: 'the English subtitle', audio: 'the audio' };
 const OPS = {
-    translate: { label: 'Translate', verb: 'translate' },
-    shift:     { label: 'Shift',     verb: 'shift' },
-    sync:      { label: 'Sync',      verb: 'sync' },
+    translate: { label: 'Translate', meta: (j) => `to ${j.target_lang} with ${j.model}` },
+    sync: { label: 'Sync', meta: (j) => `${j.target_lang} against ${SYNC_REFERENCE[j.params.priority] || j.params.priority}` },
 };
 
 const STATUS_LABEL = {
@@ -373,8 +375,6 @@ async function runSelected() {
     if (state.op === 'translate') {
         const [backend, model] = $('model').value.split(/\|(.*)/s);
         Object.assign(body, { backend, model, overwrite: $('overwrite').checked });
-    } else if (state.op === 'shift') {
-        body.offset_ms = parseInt($('offset').value, 10) || 0;
     } else {
         body.priority = $('priority').value;
     }
@@ -425,12 +425,14 @@ function renderJobs(list, active) {
         return;
     }
     for (const j of list) {
-        const what = j.op === 'translate' ? `to ${j.target_lang} with ${j.model}`
-                   : j.op === 'shift' ? `${j.target_lang} by ${j.params.offset_ms > 0 ? '+' : ''}${j.params.offset_ms} ms`
-                   : `${j.target_lang} against ${{ auto: 'the best reference', srt: 'the English subtitle', audio: 'the audio' }[j.params.priority] || j.params.priority}`;
+        // A known op adds its own line. An op this version does not know - a shift
+        // job the user finished before Shift timing went - shows as plain
+        // "<op> <lang>" text, so the old row still reads.
+        const known = OPS[j.op];
+        const meta = known ? `  ${known.label} ${known.meta(j)}` : `  ${j.op} ${j.target_lang}`;
         const li = el('li', { className: 'job' },
             el('div', {}, el('span', { className: 'job-title', textContent: j.title || j.video_path }),
-                el('span', { className: 'job-meta', textContent: `  ${OPS[j.op]?.label || j.op} ${what}` })),
+                el('span', { className: 'job-meta', textContent: meta })),
             el('div', { className: `job-status ${j.status}`, textContent: j.status === 'running' ? `${Math.round(j.progress)}%` : j.status }));
         if (j.status === 'running') {
             const bar = el('div', { className: 'bar' }, el('div'));

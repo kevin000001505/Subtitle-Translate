@@ -118,7 +118,7 @@ def test_both_library_pages_answer_with_their_badges_while_the_media_folder_is_s
     it.
 
     The stall is the whole difference: each of these pages used to give up on the
-    folder and answer 503. The legacy shift held on the folder is what proves the
+    folder and answer 503. The legacy sync held on the folder is what proves the
     folder is stalled while both pages answer."""
     jellyfin_lists_a_sidecar_for_the_movie_and_one_episode(library.http)
     media_stall.stall()
@@ -151,7 +151,7 @@ def test_a_job_that_waits_for_the_media_folder_does_not_hold_the_backend(media_s
     async def scenario():
         async with asgi_client() as client:
             created = await request_within(client, "POST", "/jobs",
-                                           json={"server": "jellyfin", "op": "shift",
+                                           json={"server": "jellyfin", "op": "sync",
                                                  "items": [{"kind": "movie", "id": "m1"}]})
             assert created.status_code == 200, created.text
 

@@ -317,6 +317,22 @@ def gemini(monkeypatch):
 
 
 @pytest.fixture
+def ffsubsync(monkeypatch) -> list:
+    """The stand-in for ffsubsync: `subprocess.run` answers success, and the list it
+    returns holds every command a sync flow built.
+
+    The sync tests assert on the command, never on a real alignment. ffsubsync is in
+    the backend image and need not be on the machine that runs the tests, so no test
+    may call it: a test that starts a sync job takes this fixture.
+    """
+    calls = []
+    monkeypatch.setattr(subprocess, "run",
+                        lambda cmd, **kw: calls.append(cmd)
+                        or subprocess.CompletedProcess(cmd, 0, stdout="", stderr=""))
+    return calls
+
+
+@pytest.fixture
 def media(tmp_path):
     folder = tmp_path / "media" / "Movie (2020)"
     folder.mkdir(parents=True)
@@ -907,15 +923,19 @@ async def media_folder_is_stuck(stalled: StalledMediaFolder,
 
 
 async def a_request_stuck_on_the_media_folder(client, stalled: StalledMediaFolder, path) -> asyncio.Task:
-    """Start a legacy /shift over `path`, and wait until its media-folder check is
+    """Start a legacy /sync over `path`, and wait until its media-folder check is
     stuck. Returns the pending task.
 
     No page asks the media pool for anything (GLOSSARY: badge), so a stall test that
     looks at a page needs another request to prove the folder really is stalled while
     the page answers. The test releases the stall and awaits the task
     (release_and_finish).
+
+    The control is there to hold the media pool, not to align subtitles: once the
+    folder answers, /sync starts a sync job, so the caller takes the `ffsubsync`
+    stand-in and no test runs the real binary.
     """
-    waiting = asyncio.create_task(client.post("/shift", json={"path": str(path), "offset_ms": 1000}))
+    waiting = asyncio.create_task(client.post("/sync", json={"path": str(path)}))
     assert await media_folder_is_stuck(stalled), "no request reached the stalled media folder"
     assert not waiting.done(), "the request answered while the media folder was stalled"
     return waiting
