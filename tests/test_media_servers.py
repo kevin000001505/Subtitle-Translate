@@ -1,7 +1,8 @@
 import pytest
 
 from conftest import (FakeHttp, FakeJellyfinHttp, JELLYFIN_EPISODES, JELLYFIN_ITEMS, JELLYFIN_LIBRARIES,
-                      SEVERANCE_EPISODES, jellyfin_routes)
+                      SEVERANCE_EPISODES, jellyfin_routes, jellyfin_audio_stream,
+                      jellyfin_subtitle_stream, jellyfin_video_stream)
 from media_servers import MEDIA_FOLDER, Jellyfin, MediaServerError, PathMap, configured_servers
 
 
@@ -51,6 +52,56 @@ def test_jellyfin_lists_movies_and_shows_with_backend_paths():
         ("m2", "movie", "Elsewhere", 2020, None),
         ("s1", "show", "Severance", 2022, None),
     ]
+
+
+def titles_listed_as(*items) -> list:
+    """The Jellyfin client reading a title listing that answers with these items."""
+    http = FakeJellyfinHttp(jellyfin_routes())
+    http.title_items = {"Items": list(items)}
+    return jellyfin(http).titles()
+
+
+def test_jellyfin_keeps_only_external_subtitle_streams_as_sidecar_files():
+    """Jellyfin answers one list holding the video's own tracks and the files next
+    to it. Only a subtitle file next to the video can hold this backend's
+    translation, so the client keeps the external subtitle streams and drops the
+    rest.
+
+    Real Jellyfin names no path for a track inside a video. The paths on the
+    non-external streams here are deliberate: they keep the external flag and the
+    stream type as the thing under test, instead of an empty path."""
+    arrival = {**JELLYFIN_ITEMS["Items"][0], "MediaStreams": [
+        jellyfin_video_stream("/data/media/Movies/Arrival (2016)/Arrival.mkv"),
+        {**jellyfin_audio_stream(), "Path": "/data/media/Movies/Arrival (2016)/Arrival.mkv"},
+        jellyfin_subtitle_stream("/data/media/Movies/Arrival (2016)/Arrival.zh-TW.srt",
+                                 lang="zho", external=False, codec="subrip"),
+        jellyfin_subtitle_stream("/data/media/Movies/Arrival (2016)/Arrival.zh-TW.srt", lang="zho"),
+    ]}
+
+    assert titles_listed_as(arrival)[0].subtitle_paths == {"/media/Movies/Arrival (2016)/Arrival.zh-TW.srt"}
+
+
+def test_jellyfin_drops_a_sidecar_path_no_path_map_rule_covers():
+    """A file Jellyfin can see and this backend cannot: the path map maps it to
+    nothing, so it is no sidecar the badge may count."""
+    arrival = {**JELLYFIN_ITEMS["Items"][0], "MediaStreams": [
+        jellyfin_subtitle_stream("/data/media/Movies/Arrival (2016)/Arrival.zh-TW.srt"),
+        jellyfin_subtitle_stream("/data/JellyBridge/Arrival (2016)/Arrival.zh-TW.srt"),
+    ]}
+
+    assert titles_listed_as(arrival)[0].subtitle_paths == {"/media/Movies/Arrival (2016)/Arrival.zh-TW.srt"}
+
+
+def test_jellyfin_lists_no_sidecars_for_a_show_or_an_item_with_no_streams():
+    """A show has no video of its own, and Jellyfin can list an item with no
+    streams at all: both carry an empty set, never None."""
+    titles = titles_listed_as(*JELLYFIN_ITEMS["Items"])
+
+    assert {t.id: t.subtitle_paths for t in titles} == {
+        "m1": {"/media/Movies/Arrival (2016)/Arrival.en.srt"},   # the source sidecar Jellyfin scanned
+        "m2": frozenset(),                                        # Elsewhere: Jellyfin lists no streams
+        "s1": frozenset(),                                        # a show carries none
+    }
 
 
 def test_jellyfin_lists_only_titles_from_movies_and_tvshows_libraries():

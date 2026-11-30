@@ -13,8 +13,8 @@ import subprocess
 import pysubs2
 
 import main
-from conftest import (SAMPLE_SRT, REQUEST_DEADLINE_SECONDS, asgi_client, media_folder_is_stuck,
-                      request_within, run_scenario)
+from conftest import (SAMPLE_SRT, REQUEST_DEADLINE_SECONDS, asgi_client, jellyfin_lists_a_sidecar_for_the_movie_and_one_episode,
+                      media_folder_is_stuck, request_within, run_scenario)
 
 
 async def queue_job(client, **body):
@@ -159,28 +159,42 @@ def test_queueing_a_movie_answers_while_a_job_waits_for_the_media_folder(media_s
 
 def test_page_requests_that_gave_up_on_the_media_folder_do_not_take_the_backend_down(media_stall, library,
                                                                                       short_media_wait):
-    """The media pool is shared on purpose: a job waits for the folder, and so do
-    the library pages that gave up on it. A thread stuck on a hard mount cannot be
-    cancelled, so a page that answered 503 leaves its media worker waiting there,
-    and at most MEDIA_POOL_WORKERS of them can wait at once. That must not take the
-    backend down, and the job finishes when the folder answers again, without a
-    restart."""
+    """The media pool is shared on purpose, and a thread stuck on a hard mount
+    cannot be cancelled: a page that answered 503 leaves its media worker waiting
+    there, and at most MEDIA_POOL_WORKERS of them can wait at once. That must not
+    take the backend down, and the job finishes when the folder answers again,
+    without a restart.
+
+    Since #37 no library page waits there. The show page — the page that still
+    checks the folder — stands in for the pages that used to: it answers 503 and its
+    media worker stays waiting. With every media worker stuck, the library page still
+    answers 200 with the badges Jellyfin listed for it, out of a cold library cache.
+    """
+    jellyfin_lists_a_sidecar_for_the_movie_and_one_episode(library.http)
     media_stall.stall()
 
     async def scenario():
         async with asgi_client() as client:
             await queue_job(client, items=[{"kind": "movie", "id": "m1"}])
 
-            # Each library page waits its media-folder timeout, answers 503, and
-            # leaves its media-pool worker waiting on the mount.
-            pages = [asyncio.create_task(client.get("/library/jellyfin"))
+            # Each show page waits its media-folder timeout, answers 503, and leaves
+            # its media-pool worker waiting on the mount.
+            pages = [asyncio.create_task(client.get("/library/jellyfin/shows/s1"))
                      for _ in range(main.MEDIA_POOL_WORKERS)]
             responses = await asyncio.gather(*pages)
             assert [r.status_code for r in responses] == [503] * len(responses), responses
 
-            # With every media worker waiting on the mount, the endpoints that need
-            # no file check still answer, and queueing still looks Jellyfin up.
+            # With every media worker waiting on the mount, the page that needs no
+            # file check answers with its badges even with nothing cached, the other
+            # endpoints answer, and queueing still looks Jellyfin up.
             main._library_cache.clear()
+            response = await request_within(client, "GET", "/library/jellyfin")
+            assert response.status_code == 200, response.text
+            assert {t["name"]: (t["status"], t.get("done"), t.get("total")) for t in response.json()["titles"]} == {
+                "Arrival": ("running", None, None),      # the queued job's badge still wins
+                "Elsewhere": ("unmapped", None, None),
+                "Severance": ("partial", 1, 2)}          # one episode has its sidecar
+
             response = await request_within(client, "GET", "/jobs")
             assert response.status_code == 200, response.text
             created = await request_within(client, "POST", "/jobs",

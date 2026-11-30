@@ -1,10 +1,10 @@
-"""The show page (/library/{server}/shows/{id}) behaves like the library page
-while the media folder stalls.
+"""The show page (/library/{server}/shows/{id}) waits for the media folder.
 
 It computes its episodes' badges in one batch on the media folder's own thread
 pool, waits only the configured media-folder timeout, then answers 503 naming
 that folder and logs a warning. The other endpoints keep answering while it
-waits, and it answers normally once the folder does.
+waits — the library page among them, since #37 took its badges onto Jellyfin's
+listing — and it answers normally once the folder does.
 
 See the stalled media folder harness in conftest: the file checks under the test
 library root wait on an event, and every request shares one event loop, as
@@ -15,7 +15,7 @@ import logging
 import time
 
 from conftest import (SAMPLE_SRT, REQUEST_DEADLINE_SECONDS, asgi_client, media_folder_is_stuck,
-                      request_within, run_scenario)
+                      jellyfin_lists_a_sidecar_for_the_movie_and_one_episode, request_within, run_scenario)
 
 # What the healthy show page answers, the same list test_library.py asserts:
 # the badges when one episode is already translated, and when none is.
@@ -131,23 +131,29 @@ def test_a_show_page_gives_up_once_not_once_per_episode(media_stall, short_media
     run_scenario(scenario())
 
 
-def test_a_show_page_that_gives_up_does_not_hold_the_library_page(media_stall, short_media_wait):
-    """One show page that gave up on the folder does not make the library page,
-    or another show page, wait for the same stuck worker: each request submits
-    its own batch."""
+def test_a_show_page_that_gives_up_does_not_hold_the_library_page(media_stall, library, short_media_wait):
+    """One show page that gave up on the folder does not hold the library page
+    waiting for the same stuck worker: each request submits its own batch, and the
+    library page reads its badges out of the listing Jellyfin answers. It answers
+    200 with its badges while the show page is still giving up."""
+    jellyfin_lists_a_sidecar_for_the_movie_and_one_episode(library.http)
     media_stall.stall()
 
     async def scenario():
         async with asgi_client() as client:
-            for path in ("/library/jellyfin/shows/s1", "/library/jellyfin"):
-                response = await request_within(client, "GET", path,
-                                                timeout=short_media_wait + REQUEST_DEADLINE_SECONDS)
-                assert response.status_code == 503, path
+            stalled = await request_within(client, "GET", "/library/jellyfin/shows/s1",
+                                           timeout=short_media_wait + REQUEST_DEADLINE_SECONDS)
+            assert stalled.status_code == 503
+            assert str(media_stall.root) in stalled.json()["detail"], stalled.json()
+
+            response = await request_within(client, "GET", "/library/jellyfin")
+            assert response.status_code == 200, response.text
+            # A zh-TW sidecar next to the movie and next to Severance S01E01, and
+            # Elsewhere outside the path map: badges out of the listing, while no
+            # file under the test media folder answers anything.
+            assert {t["name"]: t["status"] for t in response.json()["titles"]} == {
+                "Arrival": "done", "Elsewhere": "unmapped", "Severance": "partial"}
 
             media_stall.release()
-            response = await request_within(client, "GET", "/library/jellyfin")
-            assert response.status_code == 200
-            assert {t["name"]: t["status"] for t in response.json()["titles"]} == {
-                "Arrival": "missing", "Elsewhere": "unmapped", "Severance": "missing"}
 
     run_scenario(scenario())

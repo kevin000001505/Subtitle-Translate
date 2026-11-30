@@ -7,7 +7,9 @@ import jobs
 import main
 from media_servers import configured_servers
 
-from conftest import JELLYFIN_EPISODES, SAMPLE_SRT
+from conftest import (ARRIVAL, JELLYFIN_EPISODES, SAMPLE_SRT, SEVERANCE_S01E01,
+                      SEVERANCE_S01E02, episodes_with_streams, jellyfin_subtitle_stream,
+                      titles_with_streams)
 
 
 def statuses(lib, lang="zh-TW"):
@@ -62,9 +64,11 @@ def test_a_box_set_inside_a_movies_or_shows_library_is_not_listed_as_a_title(lib
     assert "1 file(s) are outside JELLYFIN_PATH_MAP" in caplog.text
 
 
-def test_badges_follow_the_files_and_the_language(library):
-    (library.movie / "Arrival.zh-TW.srt").write_text(SAMPLE_SRT)
-    (library.show / "S01E01.zh-TW.srt").write_text(SAMPLE_SRT)
+def test_badges_follow_the_sidecars_in_the_servers_listing_and_the_language(library):
+    """The badge follows the language the viewer picked: Jellyfin lists a zh-TW
+    sidecar for the movie and for one episode, and no ja one."""
+    titles_with_streams(library.http, "m1", jellyfin_subtitle_stream(f"{ARRIVAL}.zh-TW.srt", lang="zho"))
+    episodes_with_streams(library.http, "e1", jellyfin_subtitle_stream(f"{SEVERANCE_S01E01}.zh-TW.srt", lang="zho"))
 
     assert statuses(library)["Arrival"][0] == "done"
     assert statuses(library)["Severance"] == ("partial", 1, 2)
@@ -79,9 +83,9 @@ def episodes_outside_the_path_map():
 
 def test_a_show_card_counts_its_episodes_and_prefers_running(library):
     """A queued episode makes the show card running, and the card still counts
-    only its available episodes: S01E01 is translated, S01E02 is queued, the
+    only its available episodes: S01E01 has its sidecar, S01E02 is queued, the
     virtual episode is not counted at all."""
-    (library.show / "S01E01.zh-TW.srt").write_text(SAMPLE_SRT)
+    episodes_with_streams(library.http, "e1", jellyfin_subtitle_stream(f"{SEVERANCE_S01E01}.zh-TW.srt", lang="zho"))
     queue(library, items=[{"kind": "episode", "id": "e2", "show_id": "s1"}])
 
     assert statuses(library)["Severance"] == ("running", 1, 2)
@@ -89,8 +93,8 @@ def test_a_show_card_counts_its_episodes_and_prefers_running(library):
 
 def test_a_show_card_is_done_when_every_available_episode_is_done(library):
     """The episode with no file is not available, so it keeps the count at 2 of 2."""
-    (library.show / "S01E01.zh-TW.srt").write_text(SAMPLE_SRT)
-    (library.show / "S01E02.zh-TW.srt").write_text(SAMPLE_SRT)
+    episodes_with_streams(library.http, "e1", jellyfin_subtitle_stream(f"{SEVERANCE_S01E01}.zh-TW.srt", lang="zho"))
+    episodes_with_streams(library.http, "e2", jellyfin_subtitle_stream(f"{SEVERANCE_S01E02}.zh-TW.srt", lang="chi"))
 
     assert statuses(library)["Severance"] == ("done", 2, 2)
 
@@ -115,6 +119,101 @@ def test_a_show_whose_episodes_have_no_files_is_unavailable(library):
          "ParentId": "lib-shows"}]}
 
     assert statuses(library)["Severance"] == ("unavailable", 0, 0)
+
+
+def test_a_movie_shows_done_when_jellyfin_lists_its_sidecar(library):
+    """No file check: the badge comes from the external subtitle file Jellyfin
+    reported with the title. Nothing in this test wrote one.
+
+    Jellyfin normalises language tags - it labels this zh-TW sidecar `zho` - so
+    the stream's path is the evidence, never its Language field."""
+    titles_with_streams(library.http, "m1", jellyfin_subtitle_stream(f"{ARRIVAL}.zh-TW.srt", lang="zho"))
+
+    assert statuses(library)["Arrival"][0] == "done"
+
+
+def test_an_episode_sidecar_counts_on_its_show_card(library):
+    """One episode of two has the sidecar Jellyfin listed for it: the card is
+    partial and counts 1 of 2, as it did when the count came from file checks.
+
+    Jellyfin labels the sidecar `zho` here: the count follows the path, not the
+    language tag."""
+    episodes_with_streams(library.http, "e1", jellyfin_subtitle_stream(f"{SEVERANCE_S01E01}.zh-TW.srt", lang="zho"))
+
+    assert statuses(library)["Severance"] == ("partial", 1, 2)
+
+
+def test_an_embedded_subtitle_track_does_not_make_a_movie_done(library):
+    """A subtitle inside the video file is not a sidecar this backend wrote.
+
+    The `Arrival.zh-TW.srt` file is on the media folder here, and Jellyfin lists
+    the same subtitle as a track inside the video with no file of its own: a badge
+    that read the folder would say done, and a badge that reads the listing says
+    missing."""
+    (library.movie / "Arrival.zh-TW.srt").write_text(SAMPLE_SRT)
+    titles_with_streams(library.http, "m1", jellyfin_subtitle_stream(f"{ARRIVAL}.zh-TW.srt",
+                                                                     lang="chi", external=False, codec="subrip"))
+
+    assert statuses(library)["Arrival"][0] == "missing"
+
+
+def test_the_source_language_sidecar_is_not_the_chosen_language(library):
+    """Jellyfin lists the `.en.srt` this backend translates from, like any other
+    sidecar. It never answers a zh-TW badge."""
+    assert statuses(library)["Arrival"][0] == "missing"
+
+
+def test_a_sidecar_for_another_language_does_not_count_for_the_chosen_one(library):
+    """The Japanese sidecar makes the ja badge done and leaves the zh-TW badge
+    missing: the match is against the sidecar of the chosen language."""
+    titles_with_streams(library.http, "m1", jellyfin_subtitle_stream(f"{ARRIVAL}.ja.srt", lang="jpn"))
+
+    assert statuses(library, "ja")["Arrival"][0] == "done"
+    assert statuses(library)["Arrival"][0] == "missing"
+
+
+def test_an_external_subtitle_stream_no_path_map_rule_covers_does_not_count(library):
+    """Jellyfin lists a zh-TW sidecar under a path this backend cannot open. The
+    path map maps it to nothing, so it is not this movie's sidecar."""
+    titles_with_streams(library.http, "m1", jellyfin_subtitle_stream(f"/data/JellyBridge/Movies/Arrival (2016)/Arrival.zh-TW.srt",
+                                                                     lang="zho"))
+
+    assert statuses(library)["Arrival"][0] == "missing"
+
+
+def test_a_subtitle_another_tool_left_next_to_the_video_shows_done_once_jellyfin_lists_it(library):
+    """No job of this backend's wrote the Korean sidecar; Jellyfin scanned it. The
+    badge says done without looking at the folder, so nobody translates it twice.
+
+    The file is not under the test media folder at all: only the server's listing
+    says it is there."""
+    assert not (library.movie / "Arrival.ko.srt").exists()
+    titles_with_streams(library.http, "m1", jellyfin_subtitle_stream(f"{ARRIVAL}.ko.srt", lang="kor"))
+
+    assert statuses(library, "ko")["Arrival"][0] == "done"
+
+
+def test_switching_the_language_changes_the_badges_without_a_new_server_lookup(library):
+    """The listings carry the subtitle paths, and the library cache holds them with
+    the rest of the listing: a language switch re-answers the badges out of the
+    cache and asks Jellyfin nothing new."""
+    titles_with_streams(library.http, "m1", jellyfin_subtitle_stream(f"{ARRIVAL}.zh-TW.srt", lang="zho"))
+    assert statuses(library)["Arrival"][0] == "done"
+
+    calls = len(library.http.calls)
+    assert statuses(library, "ja")["Arrival"][0] == "missing"
+    assert len(library.http.calls) == calls
+
+
+def test_the_library_page_answers_502_naming_jellyfin_when_jellyfin_answers_an_error(library):
+    """An unreachable Jellyfin is still a Jellyfin error: the page names the media
+    server, and never the media folder, because it reads no file."""
+    library.http.routes[("GET", "/Library/VirtualFolders")] = 500
+
+    response = library.client.get("/library/jellyfin")
+
+    assert response.status_code == 502
+    assert "Jellyfin" in response.json()["detail"]
 
 
 def test_posters_come_through_the_backend_without_the_key(library):

@@ -926,6 +926,9 @@ def history_endpoint(limit: int = 200):
 SERVERS = configured_servers()
 LIBRARY_TTL_SECONDS = 120
 _library_cache: dict = {}   # server name -> (fetched_at, titles, episodes_by_show)
+# Each title and episode carries the subtitle paths the server listed with it, so
+# a language switch re-answers the badges out of this cache, with no new lookup
+# and no file check.
 job_wakeup = asyncio.Event()
 # Lookups (media servers, llama-swap's model list) get their own threads, so
 # the library stays responsive while a translation fills the default pool;
@@ -1161,16 +1164,14 @@ def _badge_statuses(items, lang, active, known_sidecars) -> list[str]:
 
 
 def _sidecar_subtitles_on_disk(items, lang) -> list[set[str]]:
-    """The badge evidence the media folder gives today: one set per item, in the
-    given order — that item's sidecar for this language when its file is on the
-    media folder, and an empty set when it is not.
+    """The badge evidence the media folder gives: one set per item, in the given
+    order — that item's sidecar for this language when its file is on the media
+    folder, and an empty set when it is not.
 
-    Called in the media pool, so one library page needs one batch of checks and
-    no title card or episode card looks the files up again. A set holds at most
-    the one path this caller checks, because it checks only the path the rule
-    asks about; the rule takes the known sidecars as a set whatever their source.
-    This is the badge evidence's source today; the rule above only takes it as
-    data."""
+    Called in the media pool, so a page needs one batch of checks and no episode
+    card looks the files up again. A set holds at most the one path this caller
+    checks, because it checks only the path the rule asks about; the rule takes
+    the known sidecars as a set whatever their source."""
     known = []
     for item in items:
         sidecar = _sidecar_subtitle_for(item, lang)
@@ -1179,16 +1180,26 @@ def _sidecar_subtitles_on_disk(items, lang) -> list[set[str]]:
 
 
 async def _badge_statuses_from_media_folder(server, items, lang, active) -> list[str]:
-    """Each item's badge, in the given order: today's caller of the badge rule.
+    """Each item's badge, in the given order, from the media folder.
 
     It collects the evidence with one batch of media-folder checks — in the media
     pool, under the page's deadline, 503 naming the media folder when the folder
-    gives no answer — and hands it to the rule as data. Both pages call it here,
-    so a change to where badge evidence comes from changes this function and the
-    two pages, not the rule."""
+    gives no answer — and hands it to the rule as data. Only the show page calls
+    it; the library page reads the badges from the server's own listings."""
     known_sidecars = await media_folder_or_503(server.media_folder, _sidecar_subtitles_on_disk,
                                                items, lang)
     return _badge_statuses(items, lang, active, known_sidecars)
+
+
+def _badge_statuses_from_server_listings(items, lang, active) -> list[str]:
+    """Each item's badge, in the given order, from the sidecar subtitles the media
+    server listed with that item.
+
+    No media-folder check, and no extra call: the evidence came in the listing the
+    page already made, and the library cache holds it with the rest of that
+    listing. A path the server named outside the path map never reached the set,
+    so it cannot make an item done."""
+    return _badge_statuses(items, lang, active, [item.subtitle_paths for item in items])
 
 
 def _badge_order(titles, episodes_by_show) -> list:
@@ -1258,7 +1269,7 @@ async def library_endpoint(server_name: str, lang: LangCode = DEFAULT_TARGET_LAN
     titles, episodes_by_show = await _library(server_name, refresh)
     active = jobs.active_targets(DB_FILE)
     order = _badge_order(titles, episodes_by_show)
-    badges = iter(await _badge_statuses_from_media_folder(server, order, lang, active))
+    badges = iter(_badge_statuses_from_server_listings(order, lang, active))
     result = []
     for title in titles:
         entry = {"id": title.id, "kind": title.kind, "name": title.name, "year": title.year,

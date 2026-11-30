@@ -4,6 +4,10 @@ Jellyfin reports file paths as its own container sees them
 (e.g. /data/media/Movies/X.mkv); PathMap turns them into paths this backend
 can open (/media/Movies/X.mkv). A path no rule covers maps to None, and the
 item is shown as unavailable instead of being translated in the wrong place.
+
+Jellyfin also reports the subtitle files it has scanned next to an item, in that
+item's media streams. The client keeps them as the item's known sidecars, so a
+page can answer its badges from the listing alone.
 """
 import os
 from dataclasses import dataclass
@@ -58,6 +62,7 @@ class Episode:
     name: str
     path: str | None          # backend path, None when missing or not mapped
     server_path: str | None = None
+    subtitle_paths: frozenset[str] = frozenset()   # backend paths of the subtitle files the server listed
 
     @property
     def unmapped(self) -> bool:
@@ -73,6 +78,7 @@ class Title:
     year: int | None
     path: str | None = None   # movies only: backend path of the video
     server_path: str | None = None
+    subtitle_paths: frozenset[str] = frozenset()
 
     @property
     def unmapped(self) -> bool:
@@ -99,6 +105,10 @@ JELLYFIN_TITLE_TYPES = {"movie": "Movie", "show": "Series"}
 
 # Episode lookups follow the same rule: only an Episode is an episode.
 JELLYFIN_EPISODE_TYPE = "Episode"
+
+# MediaStream.Type, as Jellyfin reports it. Only an external stream of this type
+# is a file next to the video; the video's own tracks are in the same list.
+JELLYFIN_SUBTITLE_STREAM_TYPE = "Subtitle"
 
 
 def _type_matches(item, expected: str) -> bool:
@@ -154,6 +164,23 @@ class Jellyfin:
         """A call answered as JSON: the form every lookup in this class reads."""
         return self._send(method, path, params).json()
 
+    def _subtitle_paths(self, item) -> frozenset[str]:
+        """The backend paths of the subtitle files Jellyfin says are next to this
+        item's video. Empty when it lists none.
+
+        Jellyfin reports the video's own tracks in the same list, so this reads the
+        stream type and its external flag: only an external Subtitle stream is a
+        file. It never reads a stream's Language, because Jellyfin normalises
+        language tags (`zh-TW` can come back as `chi` or `zho`): the path is the
+        only thing that says which subtitle a stream is. A path no path-map rule
+        covers is dropped the way an unmapped video path is, because this backend
+        cannot reach that file."""
+        sidecars = [stream for stream in item.get("MediaStreams") or []
+                    if stream.get("Type") == JELLYFIN_SUBTITLE_STREAM_TYPE and stream.get("IsExternal")]
+        return frozenset(local
+                         for local in (self.path_map.to_local(stream.get("Path")) for stream in sidecars)
+                         if local)
+
     def _episode(self, item) -> Episode:
         server_path = item.get("Path") if item.get("LocationType") != "Virtual" else None
         return Episode(
@@ -163,6 +190,7 @@ class Jellyfin:
             name=item.get("Name", ""),
             path=self.path_map.to_local(server_path),
             server_path=server_path,
+            subtitle_paths=self._subtitle_paths(item),
         )
 
     def _libraries_by_kind(self) -> dict[str, list[str]]:
@@ -197,7 +225,7 @@ class Jellyfin:
                     "ParentId": library_id,
                     "Recursive": "true",
                     "IncludeItemTypes": "Movie" if kind == "movie" else "Series",
-                    "Fields": "Path,ProductionYear",
+                    "Fields": "Path,ProductionYear,MediaStreams",
                     "SortBy": "SortName",
                     "SortOrder": "Ascending",
                 })
@@ -209,6 +237,7 @@ class Jellyfin:
                         id=item["Id"], kind=kind, name=item.get("Name", ""),
                         year=item.get("ProductionYear"),
                         path=self.path_map.to_local(server_path), server_path=server_path,
+                        subtitle_paths=self._subtitle_paths(item) if kind == "movie" else frozenset(),
                     ))
         return sorted(titles.values(), key=lambda t: t.name.lower())
 
@@ -221,7 +250,7 @@ class Jellyfin:
                 "ParentId": library_id,
                 "Recursive": "true",
                 "IncludeItemTypes": "Episode",
-                "Fields": "Path",
+                "Fields": "Path,MediaStreams",
             })
             for item in data.get("Items", []):
                 if not _type_matches(item, JELLYFIN_EPISODE_TYPE):
