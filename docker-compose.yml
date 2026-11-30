@@ -14,9 +14,6 @@ services:
       - JELLYFIN_URL=${JELLYFIN_URL:-}
       - JELLYFIN_API_KEY=${JELLYFIN_API_KEY:-}
       - JELLYFIN_PATH_MAP=${JELLYFIN_PATH_MAP:-}
-      - PLEX_URL=${PLEX_URL:-}
-      - PLEX_TOKEN=${PLEX_TOKEN:-}
-      - PLEX_PATH_MAP=${PLEX_PATH_MAP:-}
     volumes:
       - ${MEDIA}/media:/media
       - ./queue_data:/app/data
