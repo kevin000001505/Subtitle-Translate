@@ -1,15 +1,10 @@
 import json
 import subprocess
 
-import pysubs2
 from fastapi.testclient import TestClient
 
 import main
 from conftest import SAMPLE_SRT
-
-
-def starts(path):
-    return [s.start for s in pysubs2.load(str(path))]
 
 
 def sync_and_wait(client, **body):
@@ -17,19 +12,6 @@ def sync_and_wait(client, **body):
     stream = client.get(f"/sync/progress/{job_id}").text
     events = [json.loads(line[len("data: "):]) for line in stream.splitlines() if line.startswith("data: ")]
     return events[-1]
-
-
-def test_shifting_a_folder_moves_only_zh_tw_subtitles_by_default(media):
-    (media / "Movie.zh-TW.srt").write_text(SAMPLE_SRT)
-    (media / "Movie.ja.srt").write_text(SAMPLE_SRT)
-
-    result = TestClient(main.app).post(
-        "/shift", json={"path": str(media), "offset_ms": 1000}
-    ).json()
-
-    assert starts(media / "Movie.zh-TW.srt") == [2000, 4000]
-    assert starts(media / "Movie.ja.srt") == [1000, 3000]
-    assert result["total"] == 1
 
 
 def test_syncing_a_folder_aligns_zh_tw_against_the_english_subtitle_by_default(media, monkeypatch):
@@ -64,19 +46,6 @@ def test_syncing_a_folder_without_zh_tw_subtitles_reports_an_error(media, monkey
     }
 
 
-def test_shifting_a_folder_moves_only_the_requested_language(media):
-    (media / "Movie.zh-TW.srt").write_text(SAMPLE_SRT)
-    (media / "Movie.ja.srt").write_text(SAMPLE_SRT)
-
-    result = TestClient(main.app).post(
-        "/shift", json={"path": str(media), "offset_ms": 1000, "target_lang": "ja"}
-    ).json()
-
-    assert starts(media / "Movie.ja.srt") == [2000, 4000]
-    assert starts(media / "Movie.zh-TW.srt") == [1000, 3000]
-    assert result["total"] == 1
-
-
 def test_syncing_a_folder_aligns_the_requested_language(media, monkeypatch):
     calls = []
 
@@ -106,14 +75,6 @@ def test_syncing_a_folder_that_only_has_the_requested_language(media, monkeypatc
 
     assert final["status"] == "done"
     assert final["synced"] == ["Movie.mkv"]
-
-
-def test_shifting_rejects_a_language_code_that_is_not_a_language(media):
-    response = TestClient(main.app).post(
-        "/shift", json={"path": str(media), "offset_ms": 1000, "target_lang": "zh TW"}
-    )
-
-    assert response.status_code == 422
 
 
 def test_syncing_rejects_a_language_code_that_is_not_a_language(media):

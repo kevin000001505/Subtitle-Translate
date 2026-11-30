@@ -1,6 +1,6 @@
 """The legacy endpoints and the legacy queue cannot freeze the backend service.
 
-/translate, /shift and /sync, and the legacy queue monitor, all work on the
+/translate and /sync, and the legacy queue monitor, all work on the
 media folder. Production mounts it as a hard NFS mount, so a file check or a
 subtitle read there can wait forever and never fails by itself. They do that
 work in the media folder's own threads, so a request or a queued path that is
@@ -29,90 +29,49 @@ def sync_progress(client, job_id) -> dict:
     return events[-1]
 
 
-def test_the_backend_answers_while_a_legacy_shift_waits_for_the_media_folder(media_stall, library):
-    """Story 17: while the legacy /shift endpoint is blocked on the media folder,
-    /config (and the job list, the model list and a poster) answer within the
-    deadline. The shift waits; nothing else does."""
-    target = library.movie / "Arrival.zh-TW.srt"
-    target.write_text(SAMPLE_SRT)
-    media_stall.stall()
-
-    async def scenario():
-        async with asgi_client() as client:
-            shift = asyncio.create_task(client.post("/shift",
-                                                    json={"path": str(target), "offset_ms": 1000}))
-            await backend_answers_while(client, media_stall, shift)
-            media_stall.release()
-            return await asyncio.wait_for(shift, REQUEST_DEADLINE_SECONDS)
-
-    response = run_scenario(scenario())
-    assert response.status_code == 200, response.text
-    assert [s.start for s in pysubs2.load(str(target))] == [2000, 4000]
-
-
-def test_a_legacy_shift_keeps_waiting_longer_than_a_page_ever_did(media_stall, library):
+def test_a_legacy_sync_keeps_waiting_longer_than_a_page_ever_did(media_stall, library, monkeypatch):
     """No page waits for the media folder any more, so no page deadline is a legacy
     request's deadline.
 
     The page deadline #38 removed waited MEDIA_FOLDER_TIMEOUT_SECONDS — 20 s in
     production, and MEDIA_WAIT_SECONDS when its fixture shortened it for a test.
-    This shift is still waiting after 2 * MEDIA_WAIT_SECONDS, longer than that page
+    This /sync is still waiting after 2 * MEDIA_WAIT_SECONDS, longer than that page
     ever waited, and it answers with its usual body once the folder does, not with
-    an error."""
+    an error: its job then aligns the subtitle it came for."""
+    calls = []
+
+    def fake_run(cmd, **kwargs):                     # stands in for ffsubsync
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
     target = library.movie / "Arrival.zh-TW.srt"
     target.write_text(SAMPLE_SRT)
     media_stall.stall()
 
     async def scenario():
         async with asgi_client() as client:
-            shift = asyncio.create_task(client.post("/shift",
-                                                    json={"path": str(target), "offset_ms": 1000}))
-            assert await media_folder_is_stuck(media_stall), "the shift never reached the media folder"
+            sync = asyncio.create_task(client.post("/sync", json={"path": str(library.movie)}))
+            assert await media_folder_is_stuck(media_stall), "the sync never reached the media folder"
 
             try:                                    # longer than any page ever waited
-                await asyncio.wait_for(asyncio.shield(shift), 2 * MEDIA_WAIT_SECONDS)
-                raise AssertionError("the legacy shift answered while the media folder was stalled")
+                await asyncio.wait_for(asyncio.shield(sync), 2 * MEDIA_WAIT_SECONDS)
+                raise AssertionError("the legacy sync answered while the media folder was stalled")
             except TimeoutError:
                 pass
-            assert not shift.done(), "the legacy shift gave up on the media folder"
+            assert not sync.done(), "the legacy sync gave up on the media folder"
 
             media_stall.release()
-            return await asyncio.wait_for(shift, REQUEST_DEADLINE_SECONDS)
+            return await asyncio.wait_for(sync, REQUEST_DEADLINE_SECONDS)
 
     response = run_scenario(scenario())
 
     assert response.status_code == 200, response.text
-    assert response.json() == {"status": "done", "offset_ms": 1000,
-                               "shifted": [str(target)], "failed": [], "total": 1}
-    assert [s.start for s in pysubs2.load(str(target))] == [2000, 4000]
-
-
-def test_a_legacy_shift_answers_with_its_usual_response_after_the_media_folder_starts_again(
-        media_stall, library):
-    """Shifting a whole folder looks the folder up, lists it, then reads and
-    writes each subtitle. A stall that ends before the request gives up must not
-    change the answer: the same body and the same shifted cues as on a healthy
-    media folder."""
-    target = library.movie / "Arrival.zh-TW.srt"
-    target.write_text(SAMPLE_SRT)
-    (library.movie / "Arrival.ja.srt").write_text(SAMPLE_SRT)
-    media_stall.stall()
-
-    async def scenario():
-        async with asgi_client() as client:
-            shift = asyncio.create_task(client.post("/shift",
-                                                    json={"path": str(library.movie), "offset_ms": 1000}))
-            await backend_answers_while(client, media_stall, shift)
-            media_stall.release()
-            return await asyncio.wait_for(shift, REQUEST_DEADLINE_SECONDS)
-
-    response = run_scenario(scenario())
-
-    assert response.status_code == 200, response.text
-    assert response.json() == {"status": "done", "offset_ms": 1000,
-                               "shifted": [str(target)], "failed": [], "total": 1}
-    assert [s.start for s in pysubs2.load(str(target))] == [2000, 4000]
-    assert [s.start for s in pysubs2.load(str(library.movie / "Arrival.ja.srt"))] == [1000, 3000]
+    body = response.json()
+    assert body["status"] == "started", body
+    assert sync_progress(library.client, body["job_id"])["status"] == "done"
+    assert calls == [["ffsubsync", str(library.movie / "Arrival.en.srt"),
+                      "-i", str(target), "-o", str(target)]]
 
 
 def test_the_backend_answers_while_the_legacy_flows_wait_for_the_media_folder(media_stall, library):
@@ -157,7 +116,7 @@ def test_the_backend_answers_while_the_legacy_flows_wait_for_the_media_folder(me
 
 def test_every_legacy_flow_waits_for_the_media_folder_while_the_backend_answers(media_stall, library,
                                                                                 monkeypatch):
-    """/shift, /sync, /translate and one pass of the legacy queue monitor all
+    """/sync, /translate and one pass of the legacy queue monitor all
     reach the media folder. Each of them waits there, and only it waits: the
     backend answers every other request, and after the folder answers each flow
     gives its usual answer."""
@@ -175,10 +134,7 @@ def test_every_legacy_flow_waits_for_the_media_folder_while_the_backend_answers(
 
     async def scenario():
         async with asgi_client() as client:
-            flows = {"shift": asyncio.create_task(client.post("/shift",
-                                                              json={"path": str(library.movie),
-                                                                    "offset_ms": 100})),
-                     "sync": asyncio.create_task(client.post("/sync", json={"path": str(library.movie)})),
+            flows = {"sync": asyncio.create_task(client.post("/sync", json={"path": str(library.movie)})),
                      "translate": asyncio.create_task(client.post("/translate",
                                                                   json={"path": str(library.movie)})),
                      "legacy queue": asyncio.create_task(main.run_next_queued_job())}
@@ -197,45 +153,15 @@ def test_every_legacy_flow_waits_for_the_media_folder_while_the_backend_answers(
 
     answers = run_scenario(scenario())
 
-    shift = answers["shift"].json()
-    assert (shift["status"], shift["total"], shift["failed"]) == ("done", 1, [])
-    assert [s.start for s in pysubs2.load(str(target))] == [1100, 3100]
     assert answers["sync"].json()["status"] == "started", answers["sync"].text
     job_id = answers["sync"].json()["job_id"]
     assert sync_progress(library.client, job_id)["status"] == "done"
-    assert calls, "the /sync flow never reached ffsubsync"
+    assert ["ffsubsync", str(library.movie / "Arrival.en.srt"), "-i", str(target), "-o", str(target)] \
+        in calls, "the /sync flow never reached ffsubsync"
     assert answers["translate"].json()["status"] == "processing_async"
     assert [s.text for s in pysubs2.load(str(library.show / "S01E01.zh-TW.srt"))] == \
         ["zh-TW: Hello", "zh-TW: Goodbye"], "the queued path never translated"
     assert main.pop_from_queue() is None, "the queued path is still in the legacy queue"
-
-
-def test_a_legacy_shift_waits_for_the_media_folder_when_it_reads_and_writes_the_subtitles(
-        media_stall, library):
-    """The shift endpoint reads and writes every subtitle it shifts, and a
-    stalled media folder holds a subtitle read the way it holds an existence
-    check.
-
-    `stall(checks=False)` holds the subtitle opens and leaves the folder listing
-    answering, so the request is sitting on the subtitles. A read or a write
-    there, on the event loop, would hold every other request with it."""
-    target = library.movie / "Arrival.zh-TW.srt"
-    target.write_text(SAMPLE_SRT)
-    media_stall.stall(checks=False)
-
-    async def scenario():
-        async with asgi_client() as client:
-            shift = asyncio.create_task(client.post("/shift",
-                                                    json={"path": str(library.movie), "offset_ms": 1000}))
-            await backend_answers_while(client, media_stall, shift)
-            media_stall.release()
-            return await asyncio.wait_for(shift, REQUEST_DEADLINE_SECONDS)
-
-    response = run_scenario(scenario())
-
-    assert response.status_code == 200, response.text
-    assert response.json()["shifted"] == [str(target)]
-    assert [s.start for s in pysubs2.load(str(target))] == [2000, 4000]
 
 
 def test_a_legacy_translate_waits_for_the_media_folder_when_it_reads_and_writes_the_subtitles(
@@ -243,7 +169,8 @@ def test_a_legacy_translate_waits_for_the_media_folder_when_it_reads_and_writes_
     """The same for a translation: /translate and the legacy queue monitor load
     the English subtitle and save the translated one. Both are media-folder file
     access, and neither may run on the event loop, where it would hold the other
-    endpoints with it. As in the shift test, only the opens are held."""
+    endpoints with it. Only the opens are held here, so a flow that only listed
+    the folder would answer."""
     target = library.movie / "Arrival.zh-TW.srt"
     main.add_to_queue(str(library.show))
     media_stall.stall(checks=False)

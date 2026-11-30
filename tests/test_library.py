@@ -825,6 +825,19 @@ def test_a_shift_job_request_is_refused(library):
     assert library.client.get("/jobs").json()["jobs"] == []
 
 
+def test_the_legacy_shift_endpoint_is_gone(library):
+    """Story 7: a script that still calls POST /shift fails clearly. The endpoint is
+    not there any more, so it answers 404 - not an error body, and not the answer it
+    used to give - and it changes no subtitle."""
+    target = library.movie / "Arrival.zh-TW.srt"
+    target.write_text(SAMPLE_SRT)
+
+    response = library.client.post("/shift", json={"path": str(target), "offset_ms": 1000})
+
+    assert response.status_code == 404
+    assert [s.start for s in pysubs2.load(str(target))] == [1000, 3000]
+
+
 def test_an_unreachable_server_while_queueing_is_a_502(library):
     library.http.routes[("GET", "/Shows/zz/Episodes")] = 500
     response = library.client.post("/jobs", json={"server": "jellyfin", "items": [{"kind": "show", "id": "zz"}]})

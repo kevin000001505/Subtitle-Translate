@@ -27,7 +27,7 @@ from translate_gemma import (TRANSLATE_GEMMA_MODEL, TranslateGemmaClient, list_m
                              models_url as llama_swap_models_url)
 from subtitle_files import (DEFAULT_TARGET_LANG, LANGUAGES, SOURCE_LANG, canonical_lang, is_source_subtitle,
                             is_video_file, output_subtitle_path, sidecar_subtitle_path,
-                            strip_source_suffix, subtitle_suffix)
+                            strip_source_suffix)
 
 try:
     from google import genai
@@ -119,11 +119,6 @@ LangCode = Annotated[str, Field(pattern=r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$", 
 
 class SubtitleRequest(BaseModel):
     path: str
-    target_lang: LangCode = DEFAULT_TARGET_LANG
-
-class ShiftRequest(BaseModel):
-    path: str  # can be a file or folder
-    offset_ms: int = 0
     target_lang: LangCode = DEFAULT_TARGET_LANG
 
 class SyncRequest(BaseModel):
@@ -846,60 +841,6 @@ async def trigger_translation(req: SubtitleRequest, background_tasks: Background
 
     background_tasks.add_task(process_movie, req.path, target_lang=req.target_lang)
     return {"status": "processing_async", "message": "Translation started in background"}
-
-def _shift_targets(path: str, target_lang: str) -> list[str] | None:
-    """The files /shift would change: path itself when it is a file, otherwise
-    the <target_lang>.srt files inside it. None when path is not there."""
-    if not os.path.exists(path):
-        return None
-    if os.path.isfile(path):
-        return [path]
-    suffix = subtitle_suffix(target_lang).lower()
-    return [
-        os.path.join(path, f)
-        for f in os.listdir(path)
-        if f.lower().endswith(suffix)
-    ]
-
-
-def _shift_subtitle_files(targets: list[str], offset_ms: int) -> tuple[list[str], list[dict]]:
-    """Shift every file in place: the paths that changed, and the ones that failed.
-
-    Runs in the media pool, so reading and writing the subtitles wait there
-    instead of on the event loop."""
-    shifted = []
-    failed = []
-    for srt_path in targets:
-        try:
-            subs = pysubs2.load(srt_path)
-            subs.shift(ms=offset_ms)
-            subs.save(srt_path, encoding="utf-8")
-            shifted.append(srt_path)
-        except Exception as e:
-            failed.append({"path": srt_path, "error": str(e)})
-    return shifted, failed
-
-
-@app.post("/shift")
-async def shift_subtitle(req: ShiftRequest):
-    # A legacy request waits as long as the media folder takes, and only it waits:
-    # it keeps its usual answer, and the endpoints a browser needs stay free.
-    targets = await in_media_pool(_shift_targets, req.path, req.target_lang)
-    if targets is None:
-        return {"status": "error", "message": "Path not found"}
-    if not targets:
-        return {"status": "error", "message": f"No {req.target_lang}.srt files found"}
-
-    shifted, failed = await in_media_pool(_shift_subtitle_files, targets, req.offset_ms)
-    if shifted:
-        log_history(req.path, "shift")
-    return {
-        "status": "done",
-        "offset_ms": req.offset_ms,
-        "shifted": shifted,
-        "failed": failed,
-        "total": len(shifted)
-    }
 
 @app.post("/sync")
 async def sync_folder(req: SyncRequest, background_tasks: BackgroundTasks):

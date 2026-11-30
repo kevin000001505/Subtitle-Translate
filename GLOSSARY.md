@@ -29,7 +29,7 @@ The folder the backend opens media files from: `/media` in the container, the lo
 _Avoid_: media drive, media share
 
 **Media pool**:
-The threads the backend uses to open media-folder files, separate from the lookup, model and poster pools. Only these threads can be held by a stalled **media folder**: one check holds one of the pool's `MEDIA_POOL_WORKERS` threads until the folder answers, and the lookup, model and poster pools and the event loop stay free. Only a job or a legacy request (`/translate`, `/shift`, `/sync`) waits here, and it waits as long as the folder takes, in a thread no page depends on. No page asks the media pool for anything, because a **badge** comes from **listed sidecars**, never from a file check.
+The threads the backend uses to open media-folder files, separate from the lookup, model and poster pools. Only these threads can be held by a stalled **media folder**: one check holds one of the pool's `MEDIA_POOL_WORKERS` threads until the folder answers, and the lookup, model and poster pools and the event loop stay free. Only a job or a legacy request (`/translate`, `/sync`) waits here, and it waits as long as the folder takes, in a thread no page depends on. No page asks the media pool for anything, because a **badge** comes from **listed sidecars**, never from a file check.
 _Avoid_: media thread, worker pool
 
 **Media library**:
