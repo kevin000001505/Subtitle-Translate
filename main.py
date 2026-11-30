@@ -450,7 +450,8 @@ def _format_duration_us(probe: dict) -> float | None:
     return duration_seconds * 1_000_000 if duration_seconds > 0 else None
 
 
-def _run_ffmpeg_extraction(cmd: list[str], duration_us: float | None, phase) -> tuple[int, str]:
+def _run_ffmpeg_extraction(cmd: list[str], duration_us: float | None,
+                           phase: Callable[[str], None]) -> tuple[int, str]:
     """Run the extraction ffmpeg in this thread, reading its progress lines as they arrive.
 
     ffmpeg reads the whole video, which over an NFS media folder can take tens of minutes, so the
@@ -462,39 +463,47 @@ def _run_ffmpeg_extraction(cmd: list[str], duration_us: float | None, phase) -> 
 
     Returns ffmpeg's exit code and everything it printed that was not a progress-block field.
     """
-    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    reported_percent = None
-    out_time_us = 0
-    other_output = []
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True) as process:
+        reported_percent = None
+        out_time_us = 0
+        other_output = []
 
-    def report(fraction: float) -> None:
-        nonlocal reported_percent
-        percent = int(min(max(fraction, 0.0), 1.0) * 100)
-        if percent == reported_percent:
-            return
-        reported_percent = percent
-        phase(f"{PHASE_EXTRACTING} ({percent}%)")
+        def report(fraction: float) -> None:
+            nonlocal reported_percent
+            percent = int(min(max(fraction, 0.0), 1.0) * 100)
+            if percent == reported_percent:
+                return
+            reported_percent = percent
+            phase(f"{PHASE_EXTRACTING} ({percent}%)")
 
-    for line in process.stdout:
-        line = line.strip()
-        if line.startswith("out_time_us="):
-            try:
-                out_time_us = int(line.split("=", 1)[1])
-            except ValueError:
-                pass                                  # "N/A" before the first cue is written
-            continue
-        if line.startswith("progress="):
-            if duration_us is None:
-                continue
-            # The final block means the whole file was read. out_time_us alone would stop at the
-            # last cue, which is short of the video's length.
-            report(1.0 if line == "progress=end" else out_time_us / duration_us)
-            continue
-        if _PROGRESS_BLOCK_FIELD.match(line) or len(other_output) >= _MAX_ERROR_LINES:
-            continue            # a block field this job reads none of, or more error text than needed
-        other_output.append(line)
+        try:
+            for line in process.stdout:
+                line = line.strip()
+                if line.startswith("out_time_us="):
+                    try:
+                        out_time_us = int(line.split("=", 1)[1])
+                    except ValueError:
+                        pass                          # "N/A" before the first cue is written
+                    continue
+                if line.startswith("progress="):
+                    if duration_us is None:
+                        continue
+                    # The final block means the whole file was read. out_time_us alone would stop at
+                    # the last cue, which is short of the video's length.
+                    report(1.0 if line == "progress=end" else out_time_us / duration_us)
+                    continue
+                if _PROGRESS_BLOCK_FIELD.match(line) or len(other_output) >= _MAX_ERROR_LINES:
+                    continue  # a block field this job reads none of, or more error text than needed
+                other_output.append(line)
+        finally:
+            # ffmpeg goes down before this returns or raises: a child still reading the video
+            # would recreate the partial its caller removes on every failure path.
+            if process.poll() is None:
+                process.terminate()
+            exit_code = process.wait()
 
-    return process.wait(), "\n".join(other_output)
+    return exit_code, "\n".join(other_output)
 
 
 async def extract_english_sub_from_mkv(mkv_path: str,
@@ -667,18 +676,25 @@ def _opensubtitles_account() -> OpenSubtitlesClient | None:
     return _opensubtitles_client
 
 
+def _most_downloaded(results: list[dict]) -> dict | None:
+    """The search result the most people downloaded, or None when none has a file to download.
+
+    How many people downloaded a subtitle is what every choice between results rests on, because it
+    is the subtitle most viewers found usable."""
+    candidates = [result for result in results if result.get("attributes", {}).get("files")]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda result: result["attributes"].get("download_count") or 0)
+
+
 def _best_hash_match(search: dict) -> dict | None:
     """The subtitle a search says was made for this exact file: the result with `moviehash_match`
     true that the most people downloaded.
 
     A result that is not a hash match is a subtitle for another release of the same title, so it is
     not this file's source and is left out."""
-    matches = [result for result in search.get("data", [])
-               if result.get("attributes", {}).get("moviehash_match")
-               and result["attributes"].get("files")]
-    if not matches:
-        return None
-    return max(matches, key=lambda result: result["attributes"].get("download_count") or 0)
+    return _most_downloaded([result for result in search.get("data", [])
+                             if result.get("attributes", {}).get("moviehash_match")])
 
 
 def _title_query(video_path: str) -> str:
@@ -693,12 +709,8 @@ def _best_title_match(search: dict) -> dict | None:
     """The English subtitle the most people downloaded among the results of a title search.
 
     A title match is a subtitle for the same title, not for this exact file, so it may not fit this
-    release's timing: a job takes one only when no hash match exists. How many people downloaded it
-    is what the choice rests on, because that is the subtitle most viewers found usable."""
-    candidates = [result for result in search.get("data", []) if result.get("attributes", {}).get("files")]
-    if not candidates:
-        return None
-    return max(candidates, key=lambda result: result["attributes"].get("download_count") or 0)
+    release's timing: a job takes one only when no hash match exists."""
+    return _most_downloaded(search.get("data", []))
 
 
 # Every OpenSubtitles search this backend makes: English only, and no machine- or AI-translated
@@ -708,7 +720,7 @@ OPENSUBTITLES_SEARCH_FILTERS = {"languages": SOURCE_LANG, "ai_translated": "excl
 
 
 def _write_subtitle_file(path: str, content: bytes) -> None:
-    """Write a downloaded subtitle to its temporary path."""
+    """Write a downloaded subtitle to its partial path."""
     with open(path, "wb") as fh:
         fh.write(content)
 
@@ -742,8 +754,7 @@ async def download_english_sub_from_opensubtitles(video_path: str,
 
     Every failure - no account configured, a network error, a quota error, no match in either
     search, an empty or unparseable file - returns None with the partial removed. OpenSubtitles
-    never fails a job, and never leaves a half-written `.en.srt` for the next job to mistake for a
-    real source.
+    never fails a job, and never leaves an `.en.srt` the next job would mistake for a real source.
     """
     client = _opensubtitles_account()
     if client is None:

@@ -657,6 +657,72 @@ def seasons_of(body) -> list:
             for s in body["seasons"]]
 
 
+# ---------- the job record and the title's folder, as a viewer sees them ----------
+
+# The messages a running translate job shows while it looks for its English source (GLOSSARY:
+# Search phase, Extraction phase). Every test names the phase it expects from here.
+SEARCH_PHASE_MESSAGE = "Searching OpenSubtitles for an English subtitle"
+EXTRACTION_PHASE_MESSAGE = "Extracting the English subtitle from the video"
+
+
+def job_updates(monkeypatch) -> list:
+    """Every update the job worker writes to the job record, in order, as the fields it wrote.
+
+    The same spy as tests/test_library.py::test_progress_is_reported_while_translating."""
+    seen = []
+    real_update = main.jobs.update
+    monkeypatch.setattr(main.jobs, "update",
+                        lambda db, jid, **fields: (seen.append(fields), real_update(db, jid, **fields)))
+    return seen
+
+
+def messages_of(seen) -> list:
+    """The messages a running job showed, in order."""
+    return [fields["message"] for fields in seen if "message" in fields]
+
+
+def phase_updates(seen, phase: str) -> list:
+    """The job-record updates that carry this phase's message, in order."""
+    return [fields for fields in seen if (fields.get("message") or "").startswith(phase)]
+
+
+def job_view(lib) -> tuple:
+    """The queue's newest finished job, as a viewer sees it: (status, message).
+
+    The queue lists the job it finished last first, so a test that runs two jobs reads
+    `finished_jobs` instead."""
+    job = lib.client.get("/jobs").json()["jobs"][0]
+    return job["status"], job["message"]
+
+
+def finished_jobs(lib) -> list:
+    """Every job the queue finished, as a viewer sees it: (status, message), in a fixed order.
+
+    The queue itself lists the job it finished last first, so the pairs are sorted here: a test that
+    cares about which job ran first reads the messages, not this list's order."""
+    return sorted((job["status"], job["message"]) for job in lib.client.get("/jobs").json()["jobs"])
+
+
+def folder_view(folder) -> list:
+    """What the title's folder holds: its file names."""
+    return sorted(p.name for p in folder.iterdir())
+
+
+def a_video_with_no_en_srt(library, make_mkv, **mkv_options) -> None:
+    """The movie with no `.en.srt` next to it: the job must look for its English source (GLOSSARY).
+
+    `mkv_options` go to `make_mkv`, so a test names the video it needs - `large=True` for one
+    OpenSubtitles can hash, `subtitle=False` for one with no English to extract."""
+    (library.movie / "Arrival.en.srt").unlink()
+    make_mkv(library.movie / "Arrival.mkv", **mkv_options)
+
+
+def a_second_video_with_no_en_srt(library, make_mkv, **mkv_options) -> None:
+    """Another title a job can run on, so a test can watch one process run two jobs."""
+    (library.show / "S01E01.en.srt").unlink()
+    make_mkv(library.show / "S01E01.mkv", **mkv_options)
+
+
 # ---------- stalled media folder harness ----------
 # Production mounts the media folder (/media) as a hard NFS mount: a file check
 # on it can wait forever, it never fails by itself, and a thread that waits
