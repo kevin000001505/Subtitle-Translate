@@ -186,6 +186,8 @@ class FakeOpenSubtitles:
         # raised instead of answering at all.
         self.search_answer = 200
         self.download_answer = 200
+        # How many download-link requests still answer 401 - what an expired login token looks like.
+        self.download_refusals = 0
         self.searches = []
         self.logins = []
         self.downloaded = []
@@ -223,6 +225,14 @@ class FakeOpenSubtitles:
         """The download answers, but the file it serves holds no subtitle."""
         self.file_text = ""
 
+    def token_expired(self, refusals: int = 1):
+        """The account's login token is no longer accepted: the next `refusals` download-link
+        requests answer 401, and every later one answers normally.
+
+        One refusal is the case a client can fix by logging in again; more than one is the case it
+        cannot, and must stop asking."""
+        self.download_refusals = refusals
+
     # ---------- the `requests` module the client calls ----------
     def get(self, url, headers=None, params=None, timeout=None, **kwargs):
         path = path_of(url)
@@ -247,6 +257,10 @@ class FakeOpenSubtitles:
             return OpenSubtitlesResponse(200, body={"token": "fake-login-token", "status": "success"})
         if path.endswith("/download"):
             self.downloaded.append((json or {}).get("file_id"))
+            if self.download_refusals:
+                self.download_refusals -= 1
+                return OpenSubtitlesResponse(401, body={"status": "invalid_token",
+                                                        "message": "Invalid token"})
             if isinstance(self.download_answer, Exception):
                 raise self.download_answer
             if self.download_answer != 200:
@@ -264,14 +278,16 @@ class FakeOpenSubtitles:
 def opensubtitles(monkeypatch):
     """OpenSubtitles configured with an account, and its HTTP calls answered by a fake.
 
-    The backend keeps one OpenSubtitles client and caches its login token in it, so the fixture
-    clears it for every test: no test inherits another test's token or account."""
+    The backend keeps one OpenSubtitles client and caches its login token in it, and says once per
+    process why it downloads nothing, so the fixture clears both for every test: no test inherits
+    another test's token, client or warning."""
     fake = FakeOpenSubtitles()
     monkeypatch.setattr(subtitle_fetch, "requests", fake)
     monkeypatch.setattr(main, "OPENSUBTITLES_API_KEY", "test-api-key")
     monkeypatch.setattr(main, "OPENSUBTITLES_USERNAME", "test-user")
     monkeypatch.setattr(main, "OPENSUBTITLES_PASSWORD", "test-password")
     monkeypatch.setattr(main, "_opensubtitles_client", None)
+    monkeypatch.setattr(main, "_opensubtitles_account_reported", False)
     return fake
 
 

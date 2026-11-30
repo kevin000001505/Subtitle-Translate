@@ -64,6 +64,10 @@ _Avoid_: moviehash, exact match (on its own)
 The English subtitle OpenSubtitles has for the same title, but not for this exact file. A job takes one only when its search by file hash found no hash match. It searches the video's file name without its extension, with `languages=en`, and takes the result the most people downloaded, then that result's first file. OpenSubtitles reads the title, the year and the SxxEyy out of the name itself. A title match may not fit this release's timing, which is why a finished job names it.
 _Avoid_: fuzzy match, wrong-language subtitle
 
+**OpenSubtitles account**:
+The three settings a download needs: an API key, a username and a password. With no API key OpenSubtitles is not configured and a job says nothing about it. With an API key and no username and password a job still skips OpenSubtitles — a download needs a login token — and the backend logs that reason once for the process, not once per job. The login token is kept for the life of the process and fetched again when OpenSubtitles refuses it: one retry, and a second refusal falls back to extraction.
+_Avoid_: OpenSubtitles credentials, API key alone
+
 **Search phase**:
 What a translate job's message says while it asks OpenSubtitles for its **English source**: `Searching OpenSubtitles for an English subtitle`. One phase covers both searches: the search by file hash, and the title search when it finds no hash match. A job writes no `progress` number while it searches. A job that already has an `.en.srt`, or that has no OpenSubtitles account, says nothing about searching.
 _Avoid_: searching status, OpenSubtitles status

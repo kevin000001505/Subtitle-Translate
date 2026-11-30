@@ -636,21 +636,30 @@ class EnglishSource:
 PHASE_SEARCHING = "Searching OpenSubtitles for an English subtitle"
 
 # The one OpenSubtitles client this process uses, built on first use and kept: its login token is
-# reused by every later job, so a batch of jobs logs in once.
+# reused by every later job, so a batch of jobs logs in once. The client replaces that token itself
+# when the API refuses it (a 401), so no job has to log in again by itself.
 _opensubtitles_client: OpenSubtitlesClient | None = None
+
+# Whether this process has already said why it downloads nothing. The account settings are read once
+# at startup and never change while the process runs, so a half-configured account is reported once,
+# not once per job.
+_opensubtitles_account_reported = False
 
 
 def _opensubtitles_account() -> OpenSubtitlesClient | None:
     """The OpenSubtitles account this backend can download with, or None when it has none.
 
-    A download needs a login token, so an API key with no username and password is no use here:
-    the step is skipped and the job extracts, as it does when OpenSubtitles is not configured."""
-    global _opensubtitles_client
+    A download needs a login token, so an API key with no username and password is no use here: the
+    step is skipped and the job extracts, as it does when OpenSubtitles is not configured. The reason
+    is logged once for the whole process, so a batch of jobs logs one line, not one per job."""
+    global _opensubtitles_client, _opensubtitles_account_reported
     if not OPENSUBTITLES_API_KEY:
         return None
     if not (OPENSUBTITLES_USERNAME and OPENSUBTITLES_PASSWORD):
-        logger.warning("OPENSUBTITLES: OPENSUBTITLES_API_KEY is set with no OPENSUBTITLES_USERNAME "
-                       "and OPENSUBTITLES_PASSWORD, so no subtitle is downloaded")
+        if not _opensubtitles_account_reported:
+            _opensubtitles_account_reported = True
+            logger.warning("OPENSUBTITLES: OPENSUBTITLES_API_KEY is set with no OPENSUBTITLES_USERNAME "
+                           "and OPENSUBTITLES_PASSWORD, so no subtitle is downloaded")
         return None
     if _opensubtitles_client is None:
         _opensubtitles_client = OpenSubtitlesClient(api_key=OPENSUBTITLES_API_KEY,
@@ -796,7 +805,13 @@ async def download_english_sub_from_opensubtitles(video_path: str,
         logger.info(f"OPENSUBTITLES: Downloaded {os.path.basename(out_srt)} ({label})")
         return EnglishSource(out_srt, label)
     except OpenSubtitlesError as e:
-        logger.warning(f"OPENSUBTITLES: {e}")
+        if e.status_code == 401:
+            # The client already logged in again and sent the request once more: the account itself
+            # is what the API refuses, and asking for another login changes nothing.
+            logger.warning("OPENSUBTITLES: OpenSubtitles refused this account's login token even "
+                           "after logging in again")
+        else:
+            logger.warning(f"OPENSUBTITLES: {e}")
     except (requests.RequestException, OSError, ValueError, KeyError, TypeError) as e:
         logger.warning(f"OPENSUBTITLES: Could not download a subtitle for "
                        f"{os.path.basename(video_path)}: {e}")

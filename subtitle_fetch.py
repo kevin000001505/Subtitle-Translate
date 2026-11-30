@@ -10,6 +10,8 @@ VIP URL:      https://vip-api.opensubtitles.com/api/v1
 Authentication:
   - Api-Key header  : required for all requests (consumer/application key)
   - Bearer token    : required for user-specific actions (login first)
+                      A token is kept until it is refused: a call the API answers 401 to logs in
+                      again and is sent once more, and a second 401 is raised to the caller.
 
 Usage example:
     client = OpenSubtitlesClient(api_key="YOUR_API_KEY", app_name="MyApp", app_version="1.0")
@@ -81,6 +83,11 @@ class OpenSubtitlesClient:
         self.timeout      = timeout
         self.token: Optional[str] = None
         self.base_url     = self.VIP_BASE_URL if use_vip else self.DEFAULT_BASE_URL
+        # The account this client logged in with, kept so a refused token can be replaced without
+        # the caller supplying the credentials again.
+        self.username: Optional[str] = None
+        self.password: Optional[str] = None
+        self._logging_in  = False      # guards a refused login against logging in again
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -122,37 +129,53 @@ class OpenSubtitlesClient:
 
     def _get(self, path: str, params: Optional[dict] = None, require_token: bool = False) -> dict:
         params = {k: v for k, v in (params or {}).items() if v is not None}
-        resp = requests.get(
-            self._url(path),
-            headers=self._build_headers(require_token=require_token),
-            params=params,
-            timeout=self.timeout,
-        )
-        return self._raise_for_status(resp)
+        return self._call(requests.get, path, require_token=require_token, params=params)
 
     def _post(self, path: str, json: Optional[dict] = None, data=None,
               files=None, require_token: bool = False, content_type: Optional[str] = None) -> dict:
-        headers = self._build_headers(
-            content_type=content_type if (json is not None and files is None) else None,
-            require_token=require_token,
-        )
-        resp = requests.post(
-            self._url(path),
-            headers=headers,
-            json=json,
-            data=data,
-            files=files,
-            timeout=self.timeout,
-        )
-        return self._raise_for_status(resp)
+        return self._call(requests.post, path, require_token=require_token,
+                          json=json, data=data, files=files,
+                          content_type=content_type if (json is not None and files is None) else None)
 
     def _delete(self, path: str, require_token: bool = False) -> dict:
-        resp = requests.delete(
-            self._url(path),
-            headers=self._build_headers(require_token=require_token),
-            timeout=self.timeout,
-        )
+        return self._call(requests.delete, path, require_token=require_token)
+
+    def _call(self, send, path: str, require_token: bool,
+              content_type: Optional[str] = None, **kwargs) -> dict:
+        """Send one API request, and send it once more after replacing a refused login token.
+
+        A token is kept for as long as the client lives, so it can expire between two calls. A 401
+        is answered by logging in again and sending the request once more. A second 401 is raised:
+        the API is refusing this account, and asking for another login would change nothing.
+        """
+        def send_once():
+            headers = self._build_headers(content_type=content_type, require_token=require_token)
+            return send(self._url(path), headers=headers, timeout=self.timeout, **kwargs)
+
+        resp = send_once()
+        if resp.status_code == 401 and self._log_in_again():
+            resp = send_once()
         return self._raise_for_status(resp)
+
+    def _log_in_again(self) -> bool:
+        """Fetch a new token with the account this client last logged in with.
+
+        True when a new token arrived, so the caller may send its request once more. False when this
+        client has no account to log in with, or when it is already logging in - which is what stops a
+        refused login from calling itself.
+
+        A login this client cannot make is raised to the caller as it is: the refused token is dropped
+        first and stays dropped, so no request carries it again and the next call logs in afresh.
+        """
+        if self._logging_in or not (self.username and self.password):
+            return False
+        self.token = None
+        self._logging_in = True
+        try:
+            self.login(self.username, self.password)
+        finally:
+            self._logging_in = False
+        return True
 
     # ------------------------------------------------------------------
     # Authentication
@@ -177,6 +200,9 @@ class OpenSubtitlesClient:
         Returns:
             dict with keys: user, base_url, token, status.
         """
+        # Kept for _log_in_again(), which is how a token the API refuses is replaced.
+        self.username = username
+        self.password = password
         result = self._post("/login", json={"username": username, "password": password},
                             content_type="application/json")
         self.token = result.get("token")

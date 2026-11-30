@@ -5,6 +5,7 @@ queues a job through the library fixture, runs the worker, then reads the job re
 the title's folder, and what the fake was asked for. No test looks at how the HTTP client is
 called, or at how ffmpeg is called."""
 
+import logging
 import re
 import stat
 
@@ -22,7 +23,10 @@ SEARCH_FILTERS = {"languages": "en", "ai_translated": "exclude", "machine_transl
 
 
 def job_view(lib) -> tuple:
-    """The queue's one job, as a viewer sees it: (status, message)."""
+    """The queue's newest finished job, as a viewer sees it: (status, message).
+
+    The queue lists the job it finished last first, so a test that runs two jobs reads
+    `finished_jobs` instead."""
     job = lib.client.get("/jobs").json()["jobs"][0]
     return job["status"], job["message"]
 
@@ -60,6 +64,26 @@ def a_large_video_with_no_en_srt(library, make_mkv) -> None:
     """A real video of at least 128 KB - so OpenSubtitles can hash it - and no `.en.srt` next to it."""
     (library.movie / "Arrival.en.srt").unlink()
     make_mkv(library.movie / "Arrival.mkv", large=True)
+
+
+def a_second_title_with_no_en_srt(library, make_mkv) -> None:
+    """Another title a job can run on, so a test can watch one process run two jobs."""
+    (library.show / "S01E01.en.srt").unlink()
+    make_mkv(library.show / "S01E01.mkv", large=True)
+
+
+def warnings_about(caplog, needle) -> list:
+    """What the backend warned about: the warning records that mention `needle`."""
+    return [record.getMessage() for record in caplog.records
+            if record.levelno >= logging.WARNING and needle in record.getMessage()]
+
+
+def finished_jobs(lib) -> list:
+    """Every job the queue finished, as a viewer sees it: (status, message), in a fixed order.
+
+    The queue itself lists the job it finished last first, so the pairs are sorted here: a test that
+    cares about which job ran first reads the messages, not this list's order."""
+    return sorted((job["status"], job["message"]) for job in lib.client.get("/jobs").json()["jobs"])
 
 
 def test_a_job_downloads_the_subtitle_made_for_this_exact_file(library, make_mkv, opensubtitles):
@@ -206,7 +230,10 @@ def test_a_job_extracts_when_the_downloaded_file_holds_no_subtitle(library, make
     it_fell_back_to_extraction(library)
 
 
-def test_a_job_makes_no_opensubtitles_request_without_an_api_key(library, make_mkv, opensubtitles, monkeypatch):
+def test_a_job_without_an_api_key_skips_opensubtitles_and_says_nothing(library, make_mkv, opensubtitles,
+                                                                       monkeypatch, caplog):
+    """Not configuring OpenSubtitles at all is not a problem to warn about: the job extracts, as it
+    did before OpenSubtitles was in this backend."""
     a_large_video_with_no_en_srt(library, make_mkv)
     monkeypatch.setattr(main, "OPENSUBTITLES_API_KEY", "")
 
@@ -217,19 +244,68 @@ def test_a_job_makes_no_opensubtitles_request_without_an_api_key(library, make_m
     it_fell_back_to_extraction(library)
     assert opensubtitles.searches == []
     assert [m for m in messages_of(seen) if m.startswith(SEARCHING)] == [], "the job said it searched nothing"
+    assert warnings_about(caplog, "OPENSUBTITLES") == []
 
 
-def test_a_job_makes_no_request_with_an_api_key_and_no_account(library, make_mkv, opensubtitles, monkeypatch):
-    """A download needs a login token, so an API key alone cannot get one."""
+def test_an_api_key_with_no_username_or_password_extracts_every_job_and_warns_once(library, make_mkv,
+                                                                                    opensubtitles,
+                                                                                    monkeypatch, caplog):
+    """A download needs a login token, so an API key alone cannot get one: the step steps aside and
+    the reason is said once for the whole process, not once per job."""
     a_large_video_with_no_en_srt(library, make_mkv)
+    a_second_title_with_no_en_srt(library, make_mkv)
     monkeypatch.setattr(main, "OPENSUBTITLES_USERNAME", "")
     monkeypatch.setattr(main, "OPENSUBTITLES_PASSWORD", "")
+
+    seen = job_updates(monkeypatch)
+    queue(library, items=[{"kind": "movie", "id": "m1"}, {"kind": "episode", "id": "e1", "show_id": "s1"}])
+    run_all()
+
+    assert finished_jobs(library) == [
+        ("done", "Wrote Arrival.zh-TW.srt (English: extracted from the video)"),
+        ("done", "Wrote S01E01.zh-TW.srt (English: extracted from the video)"),
+    ]
+    assert subtitle_texts(library.movie, "Arrival.en.srt") == ["Hello", "Goodbye"]
+    assert subtitle_texts(library.show, "S01E01.en.srt") == ["Hello", "Goodbye"]
+    assert opensubtitles.searches == [] and opensubtitles.logins == []
+    assert [m for m in messages_of(seen) if m.startswith(SEARCHING)] == [], "the job said it searched nothing"
+    assert len(warnings_about(caplog, "OPENSUBTITLES_USERNAME")) == 1, "every job warned about the same thing"
+
+
+def test_a_job_logs_in_again_when_the_api_refuses_its_login_token(library, make_mkv, opensubtitles):
+    """A token that expired since the last job is fetched again, once, and the download goes through."""
+    a_large_video_with_no_en_srt(library, make_mkv)
+    opensubtitles.token_expired()
 
     queue(library, items=[{"kind": "movie", "id": "m1"}])
     run_all()
 
-    it_fell_back_to_extraction(library)
-    assert opensubtitles.searches == []
+    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt (English: OpenSubtitles hash match)")
+    assert subtitle_texts(library.movie, "Arrival.en.srt") == ["Downloaded hello", "Downloaded goodbye"]
+    assert opensubtitles.logins == [{"username": "test-user", "password": "test-password"}] * 2
+    assert opensubtitles.downloaded == [101, 101], "the refused request was not tried again"
+
+
+def test_a_job_extracts_when_the_api_refuses_the_new_token_too(library, make_mkv, opensubtitles):
+    """A second refusal ends the search: the job extracts, and no job keeps asking for a login."""
+    a_large_video_with_no_en_srt(library, make_mkv)
+    a_second_title_with_no_en_srt(library, make_mkv)
+    opensubtitles.token_expired(refusals=99)
+
+    queue(library, items=[{"kind": "movie", "id": "m1"}, {"kind": "episode", "id": "e1", "show_id": "s1"}])
+    run_all()
+
+    assert finished_jobs(library) == [
+        ("done", "Wrote Arrival.zh-TW.srt (English: extracted from the video)"),
+        ("done", "Wrote S01E01.zh-TW.srt (English: extracted from the video)"),
+    ]
+    assert subtitle_texts(library.movie, "Arrival.en.srt") == ["Hello", "Goodbye"]
+    assert ".partial" not in "".join(folder_view(library.movie)), "the refused download left a partial"
+    assert opensubtitles.downloaded == [101, 101, 101, 101], "a job kept asking for a download"
+    # Two logins for the first job (the download, then the one after the refusal), then one for the
+    # second job, which reuses the token it was given and logs in again once after its own refusal:
+    # a job logs in again at most once.
+    assert opensubtitles.logins == [{"username": "test-user", "password": "test-password"}] * 3
 
 
 def test_a_video_too_small_to_hash_is_matched_by_title_with_no_hash_search(library, make_mkv, opensubtitles):
