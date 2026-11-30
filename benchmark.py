@@ -13,7 +13,8 @@ from pathlib import Path
 
 import pysubs2
 
-from subtitle_files import sidecar_langs, sidecar_named, sidecar_spelling, subtitle_suffix
+from subtitle_files import (language_name, sidecar_langs, sidecar_named, sidecar_spelling,
+                            subtitle_suffix)
 
 
 def candidates(titles, episodes_by_show, source_lang: str, target_lang: str) -> list[dict]:
@@ -138,6 +139,17 @@ def read_pair(video_path: str, source_naming: str, target_naming: str, paragraph
             "coverage": coverage(source, pysubs2.SSAFile.from_string(text), paragraphs, size)}
 
 
+def read_source(video_path: str, source_naming: str):
+    """The case's source subtitle, read from disk now.
+
+    Only the reference is snapshotted at registration, so the source is the one
+    thing a run has to open - in the media pool (GLOSSARY) like every other
+    media-folder read in this module, and through the same bytes-then-decode step
+    the snapshot was taken with, so a run reads a file the way registration read it.
+    """
+    return pysubs2.SSAFile.from_string(_decode(_read_bytes(sidecar_named(video_path, source_naming))))
+
+
 def disk_hash(video_path: str, target_naming: str) -> str | None:
     """What the reference file hashes to now, or None when there is no such file.
 
@@ -229,6 +241,11 @@ def _connect(db_file):
 
 
 def init(db_file):
+    _init_cases(db_file)
+    _init_runs(db_file)
+
+
+def _init_cases(db_file):
     with _connect(db_file) as conn:
         conn.execute("""CREATE TABLE IF NOT EXISTS benchmark_cases (
             id INTEGER PRIMARY KEY, server TEXT NOT NULL, item_id TEXT NOT NULL,
@@ -277,6 +294,19 @@ def cases(db_file) -> list[dict]:
                 conn.execute("SELECT * FROM benchmark_cases ORDER BY id").fetchall()]
 
 
+def case(db_file, case_id) -> dict | None:
+    """One registered case with the reference text it snapshotted, or None when no
+    such case is registered.
+
+    The case list leaves the snapshot's text out - a hundred episodes of subtitle is
+    nobody's page - but a run needs the text itself, and it is the case's own copy
+    that a run is scored against, never the file on disk. So this is the one way
+    into it, and nothing outside this module reads the table."""
+    with _connect(db_file) as conn:
+        row = conn.execute("SELECT * FROM benchmark_cases WHERE id = ?", (case_id,)).fetchone()
+        return {**_case(row), "reference_text": row["reference_text"]} if row else None
+
+
 def remove(db_file, case_id) -> bool:
     """Drop this case and the snapshot it holds. False when no such case is registered.
 
@@ -322,3 +352,179 @@ def _cue_count(text: str) -> int:
         return len(pysubs2.SSAFile.from_string(text))
     except Exception:       # a report field, never a decision: an unparseable snapshot reads as none
         return 0
+
+
+# ================= THE RUN: ITS SAMPLE, ITS PROMPT, ITS RESULTS =================
+
+def sample(source, reference_text: str, paragraphs, size: int = DEFAULT_SAMPLE_SIZE) -> list[dict]:
+    """The paragraphs this run translates: `size` of the source's paragraphs that
+    hold an overlapping reference cue, evenly spaced across the region the reference
+    covers, with the source and reference text of each.
+
+    A paragraph with no reference cue is left out, not sampled and scored against
+    nothing: there is no evidence there. Selection is by position alone, so the same
+    case and the same size always choose the same paragraphs - a repeat run changes
+    the model, never the material.
+
+    This is NOT the coverage sample: that one spans the whole runtime on purpose
+    (see coverage). `reference` is the case's own snapshot text, never the file on
+    disk, so a reference replaced since registration cannot move a score.
+
+    `paragraphs` is the service's paragraph grouping, passed in because it lives in
+    main: there is one notion of a paragraph and a benchmark does not invent another.
+    """
+    reference = pysubs2.SSAFile.from_string(reference_text)
+    covered = [(index, paragraph) for index, paragraph in enumerate(paragraphs(source))
+               if _is_covered(reference, paragraph)]
+    return [{"index": index, "cues": paragraph, "source": _cue_text(sub for _, sub in paragraph),
+             "reference": _cue_text(_overlapping(reference, paragraph))}
+            for index, paragraph in _evenly_spaced(covered, size)]
+
+
+def _overlapping(reference, paragraph):
+    """The reference cues that have something to say about this paragraph: the ones
+    overlapping its span, in their own order.
+
+    Two independently authored subtitles merge and split lines, so one paragraph's
+    reference is whatever the reference says across that span - never one cue
+    matched to one cue."""
+    start, end = paragraph[0][1].start, paragraph[-1][1].end
+    return (cue for cue in reference if cue.start < end and cue.end > start)
+
+
+def _cue_text(cues) -> str:
+    """These cues as one piece of text, one line per cue: what the operator reads in
+    a column, and what a score (issue #66) is taken over."""
+    return "\n".join(cue.plaintext.strip() for cue in cues)
+
+
+# The one prompt a benchmark run sends. Every model it compares is given this exact
+# text - Gemini included, which production cannot do, because production builds
+# Gemini's prompt inline and the local one inside the model client, and neither can
+# name a source language other than English. TranslateGemma is the single exception:
+# its chat template reads a template of its own (translate_gemma), on its own
+# endpoint, so it is measured as it will actually be used.
+#
+# Both languages are named and given their code, because a model that is told only
+# "Traditional Chinese" cannot tell which Chinese is wanted, and the `[ID] text`
+# line contract is production's: the reply parser reads it.
+PROMPT = """You translate {source_name} ({source_lang}) subtitles into {target_name} ({target_lang}).
+
+RULES:
+1. Format MUST be: [ID] Translated Text (e.g. [0] Translated line)
+2. One output line per input line, each keeping its own [ID], in the same order.
+3. Do not merge separate dialogue lines into one, and do not renumber them.
+4. Output ONLY the translated [ID] lines: no explanations, no markdown.
+5. Translate only the INPUT lines. PREVIOUS LINES are context.
+{previous}
+INPUT:
+{batch}"""
+
+
+def prompt(batch_text: str, source_lang: str, target_lang: str, previous_text: str = "") -> str:
+    """The prompt for one paragraph: the `[ID] text` lines to translate, the lines
+    just before them as context, and the two languages of the case.
+
+    The source language is the case's own, which is the whole point: a prompt that
+    says "English" over Japanese dialogue invalidates every figure the run produces."""
+    previous = (f"\nPREVIOUS LINES (context only, do not translate):\n{previous_text}\n"
+                if previous_text else "")
+    return PROMPT.format(source_name=language_name(source_lang), source_lang=source_lang,
+                         target_name=language_name(target_lang), target_lang=target_lang,
+                         previous=previous, batch=batch_text)
+
+
+def batch_text(paragraph: dict) -> str:
+    """One paragraph as the model is given it: the `[ID] text` lines production sends,
+    with the cue ids the reply is read back by."""
+    return "\n".join(f"[{index}] {sub.text}" for index, sub in paragraph["cues"])
+
+
+# ================= STORAGE: THE RUNS AND WHAT THEY FOUND =================
+
+def _init_runs(db_file):
+    with _connect(db_file) as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS benchmark_runs (
+            id INTEGER PRIMARY KEY, created_at REAL NOT NULL, sample_size INTEGER NOT NULL,
+            prompt TEXT NOT NULL, temperature REAL NOT NULL)""")
+        # One row per paragraph a model was given: the material, what came back, and
+        # which model said it. Scores (issue #66) and a comparison across models
+        # (#67) are read off these rows, so neither needs a re-run.
+        conn.execute("""CREATE TABLE IF NOT EXISTS benchmark_results (
+            id INTEGER PRIMARY KEY, run_id INTEGER NOT NULL, case_id INTEGER NOT NULL,
+            backend TEXT NOT NULL, model TEXT NOT NULL, paragraph INTEGER NOT NULL,
+            source_text TEXT NOT NULL, reference_text TEXT NOT NULL, output TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            UNIQUE (run_id, case_id, backend, model, paragraph))""")
+
+
+def start_run(db_file, *, sample_size: int, prompt: str, temperature: float) -> int:
+    """Open a run and answer with its id.
+
+    The prompt and the temperature are stored with the run, not read off the code
+    later: a run from last month was made with the prompt and the temperature of
+    last month, and comparing it against one taken today means knowing that."""
+    with _connect(db_file) as conn:
+        cursor = conn.execute(
+            "INSERT INTO benchmark_runs (created_at, sample_size, prompt, temperature)"
+            " VALUES (?, ?, ?, ?)", (time.time(), sample_size, prompt, temperature))
+        return cursor.lastrowid
+
+
+def add_result(db_file, *, run_id, case_id, backend, model, paragraph,
+               source_text, reference_text, output):
+    """Store what one model said about one paragraph.
+
+    Written as each paragraph comes back rather than at the end, so a run cut short
+    by a restart keeps every paragraph it had already finished. A paragraph answered
+    twice replaces its own row instead of appearing twice."""
+    with _connect(db_file) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO benchmark_results (run_id, case_id, backend, model, paragraph,"
+            " source_text, reference_text, output, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (run_id, case_id, backend, model, paragraph, source_text, reference_text,
+             output, time.time()))
+
+
+def runs(db_file) -> list[dict]:
+    """Every run, newest first, with how many paragraphs it holds."""
+    with _connect(db_file) as conn:
+        return [_run(row) for row in conn.execute(
+            "SELECT runs.*, COUNT(results.id) AS paragraphs FROM benchmark_runs runs"
+            " LEFT JOIN benchmark_results results ON results.run_id = runs.id"
+            " GROUP BY runs.id ORDER BY runs.id DESC").fetchall()]
+
+
+def run(db_file, run_id) -> dict | None:
+    """One run and every paragraph it holds, or None when there is no such run.
+
+    The paragraphs come back in reading order - case, then model, then the
+    paragraph's own place in the subtitle - so source, reference and output line up
+    as the operator reads down them."""
+    with _connect(db_file) as conn:
+        row = conn.execute("SELECT * FROM benchmark_runs WHERE id = ?", (run_id,)).fetchone()
+        if row is None:
+            return None
+        results = conn.execute(
+            "SELECT results.*, cases.title AS case_title FROM benchmark_results results"
+            " LEFT JOIN benchmark_cases cases ON cases.id = results.case_id"
+            " WHERE run_id = ? ORDER BY results.case_id, results.backend, results.model,"
+            " results.paragraph", (run_id,)).fetchall()
+        return {**_run(row), "results": [_result(r) for r in results]}
+
+
+def _run(row) -> dict:
+    record = {"id": row["id"], "created_at": row["created_at"], "sample_size": row["sample_size"],
+              "prompt": row["prompt"], "temperature": row["temperature"]}
+    if "paragraphs" in row.keys():
+        record["paragraphs"] = row["paragraphs"]
+    return record
+
+
+def _result(row) -> dict:
+    """One paragraph of a run, as the operator reads it: the material, the model, and
+    what that model made of it."""
+    return {"case_id": row["case_id"], "case": row["case_title"], "backend": row["backend"],
+            "model": row["model"], "paragraph": row["paragraph"], "source": row["source_text"],
+            "reference": row["reference_text"], "output": row["output"]}

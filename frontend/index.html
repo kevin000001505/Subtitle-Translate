@@ -37,7 +37,7 @@
         <select id="lang"></select>
     </label>
 
-    <label class="field op-translate">
+    <label class="field op-model">
         <span>Model</span>
         <select id="model"></select>
     </label>
@@ -77,6 +77,19 @@
         </div>
         <div id="cases-state" class="state hidden"></div>
         <ol id="cases" class="candidates"></ol>
+        <div class="cases-foot">
+            <label class="field">
+                <span>Paragraphs</span>
+                <input type="number" id="sample-size" min="1" max="500" value="30">
+            </label>
+            <span id="case-selection" class="muted">No test case selected</span>
+            <button id="run-benchmark" class="primary" disabled>Benchmark</button>
+        </div>
+        <div class="cases-head">
+            <h2>Runs</h2>
+        </div>
+        <div id="runs-state" class="state hidden"></div>
+        <ol id="runs" class="candidates"></ol>
     </div>
 </main>
 
@@ -101,6 +114,20 @@
     <div id="show-seasons" class="seasons"></div>
     <div class="show-foot">
         <button id="show-apply" class="primary">Done</button>
+    </div>
+</dialog>
+
+<dialog id="run-dialog" class="show-dialog">
+    <form method="dialog" class="show-head">
+        <div>
+            <h2 id="run-title"></h2>
+            <p id="run-meta" class="muted"></p>
+        </div>
+        <button class="close" aria-label="Close">✕</button>
+    </form>
+    <div id="run-rows" class="run-rows"></div>
+    <div class="show-foot">
+        <button id="run-done" class="primary">Done</button>
     </div>
 </dialog>
 

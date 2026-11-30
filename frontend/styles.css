@@ -248,3 +248,44 @@ main { padding: 20px 24px; }
     background: rgba(239, 68, 68, 0.16);
     color: var(--failed);
 }
+
+/* The Benchmark tab's own run control, under the test cases, and the list of runs
+   it has made. The grid's run row belongs to Translate and Sync: a benchmark run
+   takes registered cases, not posters. */
+.cases-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    margin: 12px 0 4px;
+}
+
+.cases-foot .field { margin: 0; }
+.cases-foot #sample-size { width: 72px; }
+.cases-foot #case-selection { margin-left: auto; }
+
+/* One paragraph of a run: source, reference and the model's output side by side,
+   because a figure is not always enough to judge a translation by. */
+.run-rows { padding: 8px 18px 18px; overflow: auto; max-height: 56vh; }
+
+.run-row {
+    padding: 8px 0;
+    border-bottom: 1px solid var(--line);
+}
+
+.run-row-head { font-size: 0.8rem; margin-bottom: 4px; }
+
+.run-texts {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 12px;
+    font-size: 0.9rem;
+}
+
+.run-text-head { font-size: 0.75rem; text-transform: uppercase; letter-spacing: .04em; }
+
+.run-text > div { white-space: pre-wrap; }
+
+@media (max-width: 640px) {
+    .run-texts { grid-template-columns: 1fr; }
+}

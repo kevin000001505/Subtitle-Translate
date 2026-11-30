@@ -25,11 +25,11 @@ import jobs
 import benchmark
 from media_servers import MediaServerError, configured_servers
 from subtitle_fetch import OpenSubtitlesClient, OpenSubtitlesError
-from translate_gemma import (TRANSLATE_GEMMA_MODEL, TranslateGemmaClient, list_models,
-                             models_url as llama_swap_models_url)
+from translate_gemma import (TEMPERATURE, TRANSLATE_GEMMA_MODEL, TranslateGemmaClient, list_models,
+                             models_url as llama_swap_models_url, uses_translategemma_prompt)
 from subtitle_files import (DEFAULT_TARGET_LANG, LANGUAGES, SOURCE_LANG, canonical_lang, is_source_subtitle,
-                            is_video_file, output_subtitle_path, partial_subtitle_path, sidecar_subtitle_path,
-                            strip_source_suffix)
+                            is_video_file, output_subtitle_path, partial_subtitle_path, sidecar_named,
+                            sidecar_subtitle_path, strip_source_suffix)
 
 try:
     from google import genai
@@ -903,10 +903,16 @@ def parse_gemini_response(response_text):
         updates[sub_id] = text
     return updates
 
-async def generate_with_gemini(prompt, model, index):
+async def generate_with_gemini(prompt, model, index, temperature=None):
+    """Ask Gemini for one chunk. `temperature` names the sampling temperature when
+    the caller has one to hold to - a benchmark run records the temperature it used
+    (issue #65), so it cannot leave Gemini on a default of its own while the local
+    models run at 0.2. A translate job names none and gets the API's."""
+    config = {"temperature": temperature} if temperature is not None else None
     for attempt in range(3):
         try:
-            response = await client.aio.models.generate_content(model=model, contents=prompt)
+            response = await client.aio.models.generate_content(model=model, contents=prompt,
+                                                                config=config)
             log_api_call()
             return response.text
         except Exception as e:
@@ -1378,7 +1384,78 @@ async def run_sync_job(job, report) -> tuple[str, str]:
     return "done", f"Synced against the {'English subtitle' if method == 'srt' else 'audio'}"
 
 
-JOB_RUNNERS = {"translate": run_translate_job, "sync": run_sync_job}
+async def run_benchmark_job(job, report) -> tuple[str, str]:
+    """Translate this case's sample with one model and store what came back, one
+    paragraph at a time.
+
+    No subtitle file is written anywhere: the output goes into the run's own rows.
+    That is the whole point of a benchmark run - it cannot overwrite the reference
+    it depends on, and with no file and no badge op (jobs: badge_targets) it leaves
+    every badge exactly as it was.
+
+    Each paragraph is stored as it comes back rather than all of them at the end, so
+    a run cut short by a restart keeps the paragraphs it had already finished and
+    only the unfinished row is marked."""
+    params = job["params"]
+    case = benchmark.case(DB_FILE, params["case"])
+    if case is None:
+        return "failed", "This test case has been removed"
+    try:
+        source = await in_media_pool(benchmark.read_source, case["video_path"], case["source_naming"])
+    except Exception as e:
+        logger.warning(f"BENCHMARK {case['title']}: {e}")
+        source_path = sidecar_named(case["video_path"], case["source_naming"])
+        return "failed", f"Could not read {os.path.basename(source_path)}"
+    sampled = benchmark.sample(source, case["reference_text"], get_smart_chunks, params["size"])
+    if not sampled:
+        return "failed", "No paragraph of this case has a reference cue to score against"
+    for done, paragraph in enumerate(sampled, start=1):
+        reply = await _benchmark_reply(job, case, source, paragraph)
+        benchmark.add_result(DB_FILE, run_id=params["run"], case_id=case["id"],
+                             backend=job["backend"], model=job["model"],
+                             paragraph=paragraph["index"], source_text=paragraph["source"],
+                             reference_text=paragraph["reference"],
+                             output=_paragraph_output(paragraph, reply))
+        report(done / len(sampled))
+    return "done", f"{len(sampled)} paragraphs with {job['model']}"
+
+
+async def _benchmark_reply(job, case, source, paragraph) -> str | None:
+    """Send one paragraph to one model and answer with its reply, or None.
+
+    Every model is sent the benchmark's own prompt, Gemini included: what differs
+    per backend is only how it is sent. Production cannot do this, which is why the
+    prompt is assembled here - it builds Gemini's prompt inline and the local one
+    inside the model client, and neither can name a source language other than
+    English.
+
+    TranslateGemma is the one exception, and keeps the template its chat format
+    requires on its own endpoint: handed this prompt, its template could not read
+    it, and it would be measured as it will never be used."""
+    batch = benchmark.batch_text(paragraph)
+    previous = context_before(source, paragraph["cues"])
+    if job["backend"] == "llama-swap" and uses_translategemma_prompt(job["model"]):
+        return await translate_gemma_client.translate(batch, "", job["model"], case["target_lang"],
+                                                      previous, case["source_lang"])
+    prompt = benchmark.prompt(batch, case["source_lang"], case["target_lang"], previous)
+    if job["backend"] == "gemini":
+        return await generate_with_gemini(prompt, job["model"], paragraph["index"],
+                                          temperature=TEMPERATURE)
+    return await translate_gemma_client.send_prompt(prompt, job["model"])
+
+
+def _paragraph_output(paragraph, reply) -> str:
+    """What one model said about one paragraph: the lines of its own cues, in order.
+
+    A reply may answer the context lines sent with the request too, as a real model
+    does, and those belong to another paragraph: only the ids this paragraph was
+    asked about are kept, the rule a translate job already applies."""
+    translated = parse_gemini_response(reply or "")
+    return "\n".join(translated[index] for index, _ in paragraph["cues"] if translated.get(index))
+
+
+JOB_RUNNERS = {"translate": run_translate_job, "sync": run_sync_job,
+               "benchmark": run_benchmark_job}
 
 
 async def run_next_job() -> bool:
@@ -1406,7 +1483,11 @@ async def run_next_job() -> bool:
     # media folder. Either way the file may be new to the media server, so the item
     # needs the refresh that keeps a badge true after the queue clears its finished
     # jobs. A sync job that skipped changed nothing, so it asks for none.
-    needs_rescan = status == "done" or (status == "skipped" and job["op"] == "translate")
+    # A benchmark run writes no file at all, so it asks for no rescan either: there
+    # is nothing new beside the video and no badge that could answer differently.
+    wrote_a_file = job["op"] in ("translate", "sync")
+    needs_rescan = wrote_a_file and (status == "done" or
+                                     (status == "skipped" and job["op"] == "translate"))
     if needs_rescan and server and job["item_id"]:
         try:
             await in_lookup_pool(server.refresh, job["item_id"])
@@ -1683,6 +1764,70 @@ def remove_benchmark_case(case_id: int):
     if not benchmark.remove(DB_FILE, case_id):
         raise HTTPException(404, f"No benchmark case {case_id}")
     return {"removed": case_id}
+
+
+class RunModel(BaseModel):
+    """One model a run sends to, as the Model picker names it: the backend that
+    serves it and that backend's model id."""
+    backend: Literal["llama-swap", "gemini"]
+    model: str = Field(min_length=1)
+
+
+class RunRequest(BaseModel):
+    """What the operator asked to run: which registered cases, with which models, at
+    what sample size."""
+    cases: list[int] = Field(min_length=1)
+    models: list[RunModel] = Field(min_length=1)
+    size: int = Field(default=benchmark.DEFAULT_SAMPLE_SIZE, ge=1, le=500)
+
+
+@app.post("/benchmark/runs")
+async def start_benchmark_run(req: RunRequest):
+    """Start a run: one job per case and model, queued behind whatever else the queue
+    holds.
+
+    The run itself is only a record - the prompt and temperature it was made with,
+    and the sample size every one of its jobs reads. The work happens in the job
+    queue, which is where restart recovery, progress and the jobs panel already are,
+    and why a benchmark run delays translate jobs (ADR 0001: one at a time)."""
+    chosen = []
+    for case_id in req.cases:
+        case = benchmark.case(DB_FILE, case_id)
+        if case is None:
+            raise HTTPException(404, f"No benchmark case {case_id}")
+        chosen.append(case)
+    if any(model.backend == "gemini" for model in req.models) and client is None:
+        raise HTTPException(400, "Gemini is not configured (GEMINI_API_KEY is empty)")
+    run_id = benchmark.start_run(DB_FILE, sample_size=req.size, prompt=benchmark.PROMPT,
+                                 temperature=TEMPERATURE)
+    queued = 0
+    for case in chosen:
+        for model in req.models:
+            _, is_new = jobs.add(DB_FILE, op="benchmark", video_path=case["video_path"],
+                                 target_lang=case["target_lang"], title=case["title"],
+                                 server=case["server"], item_id=case["item_id"],
+                                 backend=model.backend, model=model.model,
+                                 params={"run": run_id, "case": case["id"], "size": req.size})
+            queued += is_new
+    job_wakeup.set()
+    return {"run": run_id, "queued": queued, "size": req.size}
+
+
+@app.get("/benchmark/runs")
+def list_benchmark_runs():
+    """Every run, newest first: when it was made, the sample size, the prompt and
+    temperature it used, and how many paragraphs it holds."""
+    return {"runs": benchmark.runs(DB_FILE)}
+
+
+@app.get("/benchmark/runs/{run_id}")
+def benchmark_run(run_id: int):
+    """One run with every paragraph it holds: source, reference and the model's
+    output, side by side, so the operator can judge quality where a figure cannot."""
+    record = benchmark.run(DB_FILE, run_id)
+    if record is None:
+        raise HTTPException(404, f"No benchmark run {run_id}")
+    return record
 
 
 @app.get("/library/{server_name}")

@@ -133,17 +133,24 @@ class FakeLlamaSwap:
 
 
 class FakeGemini:
-    """Stands in for google-genai's async client: client.aio.models.generate_content."""
+    """Stands in for google-genai's async client: client.aio.models.generate_content.
+
+    `configs` holds the generation config of each call, which is where a caller that
+    holds Gemini to a temperature puts it (a benchmark run records the temperature it
+    used, so it cannot leave Gemini sampling at a default of its own). A translate
+    job names none and the config is None, as the real client's default is."""
 
     def __init__(self):
         self.prompts = []
         self.models_used = []
+        self.configs = []
         self.aio = self
         self.models = self
 
-    async def generate_content(self, model, contents):
+    async def generate_content(self, model, contents, config=None):
         self.prompts.append(contents)
         self.models_used.append(model)
+        self.configs.append(config)
         body = contents.split("INPUT:", 1)[1]
         reply = "\n".join(f"[{i}] gemini: {t}" for i, t in _LINE_RE.findall(body))
 

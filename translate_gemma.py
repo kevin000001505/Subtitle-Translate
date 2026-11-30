@@ -16,6 +16,12 @@ TRANSLATE_GEMMA_API_KEY = os.getenv("TRANSLATE_GEMMA_API_KEY", "random_key")
 
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
 
+# What every request this service sends asks of a model. A benchmark run records the
+# temperature it used (issue #65) and must record this one: the figures come from
+# sampled output, so two models a hair apart are not ranked by it.
+TEMPERATURE = 0.2
+MAX_TOKENS = 4096
+
 
 def uses_translategemma_prompt(model: str) -> bool:
     """TranslateGemma gets its own fixed prompt (translategemma_prompt); every
@@ -115,8 +121,8 @@ class TranslateGemmaClient:
             payload = {
                 "model": model,
                 "prompt": translategemma_prompt(text, source_lang, target_lang),
-                "temperature": 0.2,
-                "max_tokens": 4096,
+                "temperature": TEMPERATURE,
+                "max_tokens": MAX_TOKENS,
                 "stop": ["<end_of_turn>"],
             }
         else:
@@ -144,12 +150,33 @@ class TranslateGemmaClient:
                         f"({target_lang}).\n\n{instructions}")},
                     {"role": "user", "content": f"{previous}INPUT:\n{batch_text}"},
                 ],
-                "temperature": 0.2,
-                "max_tokens": 4096,
+                "temperature": TEMPERATURE,
+                "max_tokens": MAX_TOKENS,
                 # Qwen-style models think aloud unless told not to.
                 "chat_template_kwargs": {"enable_thinking": False},
             }
 
+        return await self._post(url, payload)
+
+    async def send_prompt(self, prompt: str, model: str) -> str | None:
+        """Send a ready-made prompt to a chat model and return its reply.
+
+        A benchmark run assembles one prompt for every model it compares (issue #65)
+        and needs that exact text sent; translate() builds a prompt of its own
+        instead, so it cannot carry one. The prompt goes as the whole of a single
+        user message, so what the model reads is the prompt and nothing else."""
+        return await self._post(f"{self.base_url}/v1/chat/completions", {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": TEMPERATURE,
+            "max_tokens": MAX_TOKENS,
+            # Qwen-style models think aloud unless told not to.
+            "chat_template_kwargs": {"enable_thinking": False},
+        })
+
+    async def _post(self, url: str, payload: dict) -> str | None:
+        """Ask llama-swap once, retrying twice, and answer with the reply text or
+        None. A reasoning model's <think> block is dropped."""
         for attempt in range(3):
             try:
                 # Rate limiting — serialize the pre-call wait across coroutines
