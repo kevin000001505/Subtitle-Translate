@@ -13,15 +13,20 @@ from dataclasses import dataclass
 ACTIVE = ("queued", "running")
 _ACTIVE_SQL = f"status IN {ACTIVE}"
 _TRANSLATED_STATUSES = ("done", "skipped")
+# The ops a badge reads: the ones that write or rewrite the sidecar a badge answers
+# for. An op that is not real subtitle work - a benchmark run, say - says nothing
+# about a title's subtitles, so it leaves every badge exactly as it was.
+_BADGE_OPS = ("translate", "sync")
 
 
 @dataclass(frozen=True)
 class BadgeTargets:
     """What the job queue answers for a badge, as data: (video_path, target_lang) sets.
 
-    active - a job queued or running for that title and language: the badge answers
-    running. translated - a translate job that finished for it: the badge answers
-    done, before the media server has rescanned the item. A badge takes this one
+    active - a translate or sync job queued or running for that title and language:
+    the badge answers running, and a job for any other op is not in it. translated -
+    a translate job that finished for it: the badge answers done, before the media
+    server has rescanned the item. A badge takes this one
     value, so the two sets cannot be swapped or reach the rule apart."""
     active: set[tuple[str, str]]
     translated: set[tuple[str, str]]
@@ -34,6 +39,10 @@ _COLUMNS = ("id", "op", "server", "item_id", "title", "video_path", "target_lang
 def _connect(db_file):
     conn = sqlite3.connect(db_file, timeout=10)
     conn.row_factory = sqlite3.Row
+    # WAL, per ADR 0001: a page reads the queue while the job runner writes to it,
+    # and the mode is a property of the file, so every connection to this database
+    # gets it - including the ones the legacy queue opens for itself.
+    conn.execute("PRAGMA journal_mode=WAL")
     return conn
 
 
@@ -143,13 +152,14 @@ def badge_targets(db_file) -> BadgeTargets:
     title is translated, even while the media server still lists its old view of
     the item. Only a translate job counts, and only one that translated: a
     finished sync job changed a subtitle that was already there, and a failed job
-    saved nothing."""
+    saved nothing. Only a job that works on subtitles counts as active either: a
+    queued or running job for any other op leaves every badge as it was."""
     with _connect(db_file) as conn:
         rows = conn.execute("SELECT video_path, target_lang, op, status FROM jobs").fetchall()
     active, translated = set(), set()
     for r in rows:
         pair = (r["video_path"], r["target_lang"])
-        if r["status"] in ACTIVE:
+        if r["op"] in _BADGE_OPS and r["status"] in ACTIVE:
             active.add(pair)
         elif r["op"] == "translate" and r["status"] in _TRANSLATED_STATUSES:
             translated.add(pair)
