@@ -43,3 +43,11 @@ _Avoid_: media-side subtitle (for the file itself), Jellyfin subtitle, embedded 
 **Badge**:
 The one mark a title carries on a library page or a show page; the API names this field `status`. `done` when a **listed sidecar** for the chosen language exists, or when the **job queue** holds a translate job that finished for that title and language — the media server has not listed the sidecar that job wrote yet. `running` when the **job queue** holds a queued or running job for that title and language, `missing` when the title has a reachable file and neither is true, `unmapped` when the media server reports a file no path map rule reaches, and `unavailable` when the title has no file at all. Only a translate job answers done: a finished shift or sync job changed a subtitle that was already there, and a failed job saved nothing. The library pages and a show page answer their badges from the media server's listings and the job queue, and open no file in the **media folder**. A show carries its own badge, rolled up from its episodes': `running` when any episode is running, otherwise `done` when every available episode is done, `partial` when some are, `missing` when none are, and `unmapped` or `unavailable` when no episode is available. An episode is available when it has a file a job could use.
 _Avoid_: status icon, marker, translation state
+
+**Paragraph**:
+A run of subtitle cues with no pause longer than `PARAGRAPH_GAP_MS` between them: one exchange of dialogue. A translate job sends one request per paragraph, so a conversation is translated whole. Only a paragraph longer than `PARAGRAPH_MAX_CHARS` is cut, at its longest pause; the code calls each request's cues a chunk.
+_Avoid_: batch, block
+
+**Context lines**:
+The `CONTEXT_LINES` English cues just before a paragraph, sent with it so its first line is not translated blind. They are English only, never earlier translations, so every paragraph's request can run at the same time. Whatever the model returns for them is dropped.
+_Avoid_: lead-in, history

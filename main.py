@@ -90,9 +90,16 @@ TIME_OFFSET_MS = -500
 # LIMITS
 DAILY_LIMIT = 9500  
 LIMIT_HEADROOM = 100   # queued Gemini work starts only while more calls than this remain
-GAP_THRESHOLD_MS = 2000
+# A pause longer than this between two cues ends a paragraph: one
+# exchange of dialogue, translated together in one request.
+GAP_THRESHOLD_MS = int(os.getenv("PARAGRAPH_GAP_MS", "2000"))
 ECHO_MIN_CUES = 3      # unchanged lines needed before a partly unchanged file counts as echoed
-MAX_CHUNK_DURATION_MS = 120000 
+# A paragraph longer than this (English characters) is cut at its longest
+# pause, so one request fits the model's context (llama-server -c / --parallel).
+MAX_CHUNK_CHARS = int(os.getenv("PARAGRAPH_MAX_CHARS", "4000"))
+# English cues before a paragraph sent with it as context, so its first line
+# is not translated blind. Their translations are dropped.
+CONTEXT_LINES = int(os.getenv("CONTEXT_LINES", "4"))
 DB_FILE = "/app/data/queue.db"
 
 # SPEED SETTINGS
@@ -335,22 +342,41 @@ def get_history(limit: int = 200):
     return [{"path": r[0], "operation": r[1], "timestamp": r[2]} for r in rows]
 
 def get_smart_chunks(subs):
-    chunks = []
-    current_chunk = []
+    """Split the cues into paragraphs: runs of cues with no pause longer than
+    GAP_THRESHOLD_MS. Each paragraph is one chunk, so a conversation is
+    translated whole. Only a paragraph over MAX_CHUNK_CHARS is cut, at its
+    longest pause."""
+    paragraphs = []
     for i, sub in enumerate(subs):
-        if not current_chunk:
-            current_chunk.append((i, sub))
-            continue
-        prev_sub = current_chunk[-1][1]
-        time_gap = sub.start - prev_sub.end
-        chunk_duration = sub.end - current_chunk[0][1].start
-        if time_gap > GAP_THRESHOLD_MS or chunk_duration > MAX_CHUNK_DURATION_MS:
-            chunks.append(current_chunk)
-            current_chunk = []
-        current_chunk.append((i, sub))
-    if current_chunk:
-        chunks.append(current_chunk)
-    return chunks
+        if paragraphs and sub.start - paragraphs[-1][-1][1].end <= GAP_THRESHOLD_MS:
+            paragraphs[-1].append((i, sub))
+        else:
+            paragraphs.append([(i, sub)])
+    return [piece for paragraph in paragraphs for piece in _fit_chunk(paragraph)]
+
+
+def _chunk_chars(cues):
+    return sum(len(sub.text) + 1 for _, sub in cues)
+
+
+def _fit_chunk(cues):
+    """Cut cues at their longest pause (the one nearest the middle on a tie)
+    until every piece fits MAX_CHUNK_CHARS."""
+    if len(cues) < 2 or _chunk_chars(cues) <= MAX_CHUNK_CHARS:
+        return [cues]
+    middle = len(cues) / 2
+    cut = max(range(1, len(cues)),
+              key=lambda k: (cues[k][1].start - cues[k - 1][1].end, -abs(k - middle)))
+    return _fit_chunk(cues[:cut]) + _fit_chunk(cues[cut:])
+
+
+def context_before(subs, chunk):
+    """The `[ID] text` lines of the CONTEXT_LINES cues with visible text just
+    before chunk, oldest first."""
+    first = chunk[0][0]
+    earlier = [(i, subs[i]) for i in range(first - 1, -1, -1) if subs[i].plaintext.strip()]
+    return "\n".join(f"[{i}] {sub.text}" for i, sub in reversed(earlier[:CONTEXT_LINES]))
+
 
 # ================= MKV SUBTITLE EXTRACTION =================
 
@@ -516,19 +542,23 @@ async def generate_with_gemini(prompt, model, index):
                 return None
             await asyncio.sleep((attempt + 1) * 2)
 
-async def generate_with_llama_swap(batch_text, context_text, model, target_lang):
+async def generate_with_llama_swap(batch_text, context_text, model, target_lang, previous_text=""):
     for attempt in range(3):
-        result_text = await translate_gemma_client.translate(batch_text, context_text, model, target_lang)
+        result_text = await translate_gemma_client.translate(batch_text, context_text, model, target_lang,
+                                                             previous_text)
         if result_text is not None:
             return result_text
         if attempt < 2:
             await asyncio.sleep((attempt + 1) * 2)
     return None
 
-async def process_single_chunk(index, batch, context_text, total_chunks, progress_counter, translator, target_lang):
+async def process_single_chunk(index, batch, context_text, total_chunks, progress_counter, translator, target_lang,
+                               previous_text=""):
     async with sem: 
         batch_text = "\n".join([f"[{idx}] {sub.text}" for idx, sub in batch])
-        
+        previous = (f"PREVIOUS LINES (context only, do not translate):\n{previous_text}\n\n"
+                    if previous_text else "")
+
         prompt = f"""
         CONTEXT: The movie is about: {context_text[:2000]}...
         TASK: Translate to {target_lang}.
@@ -538,14 +568,15 @@ async def process_single_chunk(index, batch, context_text, total_chunks, progres
         2. If the original has multiple lines (e.g., two speakers), your output MUST have multiple lines too.
         3. Do not merge separate dialogue lines into one.
         
-        INPUT:
+        {previous}INPUT:
         {batch_text}
         """
 
         if translator.backend == "gemini":
             result_text = await generate_with_gemini(prompt, translator.model, index)
         else:
-            result_text = await generate_with_llama_swap(batch_text, context_text, translator.model, target_lang)
+            result_text = await generate_with_llama_swap(batch_text, context_text, translator.model, target_lang,
+                                                         previous_text)
             if result_text is None:
                 if not (translator.gemini_fallback and client is not None):
                     logger.error(f"Failed chunk {index}: {translator.model} returned nothing")
@@ -609,7 +640,8 @@ async def translate_single_subtitle(en_sub_path: str, translator: Translator | N
     progress_counter = {'completed': 0, 'report': progress}
     
     for i, batch in enumerate(chunks):
-        task = process_single_chunk(i, batch, full_text_preview, total_chunks, progress_counter, translator, target_lang)
+        task = process_single_chunk(i, batch, full_text_preview, total_chunks, progress_counter, translator, target_lang,
+                                    context_before(subs, batch))
         tasks.append(task)
 
     results = await asyncio.gather(*tasks)
