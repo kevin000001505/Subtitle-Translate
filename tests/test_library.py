@@ -236,14 +236,14 @@ def test_a_translate_job_that_skipped_an_existing_sidecar_marks_the_movie_done(l
 
 def test_a_finished_translate_job_counts_on_the_show_card_and_the_show_page(library):
     """The episode's job finished, and Jellyfin has not rescanned it: neither listing
-    names a zh-TW sidecar for that episode. The file the job wrote is removed from
-    the media folder, so the job queue is the only evidence left, and both pages
-    answer from it: the card counts 1 of 2 episodes done, and the show page reads the
-    episode done. Clearing the finished jobs ends that record, and both pages answer
-    missing again."""
+    names a zh-TW sidecar for that episode. The sidecar the job wrote is removed from
+    the media folder, so nothing but the job queue can answer done. Both pages answer
+    from it: the card counts 1 of 2 episodes done, and the show page reads that episode
+    done. Clearing the finished jobs ends the record, and both pages answer missing
+    again."""
     queue(library, items=[{"kind": "episode", "id": "e1", "show_id": "s1"}])
     run_all()
-    (library.show / "S01E01.zh-TW.srt").unlink()
+    (library.show / "S01E01.zh-TW.srt").unlink()      # nothing but the job queue can answer done
 
     assert statuses(library)["Severance"] == ("partial", 1, 2)
     assert show_page(library) == {"e1": "done", "e2": "missing", "e3": "unavailable"}
@@ -273,9 +273,10 @@ def test_a_queued_or_running_job_shows_running_ahead_of_a_finished_one(library):
 
 
 def test_only_translate_jobs_mark_a_badge_done(library, monkeypatch):
-    """A shift job and a sync job that finished act on the same video and language a
-    translate job would, and neither translated anything: the badge stays missing
-    while Jellyfin lists no such sidecar."""
+    """A finished shift job and a finished sync job act on the same video and language
+    as a translate job would, and neither translated anything. The sidecar is on the
+    media folder, but the library page reads the listing, which names no ja sidecar,
+    and these jobs are not translations: the badge stays missing."""
     monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", ""))
     (library.movie / "Arrival.ja.srt").write_text(SAMPLE_SRT)
 

@@ -126,8 +126,8 @@ def finished_translate_targets(db_file) -> set[tuple[str, str]]:
     A translate job that finished wrote its sidecar; one that skipped found a
     sidecar already there. Either way the title is translated, even while the media
     server still lists its old view of the item. Only a translate job counts: a
-    finished shift or sync job changed a subtitle that was already there, it did not
-    translate anything."""
+    finished shift or sync job changed a subtitle that was already there and
+    translated nothing."""
     with _connect(db_file) as conn:
         rows = conn.execute("SELECT video_path, target_lang FROM jobs"
                             " WHERE op = 'translate' AND status IN ('done', 'skipped')").fetchall()
