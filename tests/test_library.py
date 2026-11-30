@@ -71,6 +71,53 @@ def test_badges_follow_the_files_and_the_language(library):
     assert statuses(library, "ja")["Arrival"][0] == "missing"
 
 
+def episodes_outside_the_path_map():
+    """The Severance episodes, their files moved outside JELLYFIN_PATH_MAP."""
+    from conftest import JELLYFIN_EPISODES
+    return {"Items": [dict(e, Path=e["Path"].replace("/data/media", "/data/JellyBridge"))
+                      for e in JELLYFIN_EPISODES["Items"] if "Path" in e]}
+
+
+def test_a_show_card_counts_its_episodes_and_prefers_running(library):
+    """A queued episode makes the show card running, and the card still counts
+    what it can use: S01E01 is translated, S01E02 is queued, the virtual episode
+    is not counted at all."""
+    (library.show / "S01E01.zh-TW.srt").write_text(SAMPLE_SRT)
+    queue(library, items=[{"kind": "episode", "id": "e2", "show_id": "s1"}])
+
+    assert statuses(library)["Severance"] == ("running", 1, 2)
+
+
+def test_a_show_card_is_done_when_every_episode_it_can_use_is_done(library):
+    """The unavailable episode keeps the count at 2 of 2."""
+    (library.show / "S01E01.zh-TW.srt").write_text(SAMPLE_SRT)
+    (library.show / "S01E02.zh-TW.srt").write_text(SAMPLE_SRT)
+
+    assert statuses(library)["Severance"] == ("done", 2, 2)
+
+
+def test_a_show_card_names_a_server_path_when_it_is_unmapped(library):
+    """Every Severance episode sits outside the path map: the card is unmapped
+    and names one episode's server path, as the movie card does."""
+    library.http.episode_items = episodes_outside_the_path_map()
+
+    titles = {t["name"]: t for t in library.client.get("/library/jellyfin").json()["titles"]}
+
+    assert titles["Severance"]["status"] == "unmapped"
+    assert titles["Severance"]["server_path"] == "/data/JellyBridge/TV/Severance/S01E01.mkv"
+
+
+def test_a_show_whose_episodes_have_no_files_is_unavailable(library):
+    """Only a virtual episode is left in the Shows library: no file to
+    translate, so the card is unavailable and counts nothing."""
+    library.http.episode_items = {"Items": [
+        {"Id": "e3", "Name": "Unaired", "Type": "Episode", "SeriesId": "s1",
+         "ParentIndexNumber": 2, "IndexNumber": 1, "LocationType": "Virtual",
+         "ParentId": "lib-shows"}]}
+
+    assert statuses(library)["Severance"] == ("unavailable", 0, 0)
+
+
 def test_posters_come_through_the_backend_without_the_key(library):
     response = library.client.get("/poster/jellyfin/m1")
 
