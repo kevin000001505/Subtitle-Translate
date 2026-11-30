@@ -17,9 +17,12 @@
 // 1. CONFIG & STATE ────────────────────────────────────────────
 const API_BASE = '/api';
 
+// The ops the toolbar offers: the label on its button, and the one line it adds to
+// a job row. A job row whose op is not in this table is history: see renderJobs.
+const SYNC_REFERENCE = { auto: 'the best reference', srt: 'the English subtitle', audio: 'the audio' };
 const OPS = {
-    translate: { label: 'Translate' },
-    sync:      { label: 'Sync' },
+    translate: { label: 'Translate', meta: (j) => `to ${j.target_lang} with ${j.model}` },
+    sync: { label: 'Sync', meta: (j) => `${j.target_lang} against ${SYNC_REFERENCE[j.params.priority] || j.params.priority}` },
 };
 
 const STATUS_LABEL = {
@@ -413,7 +416,6 @@ async function refreshJobs() {
 
 function renderJobs(list, active) {
     const badge = $('jobs-badge');
-    const refs = { auto: 'the best reference', srt: 'the English subtitle', audio: 'the audio' };
     badge.textContent = active;
     badge.classList.toggle('hidden', !active);
     const ol = $('jobs-list');
@@ -423,12 +425,11 @@ function renderJobs(list, active) {
         return;
     }
     for (const j of list) {
-        // One line per job says what its op did. An op this version does not know -
-        // a shift job the user finished before Shift timing went - shows as plain
+        // A known op adds its own line. An op this version does not know - a shift
+        // job the user finished before Shift timing went - shows as plain
         // "<op> <lang>" text, so the old row still reads.
-        const meta = j.op === 'translate' ? `  ${OPS.translate.label} to ${j.target_lang} with ${j.model}`
-                   : j.op === 'sync' ? `  ${OPS.sync.label} ${j.target_lang} against ${refs[j.params.priority] || j.params.priority}`
-                   : `  ${j.op} ${j.target_lang}`;
+        const known = OPS[j.op];
+        const meta = known ? `  ${known.label} ${known.meta(j)}` : `  ${j.op} ${j.target_lang}`;
         const li = el('li', { className: 'job' },
             el('div', {}, el('span', { className: 'job-title', textContent: j.title || j.video_path }),
                 el('span', { className: 'job-meta', textContent: meta })),
