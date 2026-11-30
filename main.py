@@ -850,10 +850,8 @@ def _shift_subtitle_files(targets: list[str], offset_ms: int) -> tuple[list[str]
 
 @app.post("/shift")
 async def shift_subtitle(req: ShiftRequest):
-    # A legacy request waits as long as the media folder takes, and only it
-    # waits: it keeps its usual answer, and the endpoints a browser needs stay
-    # free. See media_folder_or_503 for the one page that must answer in
-    # bounded time.
+    # A legacy request waits as long as the media folder takes, and only it waits:
+    # it keeps its usual answer, and the endpoints a browser needs stay free.
     targets = await in_media_pool(_shift_targets, req.path, req.target_lang)
     if targets is None:
         return {"status": "error", "message": "Path not found"}
@@ -940,16 +938,13 @@ POSTER_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="poster")
 # wait forever, it never fails by itself, and the thread waiting there cannot
 # be cancelled. It gets its own pool, so a stuck folder cannot take the lookup,
 # model and poster pools with it. A job or a legacy request waits for the folder
-# as long as it takes, in a thread no other request depends on; only the show
-# page waits here, and only MEDIA_FOLDER_TIMEOUT_SECONDS (set it in .env, see
-# .env.example), then answers 503 naming that folder. The library page asks this
-# pool for nothing: its badges come from the media server's own listings.
-# A check that waits holds one media worker until the folder answers, so at most
-# MEDIA_POOL_WORKERS of them wait at once; the lookup, model and poster pools,
-# and the event loop, stay free whatever the media folder does.
+# as long as it takes, in a thread no other request depends on. No page waits
+# here: the library pages and a show page answer their badges out of the media
+# server's own listings, so a stalled media folder can hold no page.
+# At most MEDIA_POOL_WORKERS checks wait there at once; the lookup, model and
+# poster pools, and the event loop, stay free whatever the media folder does.
 MEDIA_POOL_WORKERS = 8
 MEDIA_POOL = ThreadPoolExecutor(max_workers=MEDIA_POOL_WORKERS, thread_name_prefix="media")
-MEDIA_FOLDER_TIMEOUT_SECONDS = float(os.getenv("MEDIA_FOLDER_TIMEOUT_SECONDS", "20"))
 GEMINI_RETRY_SECONDS = 600
 _gemini_blocked_until = 0.0
 
@@ -966,27 +961,10 @@ async def in_media_pool(fn, *args, **kwargs):
     """Media-folder work a job or a legacy request waits for as long as the
     media folder takes.
 
-    It runs in a thread, so a folder that answers slowly never holds the event
-    loop the requests are served on. A page that must answer a browser in a
-    bounded time uses media_folder_or_503 instead."""
+    It runs in a thread, so a folder that answers slowly never holds the event loop
+    the requests are served on. No page calls this: a badge comes from a media
+    server's listings."""
     return await run_in(MEDIA_POOL, fn, *args, **kwargs)
-
-
-async def media_folder_or_503(folder: str, fn, *args, **kwargs):
-    """Media-folder work for a page that must answer a browser, with a deadline.
-
-    Only the show page uses it: the library page answers its badges out of the
-    media server's listings, and asks the media pool for nothing. Past the
-    deadline the page answers 503 naming the media folder, and the warning says
-    which folder gave no answer. A job and a legacy request have no deadline:
-    they wait in in_media_pool, and only they wait. The worker still waiting on
-    the mount cannot be cancelled: it stays in the media pool."""
-    try:
-        return await asyncio.wait_for(run_in(MEDIA_POOL, fn, *args, **kwargs),
-                                      MEDIA_FOLDER_TIMEOUT_SECONDS)
-    except asyncio.TimeoutError:
-        logger.warning(f"MEDIA FOLDER {folder}: no answer within {MEDIA_FOLDER_TIMEOUT_SECONDS} s")
-        raise HTTPException(503, f"The media folder is not answering ({folder})")
 
 
 async def run_translate_job(job, report) -> tuple[str, str]:
@@ -1149,9 +1127,9 @@ def _sidecar_subtitle_for(item, lang) -> str | None:
     `<lang>.srt` next to its video, or None when the item has no file to put one
     next to.
 
-    The rule and the collector both ask here, so they cannot disagree about which
-    path a badge is about: a collector that checked another path would answer
-    missing for every item, silently."""
+    The rule and the listing answer about this same path, so they cannot disagree:
+    a listing that named another path would answer missing for every item,
+    silently."""
     return sidecar_subtitle_path(item.path, lang) if item.path else None
 
 
@@ -1165,42 +1143,14 @@ def _badge_statuses(items, lang, active, known_sidecars) -> list[str]:
             for item, sidecars in zip(items, known_sidecars, strict=True)]
 
 
-def _sidecar_subtitles_on_disk(items, lang) -> list[set[str]]:
-    """The badge evidence the media folder gives: one set per item, in the given
-    order — that item's sidecar for this language when its file is on the media
-    folder, and an empty set when it is not.
-
-    Called in the media pool, so a page needs one batch of checks and no episode
-    card looks the files up again. A set holds at most the one path this caller
-    checks, because it checks only the path the rule asks about; the rule takes
-    the known sidecars as a set whatever their source."""
-    known = []
-    for item in items:
-        sidecar = _sidecar_subtitle_for(item, lang)
-        known.append({sidecar} if sidecar and os.path.exists(sidecar) else set())
-    return known
-
-
-async def _badge_statuses_from_media_folder(server, items, lang, active) -> list[str]:
-    """Each item's badge, in the given order, from the media folder.
-
-    It collects the evidence with one batch of media-folder checks — in the media
-    pool, under the page's deadline, 503 naming the media folder when the folder
-    gives no answer — and hands it to the rule as data. Only the show page calls
-    it; the library page reads the badges from the server's own listings."""
-    known_sidecars = await media_folder_or_503(server.media_folder, _sidecar_subtitles_on_disk,
-                                               items, lang)
-    return _badge_statuses(items, lang, active, known_sidecars)
-
-
 def _badge_statuses_from_server_listings(items, lang, active) -> list[str]:
     """Each item's badge, in the given order, from the sidecar subtitles the media
     server listed with that item.
 
-    No media-folder check, and no extra call: the evidence came in the listing the
-    page already made, and the library cache holds it with the rest of that
-    listing. A path the server named outside the path map never reached the set,
-    so it cannot make an item done."""
+    This is where both library pages take their evidence: the library page out of
+    the listing the library cache holds, and a show page out of the one-show listing
+    it just asked for. It opens no file. A path the server named outside the path map
+    never reached the set, so it cannot make an item done."""
     return _badge_statuses(items, lang, active, [item.subtitle_paths for item in items])
 
 
@@ -1294,7 +1244,7 @@ async def show_endpoint(server_name: str, show_id: str, lang: LangCode = DEFAULT
     except MediaServerError as e:
         raise HTTPException(502, str(e))
     active = jobs.active_targets(DB_FILE)
-    statuses = await _badge_statuses_from_media_folder(server, episodes, lang, active)
+    statuses = _badge_statuses_from_server_listings(episodes, lang, active)
     seasons: dict[int, list] = {}
     for e, status in zip(episodes, statuses):
         seasons.setdefault(e.season, []).append({

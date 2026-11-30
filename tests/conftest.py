@@ -234,6 +234,14 @@ def jellyfin_lists_a_sidecar_for_the_movie_and_one_episode(http):
     episodes_with_streams(http, "e1", jellyfin_subtitle_stream(f"{SEVERANCE_S01E01}.zh-TW.srt", lang="zho"))
 
 
+# A show page's answer for Severance under that listing: season number, then its
+# episodes' (number, badge). Jellyfin lists a zh-TW sidecar next to S01E01 and
+# nothing next to S01E02, and the season 2 episode has no file. No badge here comes
+# from a file under the test media folder. Every stall test that checks a show
+# page's badges compares against this.
+SEVERANCE_SEASONS = [(1, [(1, "done"), (2, "missing")]), (2, [(1, "unavailable")])]
+
+
 def with_requested_fields(body, params):
     """Answer an item listing with only the fields the request asked for.
 
@@ -246,6 +254,23 @@ def with_requested_fields(body, params):
                               for item in body["Items"]]}
 
 
+def path_of(url) -> str:
+    """The path a media-server request names, without the scheme and the host."""
+    return "/" + url.split("://", 1)[1].split("/", 1)[1]
+
+
+def listing_of(items) -> dict:
+    """A Jellyfin item-listing body: the items, in the order given, and their count.
+
+    Every listing this fake answers with is built here, whatever asked for it."""
+    items = list(items)
+    return {"Items": items, "TotalRecordCount": len(items)}
+
+
+# Jellyfin's one-show episode listing: /Shows/{seriesId}/Episodes.
+_SHOW_EPISODES = re.compile(r"^/Shows/([^/]+)/Episodes$")
+
+
 class FakeHttp:
     """Stands in for requests.Session against a media server: routes map
     (METHOD, path) to a JSON body, bytes, or an HTTP status code."""
@@ -255,7 +280,7 @@ class FakeHttp:
         self.calls = []
 
     def request(self, method, url, params=None, headers=None, timeout=None):
-        path = "/" + url.split("://", 1)[1].split("/", 1)[1]
+        path = path_of(url)
         self.calls.append({"method": method, "path": path, "params": params, "headers": headers, "timeout": timeout})
         body = self.routes.get((method, path), 404)
         if isinstance(body, dict) and "Items" in body:
@@ -341,7 +366,6 @@ def jellyfin_routes(libraries=None):
     return {
         ("GET", "/Items"): None,  # filled per call type below
         ("GET", "/Library/VirtualFolders"): JELLYFIN_LIBRARIES if libraries is None else libraries,
-        ("GET", "/Shows/s1/Episodes"): {"Items": SEVERANCE_EPISODES, "TotalRecordCount": 3},
         ("GET", "/Items/m1/Images/Primary"): b"poster-bytes",
         ("POST", "/Items/m1/Refresh"): b"",
         ("POST", "/Items/e1/Refresh"): b"",
@@ -352,19 +376,44 @@ class FakeJellyfinHttp(FakeHttp):
     """/Library/VirtualFolders answers with the configured libraries.
     /Items answers with titles or with all episodes depending on IncludeItemTypes,
     and only with the items of the library (ParentId) the request asked about.
+    /Shows/{id}/Episodes answers with those same episode items, kept to that show:
+    the media streams of an episode are defined in one place, whatever listing
+    asks for it, the way one show's episodes are the same files the library lists.
+    A show id no episode item carries is a show this fake does not know, so that
+    request stays unrouted and answers 404, as it did before #38.
     Set title_items or episode_items to change those listings."""
 
     title_items = None
     episode_items = None
 
+    def __init__(self, routes):
+        super().__init__(routes)
+        self.show_listings = {}   # path -> the one-show body this fake built for that show
+
     def request(self, method, url, params=None, headers=None, timeout=None):
-        if url.endswith("/Items") and params:
+        path = path_of(url)
+        if path == "/Items" and params:
             episodes = self.episode_items or JELLYFIN_EPISODES
             titles = self.title_items or JELLYFIN_ITEMS
             body = episodes if params.get("IncludeItemTypes") == "Episode" else titles
             parent = params.get("ParentId")
-            items = [item for item in body["Items"] if not parent or item.get("ParentId") == parent]
-            self.routes[("GET", "/Items")] = {"Items": items, "TotalRecordCount": len(items)}
+            self.routes[("GET", path)] = listing_of(item for item in body["Items"]
+                                                    if not parent or item.get("ParentId") == parent)
+        elif show_id := _SHOW_EPISODES.match(path):
+            written = self.routes.get(("GET", path))   # what the test put in this route itself
+            built = self.show_listings.get(path)       # what this fake built for this show last time
+            # A test that wrote this route keeps what it wrote: setting
+            # ("GET", "/Shows/zz/Episodes") to a status code is how a test makes
+            # Jellyfin fail for that show. Otherwise the listing is rebuilt on every
+            # call, so a test that changed an episode's streams sees them here too.
+            if written is None or written is built:
+                episodes = self.episode_items or JELLYFIN_EPISODES
+                items = [item for item in episodes["Items"] if item.get("SeriesId") == show_id.group(1)]
+                if items:
+                    self.show_listings[path] = self.routes[("GET", path)] = listing_of(items)
+                else:                        # not a show this fake knows: leave it unrouted
+                    self.show_listings.pop(path, None)
+                    self.routes.pop(("GET", path), None)
         return super().request(method, url, params, headers, timeout)
 
 
@@ -401,6 +450,15 @@ def badges_of(response) -> dict:
     return {t["name"]: (t["status"], t.get("done"), t.get("total")) for t in response.json()["titles"]}
 
 
+def seasons_of(body) -> list:
+    """A show page's episodes, as a viewer sees them: season, episode number, badge.
+
+    The show page's answer is grouped by season, so every test that checks episode
+    badges reads the answer here."""
+    return [(s["season"], [(e["number"], e["status"]) for e in s["episodes"]])
+            for s in body["seasons"]]
+
+
 # ---------- stalled media folder harness ----------
 # Production mounts the media folder (/media) as a hard NFS mount: a file check
 # on it can wait forever, it never fails by itself, and a thread that waits
@@ -410,19 +468,10 @@ def badges_of(response) -> dict:
 
 REQUEST_DEADLINE_SECONDS = 3.0      # a test waits this long for one request
 SCENARIO_DEADLINE_SECONDS = 12.0    # ... and this long for a whole scenario
-MEDIA_WAIT_SECONDS = 1.0            # ... and this long for the media folder
-
-
-@pytest.fixture
-def short_media_wait(monkeypatch):
-    """Make requests give up on the media folder after MEDIA_WAIT_SECONDS.
-
-    Production waits longer (MEDIA_FOLDER_TIMEOUT_SECONDS, default 20 s); a test
-    only needs the wait to be bounded. Returns the value, so a test can add it
-    to its own deadline for the request that is waiting.
-    """
-    monkeypatch.setattr(main, "MEDIA_FOLDER_TIMEOUT_SECONDS", MEDIA_WAIT_SECONDS)
-    return MEDIA_WAIT_SECONDS
+# ... and this long for the media folder. The page deadline #38 removed waited this
+# long in a test (20 s in production). No page waits it any more: a test uses it to
+# show that a job or a legacy request outlives any wait a page ever had.
+MEDIA_WAIT_SECONDS = 1.0
 
 
 class StalledMediaFolder:
@@ -591,6 +640,27 @@ async def media_folder_is_stuck(stalled: StalledMediaFolder,
     the failure these tests look for.
     """
     return await asyncio.wait_for(asyncio.to_thread(stalled.wait_until_stuck, timeout), timeout)
+
+
+async def a_request_stuck_on_the_media_folder(client, stalled: StalledMediaFolder, path) -> asyncio.Task:
+    """Start a legacy /shift over `path`, and wait until its media-folder check is
+    stuck. Returns the pending task.
+
+    No page asks the media pool for anything (GLOSSARY: badge), so a stall test that
+    looks at a page needs another request to prove the folder really is stalled while
+    the page answers. The test releases the stall and awaits the task
+    (release_and_finish).
+    """
+    waiting = asyncio.create_task(client.post("/shift", json={"path": str(path), "offset_ms": 1000}))
+    assert await media_folder_is_stuck(stalled), "no request reached the stalled media folder"
+    assert not waiting.done(), "the request answered while the media folder was stalled"
+    return waiting
+
+
+async def release_and_finish(stalled: StalledMediaFolder, *waiting: asyncio.Task) -> list:
+    """Let the media folder answer again, and await every request that was stuck on it."""
+    stalled.release()
+    return await asyncio.wait_for(asyncio.gather(*waiting), SCENARIO_DEADLINE_SECONDS)
 
 
 # The endpoints that answer without opening a media-folder file: they read
