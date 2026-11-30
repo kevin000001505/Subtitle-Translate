@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 import pysubs2
+from sacrebleu.metrics import CHRF
 
 from subtitle_files import (language_name, sidecar_langs, sidecar_named, sidecar_spelling,
                             subtitle_suffix)
@@ -454,8 +455,13 @@ def _init_runs(db_file):
             id INTEGER PRIMARY KEY, run_id INTEGER NOT NULL, case_id INTEGER NOT NULL,
             backend TEXT NOT NULL, model TEXT NOT NULL, paragraph INTEGER NOT NULL,
             source_text TEXT NOT NULL, reference_text TEXT NOT NULL, output TEXT NOT NULL,
-            created_at REAL NOT NULL,
+            chrf REAL, created_at REAL NOT NULL,
             UNIQUE (run_id, case_id, backend, model, paragraph))""")
+        # This table was created before it had a figure, so a database that already
+        # holds runs gets the column added: CREATE TABLE IF NOT EXISTS would leave an
+        # existing table exactly as it was and every read of it would fail.
+        if "chrf" not in {row[1] for row in conn.execute("PRAGMA table_info(benchmark_results)")}:
+            conn.execute("ALTER TABLE benchmark_results ADD COLUMN chrf REAL")
 
 
 def start_run(db_file, *, sample_size: int, prompt: str, temperature: float) -> int:
@@ -477,14 +483,20 @@ def add_result(db_file, *, run_id, case_id, backend, model, paragraph,
 
     Written as each paragraph comes back rather than at the end, so a run cut short
     by a restart keeps every paragraph it had already finished. A paragraph answered
-    twice replaces its own row instead of appearing twice."""
+    twice replaces its own row instead of appearing twice.
+
+    The chrF of this one paragraph is taken here, against the reference assembled
+    for its span. It is this paragraph's own figure and nothing is aggregated from
+    it: a run's headline and its per-case figures are corpus scores, taken over the
+    stored text when the run is read, because a corpus score is not a function of
+    the per-paragraph scores it sits beside."""
     with _connect(db_file) as conn:
         conn.execute(
             "INSERT OR REPLACE INTO benchmark_results (run_id, case_id, backend, model, paragraph,"
-            " source_text, reference_text, output, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " source_text, reference_text, output, chrf, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (run_id, case_id, backend, model, paragraph, source_text, reference_text,
-             output, time.time()))
+             output, corpus_chrf([(output, reference_text)]), time.time()))
 
 
 def runs(db_file) -> list[dict]:
@@ -497,7 +509,13 @@ def runs(db_file) -> list[dict]:
 
 
 def run(db_file, run_id) -> dict | None:
-    """One run and every paragraph it holds, or None when there is no such run.
+    """One run, what it says about each model, and every paragraph it holds - or None
+    when there is no such run.
+
+    The figures are worked out here, on every read, from the paragraphs the run
+    stored: a headline chrF per model and that model's figure per case. Nothing is
+    frozen while a run is going, so a run part way through reports what it has so
+    far, and presenting the same run's figures another way never needs it run again.
 
     The paragraphs come back in reading order - case, then model, then the
     paragraph's own place in the subtitle - so source, reference and output line up
@@ -511,7 +529,8 @@ def run(db_file, run_id) -> dict | None:
             " LEFT JOIN benchmark_cases cases ON cases.id = results.case_id"
             " WHERE run_id = ? ORDER BY results.case_id, results.backend, results.model,"
             " results.paragraph", (run_id,)).fetchall()
-        return {**_run(row), "results": [_result(r) for r in results]}
+        return {**_run(row), "models": _models(results),
+                "results": [_result(r) for r in results]}
 
 
 def _run(row) -> dict:
@@ -523,8 +542,71 @@ def _run(row) -> dict:
 
 
 def _result(row) -> dict:
-    """One paragraph of a run, as the operator reads it: the material, the model, and
-    what that model made of it."""
+    """One paragraph of a run, as the operator reads it: the material, the model,
+    what that model made of it, and this paragraph's own chrF.
+
+    `chrf` is None for a paragraph stored before the figures existed; a run's
+    headline is unaffected, being taken over the stored text rather than over these.
+    """
     return {"case_id": row["case_id"], "case": row["case_title"], "backend": row["backend"],
             "model": row["model"], "paragraph": row["paragraph"], "source": row["source_text"],
-            "reference": row["reference_text"], "output": row["output"]}
+            "reference": row["reference_text"], "output": row["output"], "chrf": row["chrf"]}
+
+
+# ================= THE FIGURES: CHRF OVER THE STORED ROWS =================
+
+def corpus_chrf(pairs) -> float:
+    """The corpus-level chrF of these (output, reference) pairs: ONE score over the
+    whole set, taken by pooling every pair's character n-gram counts.
+
+    chrF scores character n-grams, so it needs no word tokeniser and tells a
+    near-match from a mismatch on unsegmented Chinese and Japanese - which is why it
+    is the metric here rather than BLEU.
+
+    This is NOT the mean of per-pair scores, and not the mean of any grouping of
+    them: a case of four paragraphs and a case of one are not equal evidence, and a
+    mean of chrF figures is not a chrF figure. Every number a run reports - the
+    headline per model and each per-case one - is this function over a different
+    subset of the same stored rows.
+
+    `pairs` holds at least one pair. Every caller has a paragraph in hand: a run with
+    no paragraph at all reports no model rather than a figure of nothing.
+    """
+    return round(CHRF().corpus_score([output for output, _ in pairs],
+                                     [[reference for _, reference in pairs]]).score, 2)
+
+
+def _models(rows) -> list[dict]:
+    """Each model this run sent to, with its headline figure: the corpus-level chrF
+    of every paragraph it answered, across every case in the run.
+
+    Computed here, on read, from the stored rows - never frozen into a column while
+    the run was going - so the same run answers a differently presented figure
+    without being run again."""
+    grouped = {}
+    for row in rows:
+        grouped.setdefault((row["backend"], row["model"]), []).append(row)
+    return [_model_figures(backend, model, grouped[(backend, model)])
+            for backend, model in sorted(grouped)]
+
+
+def _model_figures(backend: str, model: str, rows) -> dict:
+    """One model's figures: the headline over all its paragraphs, and each case's own
+    figure beside it.
+
+    The headline hides which case a model struggled with, so both are reported. A
+    per-case figure is a corpus score over that case's paragraphs alone - never a
+    share of the headline, and the headline is never a mean of these."""
+    by_case = {}
+    for row in rows:
+        by_case.setdefault((row["case_id"], row["case_title"]), []).append(row)
+    return {"backend": backend, "model": model, "paragraphs": len(rows),
+            "chrf": corpus_chrf(_scored(rows)),
+            "cases": [{"case_id": case_id, "case": title, "paragraphs": len(case_rows),
+                       "chrf": corpus_chrf(_scored(case_rows))}
+                      for (case_id, title), case_rows in by_case.items()]}
+
+
+def _scored(rows) -> list[tuple]:
+    """The (output, reference) pairs a figure is taken over, in reading order."""
+    return [(row["output"], row["reference_text"]) for row in rows]

@@ -3,5 +3,6 @@ uvicorn
 google-genai
 pysubs2
 requests
+sacrebleu==2.6.0
 httpx
 pytest

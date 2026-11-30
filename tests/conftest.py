@@ -121,13 +121,18 @@ class FakeLlamaSwap:
         self.status_code = status_code
         self.requests = []
         self.prefix = ""   # e.g. a <think> block a reasoning model emits first
+        # Source line -> the translation this model answers it with. A line nobody
+        # scripted falls back to the echo above. A score is only legible when the
+        # test can say what the model said: scoring the echo against a Chinese
+        # reference says nothing but "not Chinese".
+        self.answers = {}
 
     def post(self, url, headers=None, json=None, timeout=None):
         self.requests.append({"url": url, "json": json})
         if self.status_code != 200:
             return FakeResponse(self.status_code, "server error")
         target = target_lang_of(json)
-        reply = "\n".join(f"[{i}] {target}: {t}"
+        reply = "\n".join(f"[{i}] {self.answers.get(t, f'{target}: {t}')}"
                           for i, t in _LINE_RE.findall(request_text(json)))
         return FakeResponse(200, self.prefix + reply)
 

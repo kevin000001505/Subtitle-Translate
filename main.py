@@ -1822,8 +1822,16 @@ def list_benchmark_runs():
 
 @app.get("/benchmark/runs/{run_id}")
 def benchmark_run(run_id: int):
-    """One run with every paragraph it holds: source, reference and the model's
-    output, side by side, so the operator can judge quality where a figure cannot."""
+    """One run: what it says about each model, and every paragraph it holds.
+
+    `models` carries each model's headline chrF - corpus-level, pooling every
+    paragraph of every case in the run - with that model's per-case figures beside
+    it, because the headline hides which case a model struggled with. Both are
+    worked out from the stored paragraphs on every read, so presenting them
+    differently never needs a new run.
+
+    `results` carries source, reference and the model's output side by side, so the
+    operator can judge quality where a figure cannot."""
     record = benchmark.run(DB_FILE, run_id)
     if record is None:
         raise HTTPException(404, f"No benchmark run {run_id}")

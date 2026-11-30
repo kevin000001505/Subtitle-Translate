@@ -541,8 +541,42 @@ async function openRun(id) {
     const models = [...new Set(body.results.map(r => `${r.model}`))];
     $('run-meta').textContent = `${body.results.length} paragraph(s) · sample of up to `
         + `${body.sample_size} · temperature ${body.temperature} · ${models.join(', ') || 'no model answered'}`;
+    renderRunFigures(body.models, body.temperature);
     renderRunRows(body.results);
 }
+
+function renderRunFigures(models, temperature) {
+    // The headline figure per model, with that model's per-case figures under it. The
+    // headline is a corpus-level chrF over every paragraph of every case, so it is NOT
+    // the average of the figures listed beneath it: a case of four paragraphs and a
+    // case of one are not equal evidence. Both come from the run's stored paragraphs,
+    // read fresh each time this dialog opens, so nothing here needs the run again.
+    const box = $('run-figures');
+    box.innerHTML = '';
+    if (!models || !models.length) return;
+    for (const m of models) {
+        const card = el('article', { className: 'run-figure' });
+        card.append(el('div', { className: 'run-figure-head' },
+            el('span', { className: 'run-figure-model', textContent: m.model }),
+            el('span', { className: 'run-figure-score', textContent: chrf(m.chrf) }),
+            el('span', { className: 'muted',
+                         textContent: `chrF over ${m.paragraphs} paragraph${m.paragraphs === 1 ? '' : 's'}`
+                                    + ` · ${m.backend} · temperature ${temperature}` })));
+        const cases = el('ul', { className: 'run-figure-cases' });
+        for (const c of m.cases) {
+            cases.append(el('li', {},
+                el('span', { textContent: c.case }),
+                el('span', { className: 'muted',
+                             textContent: `${chrf(c.chrf)} over ${c.paragraphs}` })));
+        }
+        card.append(cases);
+        box.append(card);
+    }
+}
+
+// A chrF figure as it is read: 0 to 100, two decimals, because two models can sit
+// within a point of each other at this temperature.
+function chrf(score) { return score === null || score === undefined ? '—' : score.toFixed(2); }
 
 function renderRunRows(results) {
     // Source, reference and the model's output in one row each, because a figure is
@@ -552,7 +586,8 @@ function renderRunRows(results) {
     for (const r of results) {
         box.append(el('article', { className: 'run-row' },
             el('div', { className: 'run-row-head muted',
-                        textContent: `${r.case} · paragraph ${r.paragraph} · ${r.model}` }),
+                        textContent: `${r.case} · paragraph ${r.paragraph} · ${r.model}`
+                                   + ` · chrF ${chrf(r.chrf)}` }),
             el('div', { className: 'run-texts' },
                 column('Source', r.source), column('Reference', r.reference),
                 column(r.model, r.output || '(nothing came back)'))));
