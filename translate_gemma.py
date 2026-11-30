@@ -99,16 +99,22 @@ class TranslateGemmaClient:
         self._rate_lock = asyncio.Lock()
 
     async def translate(self, batch_text: str, context_text: str = "", model: str = TRANSLATE_GEMMA_MODEL,
-                        target_lang: str = "zh-TW", previous_text: str = "") -> str | None:
+                        target_lang: str = "zh-TW", previous_text: str = "",
+                        source_lang: str = SOURCE_LANG) -> str | None:
         """Translate batch_text (`[ID] text` lines). previous_text holds the
         `[ID] text` lines just before it, sent as context; a reply may
-        translate them too, and the caller drops IDs outside the batch."""
+        translate them too, and the caller drops IDs outside the batch.
+
+        source_lang is the language batch_text is written in, named in the
+        prompt each branch builds. It defaults to SOURCE_LANG, which every
+        translate job has (GLOSSARY: English source): only a caller that reads
+        its own source subtitle has another."""
         if uses_translategemma_prompt(model):
             url = f"{self.base_url}/v1/completions"
             text = f"{previous_text}\n\n{batch_text}" if previous_text else batch_text
             payload = {
                 "model": model,
-                "prompt": translategemma_prompt(text, SOURCE_LANG, target_lang),
+                "prompt": translategemma_prompt(text, source_lang, target_lang),
                 "temperature": 0.2,
                 "max_tokens": 4096,
                 "stop": ["<end_of_turn>"],
@@ -133,7 +139,8 @@ class TranslateGemmaClient:
                 "model": model,
                 "messages": [
                     {"role": "system", "content": (
-                        f"You translate English subtitles into {language_name(target_lang)} "
+                        f"You translate {language_name(source_lang)} subtitles into "
+                        f"{language_name(target_lang)} "
                         f"({target_lang}).\n\n{instructions}")},
                     {"role": "user", "content": f"{previous}INPUT:\n{batch_text}"},
                 ],
