@@ -109,7 +109,7 @@ class TranslateGemmaClient:
             payload = {
                 "model": model,
                 "prompt": translategemma_prompt(text, SOURCE_LANG, target_lang),
-                "temperature": 0.7,
+                "temperature": 0.2,
                 "max_tokens": 4096,
                 "stop": ["<end_of_turn>"],
             }
@@ -137,7 +137,7 @@ class TranslateGemmaClient:
                         f"({target_lang}).\n\n{instructions}")},
                     {"role": "user", "content": f"{previous}INPUT:\n{batch_text}"},
                 ],
-                "temperature": 0.7,
+                "temperature": 0.2,
                 "max_tokens": 4096,
                 # Qwen-style models think aloud unless told not to.
                 "chat_template_kwargs": {"enable_thinking": False},
