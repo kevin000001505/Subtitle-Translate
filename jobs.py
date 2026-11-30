@@ -120,6 +120,19 @@ def active_targets(db_file) -> set[tuple[str, str]]:
         return {(r["video_path"], r["target_lang"]) for r in rows}
 
 
+def finished_translate_targets(db_file) -> set[tuple[str, str]]:
+    """(video_path, target_lang) of every translate job that finished, for badges.
+
+    A finished translate job wrote its sidecar, so the title is translated even
+    while the media server is still listing the old view of the item. Only a
+    translate job counts: a finished shift or sync job changed a subtitle that was
+    already there, it did not translate anything."""
+    with _connect(db_file) as conn:
+        rows = conn.execute("SELECT video_path, target_lang FROM jobs"
+                            " WHERE op = 'translate' AND status = 'done'").fetchall()
+        return {(r["video_path"], r["target_lang"]) for r in rows}
+
+
 def clear_finished(db_file):
     with _connect(db_file) as conn:
         conn.execute(f"DELETE FROM jobs WHERE NOT {_ACTIVE_SQL}")

@@ -21,6 +21,12 @@ def queue(lib, **body):
     return lib.client.post("/jobs", json={"server": "jellyfin", **body}).json()
 
 
+def show_page(lib, lang="zh-TW", show_id="s1") -> dict:
+    """A show page's episodes, as a viewer sees them: episode id -> badge."""
+    seasons = lib.client.get(f"/library/jellyfin/shows/{show_id}?lang={lang}").json()["seasons"]
+    return {e["id"]: e["status"] for s in seasons for e in s["episodes"]}
+
+
 def run_all():
     while asyncio.run(main.run_next_job()):
         pass
@@ -196,6 +202,18 @@ def test_a_subtitle_another_tool_left_next_to_the_video_shows_done_once_jellyfin
     titles_with_streams(library.http, "m1", jellyfin_subtitle_stream(f"{ARRIVAL}.ko.srt", lang="kor"))
 
     assert statuses(library, "ko")["Arrival"][0] == "done"
+
+
+def test_a_finished_translate_job_marks_the_movie_done_before_jellyfin_rescans(library):
+    """The job finished, and Jellyfin has not rescanned the movie: its listing still
+    names no zh-TW sidecar. The job queue's own record makes the badge done, so the
+    viewer is not told to translate a movie they just translated."""
+    assert statuses(library)["Arrival"][0] == "missing"      # Jellyfin lists no zh-TW stream
+
+    queue(library, items=[{"kind": "movie", "id": "m1"}])
+    run_all()
+
+    assert statuses(library)["Arrival"][0] == "done"
 
 
 def test_switching_the_language_changes_the_badges_without_a_new_server_lookup(library):
