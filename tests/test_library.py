@@ -27,6 +27,11 @@ def show_page(lib, lang="zh-TW", show_id="s1") -> dict:
     return {e["id"]: e["status"] for s in seasons for e in s["episodes"]}
 
 
+def jellyfin_title_lookups(lib) -> int:
+    """How many title and episode listings this Jellyfin fake has answered so far."""
+    return len([c for c in lib.http.calls if c["method"] == "GET" and c["path"] == "/Items"])
+
+
 def run_all():
     while asyncio.run(main.run_next_job()):
         pass
@@ -241,6 +246,70 @@ def test_a_finished_translate_job_counts_on_the_show_card_and_the_show_page(libr
 
     assert statuses(library)["Severance"] == ("partial", 1, 2)
     assert show_page(library) == {"e1": "done", "e2": "missing", "e3": "unavailable"}
+
+
+def test_a_queued_or_running_job_shows_running_ahead_of_a_finished_one(library):
+    """The movie is translated for zh-TW, and a second job for the same title and
+    language is queued on another model: the badge says running, not done. On the
+    show, the finished episode still counts as done while a queued episode keeps the
+    card running. A queued job for another language does not touch this language's
+    badge."""
+    queue(library, items=[{"kind": "movie", "id": "m1"}, {"kind": "episode", "id": "e1", "show_id": "s1"}])
+    run_all()
+    queue(library, model="qwen3-14b", items=[{"kind": "movie", "id": "m1"}])
+    queue(library, items=[{"kind": "episode", "id": "e2", "show_id": "s1"}])
+    queue(library, lang="ja", items=[{"kind": "movie", "id": "m1"}])
+
+    assert statuses(library)["Arrival"][0] == "running"
+    assert statuses(library)["Severance"] == ("running", 1, 2)
+    assert show_page(library) == {"e1": "done", "e2": "running", "e3": "unavailable"}
+    assert statuses(library, "ja")["Arrival"][0] == "running"
+
+
+def test_only_translate_jobs_mark_a_badge_done(library, monkeypatch):
+    """A shift job and a sync job that finished act on the same video and language a
+    translate job would, and neither translated anything: the badge stays missing
+    while Jellyfin lists no such sidecar."""
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", ""))
+    (library.movie / "Arrival.ja.srt").write_text(SAMPLE_SRT)
+
+    queue(library, op="shift", lang="ja", offset_ms=1000, items=[{"kind": "movie", "id": "m1"}])
+    queue(library, op="sync", lang="ja", items=[{"kind": "movie", "id": "m1"}])
+    run_all()
+
+    assert [j["status"] for j in library.client.get("/jobs").json()["jobs"]] == ["done", "done"]
+    assert statuses(library, "ja")["Arrival"][0] == "missing"
+
+
+def test_a_job_finished_after_the_first_load_shows_done_on_a_repeat_load(library):
+    """The listings are cached for LIBRARY_TTL_SECONDS, and a cached listing must not
+    hide a translation that finished after it was filled: both job reads happen per
+    request, next to the cache, so the repeat load answers done and asks Jellyfin for
+    nothing new."""
+    assert statuses(library)["Arrival"][0] == "missing"       # this load fills the library cache
+    lookups = jellyfin_title_lookups(library)
+
+    queue(library, items=[{"kind": "movie", "id": "m1"}])
+    run_all()
+
+    assert statuses(library)["Arrival"][0] == "done"
+    assert jellyfin_title_lookups(library) == lookups
+
+
+def test_the_badge_falls_back_to_jellyfin_once_the_finished_jobs_are_cleared(library):
+    """The job queue's record carries the badge only until Jellyfin has rescanned,
+    which the refresh after the job asked for. Once the finished jobs are cleared, the
+    listing decides again: missing while Jellyfin names no zh-TW sidecar for the
+    movie, done once it names one."""
+    queue(library, items=[{"kind": "movie", "id": "m1"}])
+    run_all()
+    assert statuses(library)["Arrival"][0] == "done"          # the job queue's record
+
+    library.client.delete("/jobs/finished")
+    assert statuses(library)["Arrival"][0] == "missing"       # Jellyfin still lists none
+
+    titles_with_streams(library.http, "m1", jellyfin_subtitle_stream(f"{ARRIVAL}.zh-TW.srt", lang="zho"))
+    assert badges_of(library.client.get("/library/jellyfin?refresh=true"))["Arrival"][0] == "done"
 
 
 def test_switching_the_language_changes_the_badges_without_a_new_server_lookup(library):
