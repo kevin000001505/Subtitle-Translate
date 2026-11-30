@@ -39,7 +39,7 @@ The folder the backend opens media files from: `/media` in the container, the lo
 _Avoid_: media drive, media share
 
 **Media pool**:
-The threads the backend uses to open media-folder files, separate from the lookup, model and poster pools. Only these threads can be held by a stalled **media folder**: one check holds one of the pool's `MEDIA_POOL_WORKERS` threads until the folder answers, and the lookup, model and poster pools and the event loop stay free. Only a job or a legacy request (`/translate`, `/sync`) waits here, and it waits as long as the folder takes, in a thread no page depends on. No page asks the media pool for anything, because a **badge** comes from **listed sidecars**, never from a file check.
+The threads the backend uses to open media-folder files, separate from the lookup, model and poster pools. Only these threads can be held by a stalled **media folder**: one check holds one of the pool's `MEDIA_POOL_WORKERS` threads until the folder answers, and the lookup, model and poster pools and the event loop stay free. Only a job, a legacy request (`/translate`, `/sync`), or an explicit operator action that reads subtitle files — registering a **test case**, or checking a **reference subtitle** against its snapshot — waits here, and it waits as long as the folder takes, in a thread no page depends on. No page asks the media pool for anything, because a **badge** comes from **listed sidecars**, never from a file check, and a **benchmark run**'s candidate and case lists answer from the media server's listings and from stored data.
 _Avoid_: media thread, worker pool
 
 **Media library**:
@@ -122,8 +122,11 @@ names. Distinct from the **English source**, which only a translate job has.
 _Avoid_: input subtitle, original subtitle
 
 **Coverage**:
-The share of a test case's sampled paragraphs that have an overlapping reference
-cue; a pair below the threshold is refused at registration.
+The share of a **test case**'s source paragraphs that have an overlapping
+**reference subtitle** cue, over an evenly spaced sample of the title's whole
+runtime; a pair below the threshold is refused at registration. Sampling the whole
+runtime, rather than only where the reference reaches, is what makes a reference
+taken from another release visible instead of scoring every model near zero.
 _Avoid_: overlap, alignment score, match rate
 
 **Contract failure**:
