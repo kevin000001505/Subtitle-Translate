@@ -13,7 +13,6 @@ See the stalled media folder harness in conftest.
 """
 import asyncio
 import json
-import subprocess
 
 import pysubs2
 
@@ -29,7 +28,7 @@ def sync_progress(client, job_id) -> dict:
     return events[-1]
 
 
-def test_a_legacy_sync_keeps_waiting_longer_than_a_page_ever_did(media_stall, library, monkeypatch):
+def test_a_legacy_sync_keeps_waiting_longer_than_a_page_ever_did(media_stall, library, ffsubsync):
     """Story 9: removing Shift timing leaves the legacy /sync flow exactly as it
     was, and no page deadline is a legacy request's deadline any more.
 
@@ -38,13 +37,6 @@ def test_a_legacy_sync_keeps_waiting_longer_than_a_page_ever_did(media_stall, li
     This /sync is still waiting after 2 * MEDIA_WAIT_SECONDS, longer than that page
     ever waited, and it answers with its usual body once the folder does, not with
     an error: its job then aligns the subtitle it came for."""
-    calls = []
-
-    def fake_run(cmd, **kwargs):                     # stands in for ffsubsync
-        calls.append(cmd)
-        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-    monkeypatch.setattr(subprocess, "run", fake_run)
-
     target = library.movie / "Arrival.zh-TW.srt"
     target.write_text(SAMPLE_SRT)
     media_stall.stall()
@@ -70,8 +62,8 @@ def test_a_legacy_sync_keeps_waiting_longer_than_a_page_ever_did(media_stall, li
     body = response.json()
     assert body["status"] == "started", body
     assert sync_progress(library.client, body["job_id"])["status"] == "done"
-    assert calls == [["ffsubsync", str(library.movie / "Arrival.en.srt"),
-                      "-i", str(target), "-o", str(target)]]
+    assert ffsubsync == [["ffsubsync", str(library.movie / "Arrival.en.srt"),
+                          "-i", str(target), "-o", str(target)]]
 
 
 def test_the_backend_answers_while_the_legacy_flows_wait_for_the_media_folder(media_stall, library):
@@ -115,18 +107,11 @@ def test_the_backend_answers_while_the_legacy_flows_wait_for_the_media_folder(me
 
 
 def test_every_legacy_flow_waits_for_the_media_folder_while_the_backend_answers(media_stall, library,
-                                                                                monkeypatch):
+                                                                                ffsubsync):
     """/sync, /translate and one pass of the legacy queue monitor all
     reach the media folder. Each of them waits there, and only it waits: the
     backend answers every other request, and after the folder answers each flow
     gives its usual answer."""
-    calls = []
-
-    def fake_run(cmd, **kwargs):                     # stands in for ffsubsync
-        calls.append(cmd)
-        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-    monkeypatch.setattr(subprocess, "run", fake_run)
-
     target = library.movie / "Arrival.zh-TW.srt"
     target.write_text(SAMPLE_SRT)
     main.add_to_queue(str(library.show))
@@ -157,7 +142,7 @@ def test_every_legacy_flow_waits_for_the_media_folder_while_the_backend_answers(
     job_id = answers["sync"].json()["job_id"]
     assert sync_progress(library.client, job_id)["status"] == "done"
     assert ["ffsubsync", str(library.movie / "Arrival.en.srt"), "-i", str(target), "-o", str(target)] \
-        in calls, "the /sync flow never reached ffsubsync"
+        in ffsubsync, "the /sync flow never reached ffsubsync"
     assert answers["translate"].json()["status"] == "processing_async"
     assert [s.text for s in pysubs2.load(str(library.show / "S01E01.zh-TW.srt"))] == \
         ["zh-TW: Hello", "zh-TW: Goodbye"], "the queued path never translated"
@@ -166,11 +151,14 @@ def test_every_legacy_flow_waits_for_the_media_folder_while_the_backend_answers(
 
 def test_a_legacy_translate_waits_for_the_media_folder_when_it_reads_and_writes_the_subtitles(
         media_stall, library):
-    """The same for a translation: /translate and the legacy queue monitor load
-    the English subtitle and save the translated one. Both are media-folder file
-    access, and neither may run on the event loop, where it would hold the other
-    endpoints with it. Only the opens are held here, so a flow that only listed
-    the folder would answer."""
+    """A translation reads the English subtitle and writes the translated one, and
+    the legacy queue monitor does the same for a queued path. Both are media-folder
+    file access, and neither may run on the event loop, where it would hold the
+    other endpoints with it.
+
+    `stall(checks=False)` holds the subtitle opens and leaves the folder listing
+    answering, so the two flows are sitting on the subtitles. A flow that only
+    listed the folder would answer here."""
     target = library.movie / "Arrival.zh-TW.srt"
     main.add_to_queue(str(library.show))
     media_stall.stall(checks=False)

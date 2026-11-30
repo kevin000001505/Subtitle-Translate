@@ -1,5 +1,4 @@
 import json
-import subprocess
 import time
 
 from fastapi.testclient import TestClient
@@ -15,13 +14,7 @@ def sync_and_wait(client, **body):
     return events[-1]
 
 
-def test_syncing_a_folder_aligns_zh_tw_against_the_english_subtitle_by_default(media, monkeypatch):
-    calls = []
-
-    def fake_run(cmd, **kwargs):
-        calls.append(cmd)
-        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-    monkeypatch.setattr(subprocess, "run", fake_run)
+def test_syncing_a_folder_aligns_zh_tw_against_the_english_subtitle_by_default(media, ffsubsync):
     (media / "Movie.mkv").write_bytes(b"")
     (media / "Movie.en.srt").write_text(SAMPLE_SRT)
     (media / "Movie.zh-TW.srt").write_text(SAMPLE_SRT)
@@ -29,12 +22,13 @@ def test_syncing_a_folder_aligns_zh_tw_against_the_english_subtitle_by_default(m
     final = sync_and_wait(TestClient(main.app), path=str(media))
 
     en, zh = str(media / "Movie.en.srt"), str(media / "Movie.zh-TW.srt")
-    assert calls == [["ffsubsync", en, "-i", zh, "-o", zh]]
+    assert ffsubsync == [["ffsubsync", en, "-i", zh, "-o", zh]]
     assert final["status"] == "done"
 
 
-def test_syncing_a_folder_without_zh_tw_subtitles_reports_an_error(media, monkeypatch):
-    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: None)
+def test_syncing_a_folder_without_zh_tw_subtitles_reports_an_error(media, ffsubsync):
+    """The stand-in is here to prove the point: the flow never reaches it, because
+    no subtitle of the requested language is in the folder."""
     (media / "Movie.mkv").write_bytes(b"")
     (media / "Movie.ja.srt").write_text(SAMPLE_SRT)
 
@@ -45,16 +39,11 @@ def test_syncing_a_folder_without_zh_tw_subtitles_reports_an_error(media, monkey
         "status": "error", "total": 0, "current": 0, "files": [],
         "message": "No zh-TW.srt files found to sync",
     }
+    assert not ffsubsync, "the error job still built an ffsubsync command"
     assert time.time() >= final["finished_at"] >= started_at, "the error job did not say when it ended"
 
 
-def test_syncing_a_folder_aligns_the_requested_language(media, monkeypatch):
-    calls = []
-
-    def fake_run(cmd, **kwargs):
-        calls.append(cmd)
-        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-    monkeypatch.setattr(subprocess, "run", fake_run)
+def test_syncing_a_folder_aligns_the_requested_language(media, ffsubsync):
     (media / "Movie.mkv").write_bytes(b"")
     (media / "Movie.en.srt").write_text(SAMPLE_SRT)
     (media / "Movie.ja.srt").write_text(SAMPLE_SRT)
@@ -63,13 +52,12 @@ def test_syncing_a_folder_aligns_the_requested_language(media, monkeypatch):
     final = sync_and_wait(TestClient(main.app), path=str(media), target_lang="ja")
 
     en, ja = str(media / "Movie.en.srt"), str(media / "Movie.ja.srt")
-    assert calls == [["ffsubsync", en, "-i", ja, "-o", ja]]
+    assert ffsubsync == [["ffsubsync", en, "-i", ja, "-o", ja]]
     assert final["status"] == "done"
 
 
-def test_syncing_a_folder_that_only_has_the_requested_language(media, monkeypatch):
-    monkeypatch.setattr(subprocess, "run",
-                        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout="", stderr=""))
+def test_syncing_a_folder_that_only_has_the_requested_language(media, ffsubsync):
+    """No English subtitle is there, so the job aligns against the video instead."""
     (media / "Movie.mkv").write_bytes(b"")
     (media / "Movie.ja.srt").write_text(SAMPLE_SRT)
 
