@@ -144,19 +144,21 @@ def media(tmp_path):
 
 @pytest.fixture
 def make_mkv(tmp_path):
-    """Writes a tiny MKV with an English subtitle track (needs ffmpeg)."""
+    """Writes a tiny MKV (needs ffmpeg): with an English subtitle track, or with none
+    when `subtitle=False` - the video a job can find no English source in."""
     if shutil.which("ffmpeg") is None:
         pytest.skip("ffmpeg not installed")
 
-    def make(path):
-        srt = tmp_path / "source.srt"
-        srt.write_text(SAMPLE_SRT)
-        subprocess.run(
-            ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=16x16:d=5",
-             "-i", str(srt), "-map", "0", "-map", "1", "-c:v", "ffv1", "-c:s", "srt",
-             "-metadata:s:s:0", "language=eng", "-y", str(path)],
-            check=True,
-        )
+    def make(path, subtitle=True):
+        cmd = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=16x16:d=5"]
+        if subtitle:
+            srt = tmp_path / "source.srt"
+            srt.write_text(SAMPLE_SRT)
+            cmd += ["-i", str(srt), "-map", "0", "-map", "1", "-c:v", "ffv1", "-c:s", "srt",
+                    "-metadata:s:s:0", "language=eng"]
+        else:
+            cmd += ["-map", "0", "-c:v", "ffv1"]
+        subprocess.run(cmd + ["-y", str(path)], check=True)
         return path
     return make
 

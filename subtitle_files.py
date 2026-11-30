@@ -61,6 +61,15 @@ def sidecar_subtitle_path(video_path: str, lang: str = DEFAULT_TARGET_LANG) -> s
     return f"{os.path.splitext(video_path)[0]}{subtitle_suffix(lang)}"
 
 
+def partial_subtitle_path(final_path: str) -> str:
+    """The temporary file an extraction or a download writes before it becomes `final_path`.
+
+    Only a complete result is renamed, so an interrupted one never leaves an empty
+    `final_path` behind. `is_source_subtitle` and `is_video_file` both refuse it: a partial is
+    not a subtitle this backend reads or lists."""
+    return f"{final_path}.partial"
+
+
 def output_subtitle_path(source_sub_path: str, lang: str = DEFAULT_TARGET_LANG) -> str:
     """Where the translation of `source_sub_path` is written, and where an
     existing translation is looked for before translating again."""

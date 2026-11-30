@@ -26,7 +26,7 @@ from media_servers import MediaServerError, configured_servers
 from translate_gemma import (TRANSLATE_GEMMA_MODEL, TranslateGemmaClient, list_models,
                              models_url as llama_swap_models_url)
 from subtitle_files import (DEFAULT_TARGET_LANG, LANGUAGES, SOURCE_LANG, canonical_lang, is_source_subtitle,
-                            is_video_file, output_subtitle_path, sidecar_subtitle_path,
+                            is_video_file, output_subtitle_path, partial_subtitle_path, sidecar_subtitle_path,
                             strip_source_suffix, subtitle_suffix)
 
 try:
@@ -400,14 +400,42 @@ def _sync_candidates(folder_path: str, target_lang: str) -> tuple[bool, int, lis
     return True, len(video_files), files
 
 
+def _partial_is_a_subtitle(path: str) -> bool:
+    """Whether ffmpeg's partial holds a subtitle: a file that parses with at least one cue.
+
+    ffmpeg can exit 0 having written nothing, and an empty `.en.srt` is exactly what a job must
+    never be left with: the next job would translate it instead of extracting again."""
+    try:
+        return bool(pysubs2.load(path))
+    except Exception:
+        return False
+
+
+def _remove_partial_subtitle(path: str) -> None:
+    """Remove `<video>.en.srt.partial` when there is one - including one a killed run left."""
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+
+
 async def extract_english_sub_from_mkv(mkv_path: str) -> str | None:
     """
     Extract English subtitle from a specific MKV file.
     Returns the path to the extracted .en.srt file, or None if failed.
+
+    ffmpeg writes to `<video>.en.srt.partial`, which becomes `<video>.en.srt` only when ffmpeg
+    succeeded and wrote a subtitle. A partial left by a killed run is removed before extracting,
+    and the partial is removed on every failure path, so no failed or interrupted extraction
+    leaves an `.en.srt` for the next job to mistake for a real source.
     """
     if not await in_media_pool(os.path.exists, mkv_path):
         logger.error(f"MKV file not found: {mkv_path}")
         return None
+
+    out_srt = sidecar_subtitle_path(mkv_path, SOURCE_LANG)
+    partial = partial_subtitle_path(out_srt)
+    await in_media_pool(_remove_partial_subtitle, partial)
 
     logger.info(f"EXTRACT: Probing MKV: {mkv_path}")
 
@@ -438,26 +466,32 @@ async def extract_english_sub_from_mkv(mkv_path: str) -> str | None:
             logger.warning(f"EXTRACT: No subtitle streams found in {mkv_path}")
             return None
 
-        # Extract to .en.srt
+        # Extract to the partial. `-f srt` is needed because ffmpeg picks the format from the
+        # output extension, and `.partial` names no format it knows.
         stream_index = eng_stream["index"]
-        out_srt = sidecar_subtitle_path(mkv_path, SOURCE_LANG)
-
         extract_cmd = [
             "ffmpeg", "-v", "quiet", "-i", mkv_path,
-            "-map", f"0:{stream_index}", "-y", out_srt
+            "-map", f"0:{stream_index}", "-f", "srt", "-y", partial
         ]
         result = await asyncio.to_thread(
             subprocess.run, extract_cmd, capture_output=True, text=True
         )
 
-        if result.returncode == 0 and await in_media_pool(os.path.exists, out_srt):
-            logger.info(f"EXTRACT: Extracted -> {os.path.basename(out_srt)}")
-            return out_srt
-        else:
+        if result.returncode != 0:
             logger.error(f"EXTRACT: ffmpeg failed: {result.stderr}")
+            await in_media_pool(_remove_partial_subtitle, partial)
             return None
+        if not await in_media_pool(_partial_is_a_subtitle, partial):
+            logger.error(f"EXTRACT: ffmpeg wrote no subtitle to {os.path.basename(partial)}")
+            await in_media_pool(_remove_partial_subtitle, partial)
+            return None
+
+        await in_media_pool(os.replace, partial, out_srt)
+        logger.info(f"EXTRACT: Extracted -> {os.path.basename(out_srt)}")
+        return out_srt
     except Exception as e:
         logger.error(f"EXTRACT: Error probing/extracting {mkv_path}: {e}")
+        await in_media_pool(_remove_partial_subtitle, partial)
         return None
 
 async def find_or_extract_english_sub(folder: str) -> str | None:
@@ -479,6 +513,41 @@ async def find_or_extract_english_sub(folder: str) -> str | None:
 
     mkv_path = os.path.join(folder, mkv_files[0])
     return await extract_english_sub_from_mkv(mkv_path)
+
+
+# ================= ENGLISH SOURCE LOOKUP =================
+
+# What a finished translate job's message says about where its English came from, so an
+# off-sync translation can be traced back to the source it was translated from.
+SOURCE_FROM_SIDECAR = "existing .en.srt"
+SOURCE_FROM_EXTRACTION = "extracted from the video"
+
+
+@dataclass(frozen=True)
+class EnglishSource:
+    """The English subtitle a translate job translates, and where it came from.
+
+    `label` is the source part of the job's finished message:
+    `Wrote <file> (English: <label>)`."""
+    path: str
+    label: str
+
+
+async def find_english_source(video_path: str) -> EnglishSource | None:
+    """One step for the English source a translate job needs: the `.en.srt` already next to
+    the video, or the one extracted from the video.
+
+    Returns the source and where it came from, or None when the title has no English source
+    anywhere. The legacy `/translate` folder flow keeps calling extract_english_sub_from_mkv
+    directly, with no source lookup and no label."""
+    sidecar = sidecar_subtitle_path(video_path, SOURCE_LANG)
+    if await in_media_pool(os.path.exists, sidecar):
+        return EnglishSource(sidecar, SOURCE_FROM_SIDECAR)
+
+    extracted = await extract_english_sub_from_mkv(video_path)
+    if extracted is None:
+        return None
+    return EnglishSource(extracted, SOURCE_FROM_EXTRACTION)
 
 
 def _english_and_video_files(folder: str) -> tuple[list[str], list[str]]:
@@ -1009,16 +1078,14 @@ async def run_translate_job(job, report) -> tuple[str, str]:
     out_path = sidecar_subtitle_path(video, lang)
     if await in_media_pool(os.path.exists, out_path) and not job["overwrite"]:
         return "skipped", f"{os.path.basename(out_path)} already exists"
-    source = sidecar_subtitle_path(video, SOURCE_LANG)
-    if not await in_media_pool(os.path.exists, source):
-        source = await extract_english_sub_from_mkv(video)
-        if source is None:
-            return "failed", "No English subtitle (no .en.srt and none in the video)"
+    english = await find_english_source(video)
+    if english is None:
+        return "failed", "No English subtitle (no .en.srt and none in the video)"
     translator = Translator(backend=job["backend"], model=job["model"])
-    outcome = await translate_single_subtitle(source, translator, lang, progress=report,
+    outcome = await translate_single_subtitle(english.path, translator, lang, progress=report,
                                               queue_on_limit=False, require_all=True)
     if outcome:
-        return "done", f"Wrote {os.path.basename(out_path)}"
+        return "done", f"Wrote {os.path.basename(out_path)} (English: {english.label})"
     if outcome.limit:
         _gemini_blocked_until = time.time() + GEMINI_RETRY_SECONDS
         return "queued", "Waiting for Gemini's daily limit"

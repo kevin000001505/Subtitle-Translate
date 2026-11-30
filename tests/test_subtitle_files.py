@@ -1,6 +1,7 @@
 import pytest
 
-from subtitle_files import canonical_lang, output_subtitle_path, sidecar_subtitle_path
+from subtitle_files import (canonical_lang, is_source_subtitle, output_subtitle_path, partial_subtitle_path,
+                            sidecar_subtitle_path)
 
 
 @pytest.mark.parametrize("lang", ["zh-TW", "ja"])
@@ -36,3 +37,14 @@ def test_language_codes_get_bcp47_casing(code, canonical):
 
 def test_an_upper_case_EN_source_gets_the_plain_target_name():
     assert output_subtitle_path("/media/M/Movie.EN.srt", "ja") == "/media/M/Movie.ja.srt"
+
+
+def test_an_extraction_writes_to_a_partial_next_to_the_english_source():
+    assert partial_subtitle_path("/media/M/Movie.en.srt") == "/media/M/Movie.en.srt.partial"
+
+
+@pytest.mark.parametrize("path", ["/media/M/Movie.en.srt.partial", "/media/M/Movie.partial"])
+def test_a_partial_is_not_a_source_subtitle(path):
+    """A partial is only ever the temporary file behind a real subtitle, so no check that
+    looks for English sources picks it up."""
+    assert not is_source_subtitle(path)

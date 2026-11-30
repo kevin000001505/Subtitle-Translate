@@ -51,3 +51,11 @@ _Avoid_: batch, block
 **Context lines**:
 The `CONTEXT_LINES` English cues just before a paragraph, sent with it so its first line is not translated blind. They are English only, never earlier translations, so every paragraph's request can run at the same time. Whatever the model returns for them is dropped.
 _Avoid_: lead-in, history
+
+**English source**:
+The English subtitle a translate job translates, and where it came from. A job looks it up in one step, in this order: an existing `.en.srt` next to the video, then extraction from the video. A finished job's message names it: `Wrote <file> (English: existing .en.srt)` or `Wrote <file> (English: extracted from the video)`.
+_Avoid_: source file, input subtitle
+
+**Partial subtitle**:
+The temporary file `<video>.en.srt.partial` that an extraction writes before it becomes `<video>.en.srt`. Only a complete result is renamed, so a failed or killed extraction leaves no empty `.en.srt` that the next job would mistake for a real source. A leftover partial is removed before the next attempt, and no file check or media server listing treats it as a subtitle.
+_Avoid_: temp file, half-written subtitle
