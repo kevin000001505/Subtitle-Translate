@@ -25,6 +25,7 @@ import subtitle_fetch  # noqa: E402
 import translate_gemma  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from media_servers import Jellyfin, PathMap  # noqa: E402
+from subtitle_files import LANGUAGES  # noqa: E402
 
 SAMPLE_SRT = """1
 00:00:01,000 --> 00:00:02,000
@@ -67,44 +68,100 @@ def chunk_lines(request_json):
     return request_json["messages"][1]["content"].split("INPUT:", 1)[1]
 
 
+# The language codes the app knows, each matched whole: neither inside a word
+# ("when", "enough") nor inside a longer code ("zh" inside "zh-TW").
+_LANG_CODE_RE = re.compile(r"(?<![\w-])(" + "|".join(
+    re.escape(code) for code in LANGUAGES) + r")(?![\w-])")
+
+
+def request_text(request_json) -> str:
+    """Everything a llama-swap request asks the model to read: TranslateGemma's
+    hand-built prompt up to the first sequence the request says to stop at (a
+    real model writes nothing from there on), or every message of a chat request."""
+    if "prompt" in request_json:               # TranslateGemma's hand-built prompt
+        text = request_json["prompt"]
+        for stop in request_json.get("stop", []):
+            text = text.split(stop, 1)[0]
+        return text
+    return "\n".join(message["content"] for message in request_json["messages"])
+
+
+def target_lang_of(request_json) -> str:
+    """The language code a llama-swap request asks its reply to be written in:
+    the last code named in the request's opening block - the text before its
+    first blank line, where a prompt says what it translates into - or, when
+    that block names no code, the last code named anywhere in the request.
+
+    Read from the codes the request carries rather than by matching the
+    production prompt's phrasing, so a prompt worded differently (a benchmark's
+    own single prompt, or one that names a source language other than English)
+    is still answered in the language it asks for. All it asks of a prompt is
+    that its opening block name the target language last, as "<source> to
+    <target>" and "<source> into <target>" both do. Dialogue cannot change the
+    answer: the lines, and the context preview a chat prompt repeats them in,
+    both come after that opening block."""
+    text = request_text(request_json)
+    for block in (text.split("\n\n", 1)[0], text):
+        codes = _LANG_CODE_RE.findall(block)
+        if codes:
+            return codes[-1]
+    raise AssertionError(f"this request names no language the app knows: {request_json}")
+
+
 class FakeLlamaSwap:
     """Stands in for llama-swap's /v1/completions (TranslateGemma) and
     /v1/chat/completions (every other model) over HTTP.
 
-    Answers each `[ID] text` input line with `[ID] <target_lang_code>: text`,
-    so a test can see which language the request asked for."""
+    Answers each `[ID] text` line it was sent with `[ID] <target_lang_code>: text`,
+    so a test can see which language the request asked for. Context lines are
+    answered along with the chunk's own, as a real model may: the caller keeps
+    only the IDs of the chunk it asked about."""
 
     def __init__(self, status_code=200):
         self.status_code = status_code
         self.requests = []
         self.prefix = ""   # e.g. a <think> block a reasoning model emits first
+        # Source line -> the translation this model answers it with. A line nobody
+        # scripted falls back to the echo above. A score is only legible when the
+        # test can say what the model said: scoring the echo against a Chinese
+        # reference says nothing but "not Chinese".
+        self.answers = {}
+        # Optional per-model overrides for multi-model comparisons: model id ->
+        # {source_line: translation}, and model ids that fail as unreachable.
+        self.model_answers = {}
+        self.failing_models = set()
 
     def post(self, url, headers=None, json=None, timeout=None):
         self.requests.append({"url": url, "json": json})
-        if self.status_code != 200:
-            return FakeResponse(self.status_code, "server error")
-        if "prompt" in json:                   # TranslateGemma: context lines and chunk lines
-            body = json["prompt"].split(":\n\n\n", 1)[1].split("<end_of_turn>", 1)[0]
-            target = re.search(r"\((\S+)\) translator", json["prompt"]).group(1)
-        else:                                  # plain chat prompt: system names the language
-            body = chunk_lines(json)
-            target = re.search(r"\((\S+)\)\.", json["messages"][0]["content"]).group(1)
-        reply = "\n".join(f"[{i}] {target}: {t}" for i, t in _LINE_RE.findall(body))
+        model = (json or {}).get("model")
+        if self.status_code != 200 or model in self.failing_models:
+            return FakeResponse(self.status_code if self.status_code != 200 else 500, "server error")
+        target = target_lang_of(json)
+        answers = self.model_answers.get(model, self.answers)
+        reply = "\n".join(f"[{i}] {answers.get(t, f'{target}: {t}')}"
+                          for i, t in _LINE_RE.findall(request_text(json)))
         return FakeResponse(200, self.prefix + reply)
 
 
 class FakeGemini:
-    """Stands in for google-genai's async client: client.aio.models.generate_content."""
+    """Stands in for google-genai's async client: client.aio.models.generate_content.
+
+    `configs` holds the generation config of each call, which is where a caller that
+    holds Gemini to a temperature puts it (a benchmark run records the temperature it
+    used, so it cannot leave Gemini sampling at a default of its own). A translate
+    job names none and the config is None, as the real client's default is."""
 
     def __init__(self):
         self.prompts = []
         self.models_used = []
+        self.configs = []
         self.aio = self
         self.models = self
 
-    async def generate_content(self, model, contents):
+    async def generate_content(self, model, contents, config=None):
         self.prompts.append(contents)
         self.models_used.append(model)
+        self.configs.append(config)
         body = contents.split("INPUT:", 1)[1]
         reply = "\n".join(f"[{i}] gemini: {t}" for i, t in _LINE_RE.findall(body))
 

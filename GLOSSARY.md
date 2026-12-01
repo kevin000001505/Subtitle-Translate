@@ -39,7 +39,7 @@ The folder the backend opens media files from: `/media` in the container, the lo
 _Avoid_: media drive, media share
 
 **Media pool**:
-The threads the backend uses to open media-folder files, separate from the lookup, model and poster pools. Only these threads can be held by a stalled **media folder**: one check holds one of the pool's `MEDIA_POOL_WORKERS` threads until the folder answers, and the lookup, model and poster pools and the event loop stay free. Only a job or a legacy request (`/translate`, `/sync`) waits here, and it waits as long as the folder takes, in a thread no page depends on. No page asks the media pool for anything, because a **badge** comes from **listed sidecars**, never from a file check.
+The threads the backend uses to open media-folder files, separate from the lookup, model and poster pools. Only these threads can be held by a stalled **media folder**: one check holds one of the pool's `MEDIA_POOL_WORKERS` threads until the folder answers, and the lookup, model and poster pools and the event loop stay free. Only a job, a legacy request (`/translate`, `/sync`), or an explicit operator action that reads subtitle files — registering a **test case**, or checking a **reference subtitle** against its snapshot — waits here, and it waits as long as the folder takes, in a thread no page depends on. No page asks the media pool for anything, because a **badge** comes from **listed sidecars**, never from a file check, and a **benchmark run**'s candidate and case lists answer from the media server's listings and from stored data.
 _Avoid_: media thread, worker pool
 
 **Media library**:
@@ -51,7 +51,7 @@ A subtitle file a media server reported next to an item's video file, in that it
 _Avoid_: media-side subtitle (for the file itself), Jellyfin subtitle, embedded subtitle
 
 **Badge**:
-The one mark a title carries on a library page or a show page; the API names this field `status`. `done` when a **listed sidecar** for the chosen language exists, or when the **job queue** holds a translate job that finished for that title and language — the media server has not listed the sidecar that job wrote yet. `running` when the **job queue** holds a queued or running job for that title and language, `missing` when the title has a reachable file and neither is true, `unmapped` when the media server reports a file no path map rule reaches, and `unavailable` when the title has no file at all. Only a translate job answers done: a finished sync job changed a subtitle that was already there, and a failed job saved nothing. The library pages and a show page answer their badges from the media server's listings and the job queue, and open no file in the **media folder**. A show carries its own badge, rolled up from its episodes': `running` when any episode is running, otherwise `done` when every available episode is done, `partial` when some are, `missing` when none are, and `unmapped` or `unavailable` when no episode is available. An episode is available when it has a file a job could use.
+The one mark a title carries on a library page or a show page; the API names this field `status`. `done` when a **listed sidecar** for the chosen language exists, or when the **job queue** holds a translate job that finished for that title and language — the media server has not listed the sidecar that job wrote yet. `running` when the **job queue** holds a queued or running translate or sync job for that title and language, `missing` when the title has a reachable file and neither is true, `unmapped` when the media server reports a file no path map rule reaches, and `unavailable` when the title has no file at all. Only a translate job answers done: a finished sync job changed a subtitle that was already there, and a failed job saved nothing. Only a job that works on a title's subtitles answers running: a queued or running job for any other operation leaves the badge exactly as it was, so a **benchmark run** cannot make a title look as though it is being translated. The library pages and a show page answer their badges from the media server's listings and the job queue, and open no file in the **media folder**. A show carries its own badge, rolled up from its episodes': `running` when any episode is running, otherwise `done` when every available episode is done, `partial` when some are, `missing` when none are, and `unmapped` or `unavailable` when no episode is available. An episode is available when it has a file a job could use.
 _Avoid_: status icon, marker, translation state
 
 **Paragraph**:
@@ -91,16 +91,6 @@ What a translate job's message says while ffmpeg reads the video for its **Engli
 _Avoid_: extracting status, ffmpeg progress
 
 
-## Planned language: benchmark and library index
-
-These terms name concepts that are designed but not yet built. Unlike the entries
-above, nothing here describes how the service behaves today.
-
-**Library index**:
-The stored copy of a media server's listings that the pages read, refreshed on a
-schedule, so opening a page never waits on the media server.
-_Avoid_: library cache, Jellyfin cache, snapshot
-
 **Benchmark run**:
 One comparison of chosen models over chosen test cases, at a single fixed sample of
 paragraphs.
@@ -122,15 +112,29 @@ names. Distinct from the **English source**, which only a translate job has.
 _Avoid_: input subtitle, original subtitle
 
 **Coverage**:
-The share of a test case's sampled paragraphs that have an overlapping reference
-cue; a pair below the threshold is refused at registration.
+The share of a **test case**'s source paragraphs that have an overlapping
+**reference subtitle** cue, over an evenly spaced sample of the title's whole
+runtime; a pair below the threshold is refused at registration. Sampling the whole
+runtime, rather than only where the reference reaches, is what makes a reference
+taken from another release visible instead of scoring every model near zero.
 _Avoid_: overlap, alignment score, match rate
 
 **Contract failure**:
-A model reply that does not carry back the lines it was given, or that returns the
-source untranslated. Counted and reported beside a model's score, never folded
-into it.
+A model reply that does not carry back the lines it was given (`unusable`), a reply
+never received (`unanswered`), or output that returns the source untranslated
+(`echoed`). Counted and reported beside a model's score, never folded into it.
 _Avoid_: parse error, bad output, malformed response
+
+
+## Planned language: library index
+
+This term names a concept that is designed but not yet built. Unlike the entries
+above, nothing here describes how the service behaves today.
+
+**Library index**:
+The stored copy of a media server's listings that the pages read, refreshed on a
+schedule, so opening a page never waits on the media server.
+_Avoid_: library cache, Jellyfin cache, snapshot
 
 ## Relationships
 

@@ -16,6 +16,12 @@ TRANSLATE_GEMMA_API_KEY = os.getenv("TRANSLATE_GEMMA_API_KEY", "random_key")
 
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
 
+# What every request this service sends asks of a model. A benchmark run records the
+# temperature it used (issue #65) and must record this one: the figures come from
+# sampled output, so two models a hair apart are not ranked by it.
+TEMPERATURE = 0.2
+MAX_TOKENS = 4096
+
 
 def uses_translategemma_prompt(model: str) -> bool:
     """TranslateGemma gets its own fixed prompt (translategemma_prompt); every
@@ -98,51 +104,109 @@ class TranslateGemmaClient:
         self._min_interval = 0.1  # 100ms between requests to avoid overwhelming local server
         self._rate_lock = asyncio.Lock()
 
-    async def translate(self, batch_text: str, context_text: str = "", model: str = TRANSLATE_GEMMA_MODEL,
-                        target_lang: str = "zh-TW", previous_text: str = "") -> str | None:
-        """Translate batch_text (`[ID] text` lines). previous_text holds the
-        `[ID] text` lines just before it, sent as context; a reply may
-        translate them too, and the caller drops IDs outside the batch."""
+    def _translate_request(self, batch_text: str, context_text: str, model: str,
+                           target_lang: str, previous_text: str,
+                           source_lang: str) -> tuple[str, dict]:
         if uses_translategemma_prompt(model):
             url = f"{self.base_url}/v1/completions"
             text = f"{previous_text}\n\n{batch_text}" if previous_text else batch_text
             payload = {
                 "model": model,
-                "prompt": translategemma_prompt(text, SOURCE_LANG, target_lang),
-                "temperature": 0.2,
-                "max_tokens": 4096,
+                "prompt": translategemma_prompt(text, source_lang, target_lang),
+                "temperature": TEMPERATURE,
+                "max_tokens": MAX_TOKENS,
                 "stop": ["<end_of_turn>"],
             }
-        else:
-            url = f"{self.base_url}/v1/chat/completions"
-            instructions = (
-                "CRITICAL RULES:\n"
-                "1. Format MUST be: [ID] Translated Text (e.g., [0] Hello world)\n"
-                "2. If the original has multiple lines, your output MUST have multiple lines too.\n"
-                "3. Do not merge separate dialogue lines into one.\n"
-                "4. Keep the [ID] numbers in the same order as the input.\n"
-                "5. Do NOT add any extra text, explanations, or markdown formatting.\n"
-                "6. Output ONLY the translated lines in [ID] format.\n"
-                "7. Translate only the INPUT lines. PREVIOUS LINES are context.\n\n"
-            )
-            if context_text:
-                instructions += f"CONTEXT: The movie is about: {context_text[:2000]}...\n\n"
-            previous = (f"PREVIOUS LINES (context only, do not translate):\n{previous_text}\n\n"
-                        if previous_text else "")
-            payload = {
-                "model": model,
-                "messages": [
-                    {"role": "system", "content": (
-                        f"You translate English subtitles into {language_name(target_lang)} "
-                        f"({target_lang}).\n\n{instructions}")},
-                    {"role": "user", "content": f"{previous}INPUT:\n{batch_text}"},
-                ],
-                "temperature": 0.2,
-                "max_tokens": 4096,
-                # Qwen-style models think aloud unless told not to.
-                "chat_template_kwargs": {"enable_thinking": False},
-            }
+            return url, payload
+        url = f"{self.base_url}/v1/chat/completions"
+        instructions = (
+            "CRITICAL RULES:\n"
+            "1. Format MUST be: [ID] Translated Text (e.g., [0] Hello world)\n"
+            "2. If the original has multiple lines, your output MUST have multiple lines too.\n"
+            "3. Do not merge separate dialogue lines into one.\n"
+            "4. Keep the [ID] numbers in the same order as the input.\n"
+            "5. Do NOT add any extra text, explanations, or markdown formatting.\n"
+            "6. Output ONLY the translated lines in [ID] format.\n"
+            "7. Translate only the INPUT lines. PREVIOUS LINES are context.\n\n"
+        )
+        if context_text:
+            instructions += f"CONTEXT: The movie is about: {context_text[:2000]}...\n\n"
+        previous = (f"PREVIOUS LINES (context only, do not translate):\n{previous_text}\n\n"
+                    if previous_text else "")
+        payload = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": (
+                    f"You translate {language_name(source_lang)} subtitles into "
+                    f"{language_name(target_lang)} "
+                    f"({target_lang}).\n\n{instructions}")},
+                {"role": "user", "content": f"{previous}INPUT:\n{batch_text}"},
+            ],
+            "temperature": TEMPERATURE,
+            "max_tokens": MAX_TOKENS,
+            # Qwen-style models think aloud unless told not to.
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        return url, payload
 
+    def _prompt_request(self, prompt: str, model: str) -> tuple[str, dict]:
+        return f"{self.base_url}/v1/chat/completions", {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": TEMPERATURE,
+            "max_tokens": MAX_TOKENS,
+            # Qwen-style models think aloud unless told not to.
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+
+    async def translate(self, batch_text: str, context_text: str = "", model: str = TRANSLATE_GEMMA_MODEL,
+                        target_lang: str = "zh-TW", previous_text: str = "",
+                        source_lang: str = SOURCE_LANG) -> str | None:
+        """Translate batch_text (`[ID] text` lines). previous_text holds the
+        `[ID] text` lines just before it, sent as context; a reply may
+        translate them too, and the caller drops IDs outside the batch.
+
+        source_lang is the language batch_text is written in, named in the
+        prompt each branch builds. It defaults to SOURCE_LANG, which every
+        translate job has (GLOSSARY: English source): only a caller that reads
+        its own source subtitle has another."""
+        reply, _ = await self.translate_counted(batch_text, context_text, model,
+                                                target_lang, previous_text, source_lang)
+        return reply
+
+    async def translate_counted(self, batch_text: str, context_text: str = "",
+                                model: str = TRANSLATE_GEMMA_MODEL,
+                                target_lang: str = "zh-TW", previous_text: str = "",
+                                source_lang: str = SOURCE_LANG) -> tuple[str | None, int]:
+        """Same as translate(), also reporting how many retries were consumed."""
+        url, payload = self._translate_request(batch_text, context_text, model,
+                                               target_lang, previous_text, source_lang)
+        return await self._post_counted(url, payload)
+
+    async def send_prompt(self, prompt: str, model: str) -> str | None:
+        """Send a ready-made prompt to a chat model and return its reply.
+
+        A benchmark run assembles one prompt for every model it compares (issue #65)
+        and needs that exact text sent; translate() builds a prompt of its own
+        instead, so it cannot carry one. The prompt goes as the whole of a single
+        user message, so what the model reads is the prompt and nothing else."""
+        reply, _ = await self.send_prompt_counted(prompt, model)
+        return reply
+
+    async def send_prompt_counted(self, prompt: str, model: str) -> tuple[str | None, int]:
+        """Same as send_prompt(), also reporting how many retries were consumed."""
+        url, payload = self._prompt_request(prompt, model)
+        return await self._post_counted(url, payload)
+
+    async def _post(self, url: str, payload: dict) -> str | None:
+        """Ask llama-swap once, retrying twice, and answer with the reply text or
+        None. A reasoning model's <think> block is dropped."""
+        reply, _ = await self._post_counted(url, payload)
+        return reply
+
+    async def _post_counted(self, url: str, payload: dict) -> tuple[str | None, int]:
+        """Ask llama-swap once, retrying twice, and return (reply_or_None, retries_used).
+        A reasoning model's <think> block is dropped."""
         for attempt in range(3):
             try:
                 # Rate limiting — serialize the pre-call wait across coroutines
@@ -160,16 +224,16 @@ class TranslateGemmaClient:
                 if response.status_code != 200:
                     logger.warning(f"TranslateGemma error: {response.status_code} - {response.text[:200]}")
                     if attempt == 2:
-                        return None
+                        return None, attempt
                     await asyncio.sleep((attempt + 1) * 2)
                     continue
 
                 choice = response.json()["choices"][0]
                 content = choice["text"] if "prompt" in payload else choice["message"]["content"]
-                return _THINK_RE.sub("", content).strip()
+                return _THINK_RE.sub("", content).strip(), attempt
 
             except Exception as e:
                 logger.warning(f"TranslateGemma request failed (attempt {attempt + 1}): {e}")
                 if attempt == 2:
-                    return None
+                    return None, attempt
                 await asyncio.sleep((attempt + 1) * 2)

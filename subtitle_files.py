@@ -78,3 +78,57 @@ def output_subtitle_path(source_sub_path: str, lang: str = DEFAULT_TARGET_LANG) 
     if source_sub_path.endswith(".srt"):
         return f"{source_sub_path[:-len('.srt')]}(AI){subtitle_suffix(lang)}"
     return f"{source_sub_path}{subtitle_suffix(lang)}"
+
+
+def sidecar_spelling(video_path: str, sidecar_path: str) -> str | None:
+    """`Arrival.cht.srt` next to `Arrival.mkv` -> `cht`: whatever this file's name
+    puts between the video's name and `.srt`, exactly as the file spells it.
+
+    A library filled by Bazarr, by hand and by other tools over years spells the
+    same language several ways, and only the path says which subtitle a listed
+    sidecar (GLOSSARY) is, so this is where every such question starts. Anything
+    the name carries beside the language - Bazarr writes `forced`, `hi` and `sdh` -
+    stays part of the spelling, so it reaches whoever asks instead of disappearing
+    here: a forced subtitle covers only foreign dialogue and is nobody's reference.
+
+    None when the path is not a `.srt` named after this video: a subtitle in a
+    `Subs` folder, and an `.ass` beside the video, are not namings of it."""
+    stem = os.path.splitext(video_path)[0]
+    if not sidecar_path.startswith(f"{stem}.") or not sidecar_path.lower().endswith(".srt"):
+        return None
+    return sidecar_path[len(stem) + 1:-len(".srt")]
+
+
+def sidecar_named(video_path: str, naming: str) -> str:
+    """`Arrival.mkv` and `.cht.srt` -> `Arrival.cht.srt`: the file a naming names.
+
+    The inverse of `sidecar_spelling`, and the only way back from a naming an
+    operator was shown to the file it was read from: a benchmark test case stores
+    the naming it matched, never a path a caller handed it."""
+    return f"{os.path.splitext(video_path)[0]}{naming}"
+
+
+# The spellings a real library uses for a sidecar's language, each mapped onto the
+# LANGUAGES codes it can mean. A library filled by Bazarr, by OpenSubtitles, by hand
+# and by other tools over years holds several spellings of the same language, and only
+# the path says which subtitle a listed sidecar (GLOSSARY) is, so a spelling is all
+# there is to go on.
+#
+# A spelling that names two codes cannot be resolved by this table and must not be
+# resolved by guesswork: `zh`, `chi` and `zho` say "Chinese" and no more, and scoring
+# Traditional output against a Simplified reference looks exactly like a bad model.
+SIDECAR_LANG_ALIASES = {
+    "en": ("en",), "eng": ("en",),
+    "ja": ("ja",), "jpn": ("ja",), "jp": ("ja",),
+    "ko": ("ko",), "kor": ("ko",),
+    "zh-tw": ("zh-TW",), "zh-hant": ("zh-TW",), "zh-hk": ("zh-TW",), "cht": ("zh-TW",),
+    "zh-cn": ("zh-CN",), "zh-hans": ("zh-CN",), "chs": ("zh-CN",),
+    "zh": ("zh-TW", "zh-CN"), "chi": ("zh-TW", "zh-CN"), "zho": ("zh-TW", "zh-CN"),
+}
+
+
+def sidecar_langs(spelling: str | None) -> tuple[str, ...]:
+    """The LANGUAGES codes this sidecar spelling can name: one when the spelling
+    says which language it is, two when it cannot tell Traditional from Simplified
+    Chinese, and none when no alias recognises it at all."""
+    return SIDECAR_LANG_ALIASES.get((spelling or "").lower(), ())

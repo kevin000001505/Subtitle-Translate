@@ -192,3 +192,171 @@ main { padding: 20px 24px; }
     .run { margin-left: 0; width: 100%; justify-content: space-between; }
     .grid { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 12px; }
 }
+
+/* The Benchmark tab's candidate list: one row per title or episode, with the
+   subtitle naming matched on each side and any warning about that naming. */
+.candidates {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.candidate {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    align-items: baseline;
+    justify-content: space-between;
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: var(--panel);
+}
+
+.candidate-name { font-weight: 600; }
+
+/* The registered test cases sit under the candidate list, in the same rows. */
+.cases-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin: 20px 0 8px;
+}
+
+.cases-head h2 { font-size: 1rem; margin: 0; }
+
+.candidate-naming .link { margin-left: 12px; }
+
+.candidate-naming code {
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.08);
+}
+
+.chip-warn {
+    margin-left: 6px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 0.8em;
+    background: rgba(234, 179, 8, 0.16);
+    color: var(--partial);
+}
+
+.chip-warn.unrecognised {
+    background: rgba(239, 68, 68, 0.16);
+    color: var(--failed);
+}
+
+/* The Benchmark tab's own run control, under the test cases, and the list of runs
+   it has made. The grid's run row belongs to Translate and Sync: a benchmark run
+   takes registered cases, not posters. */
+.cases-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    margin: 12px 0 4px;
+}
+
+.cases-foot .field { margin: 0; }
+.cases-foot #sample-size { width: 72px; }
+.cases-foot #case-selection { margin-left: auto; }
+
+.model-picks {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.model-pick {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 9px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    font-size: 0.85rem;
+    cursor: pointer;
+}
+
+.model-pick:has(input:checked) { border-color: var(--accent); }
+
+/* What a run says about each model: one ranked table ordering models by corpus-level
+   chrF descending, with each model's per-case figures underneath. */
+.run-figures { padding: 8px 18px 0; }
+
+.run-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.9rem;
+}
+
+.run-table th, .run-table td {
+    padding: 5px 8px;
+    text-align: left;
+    border-bottom: 1px solid var(--line);
+}
+
+.run-table th {
+    font-size: 0.75rem;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+    color: var(--muted);
+}
+
+.run-table .num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.run-figure-model { font-weight: 600; }
+
+.run-figure-score {
+    font-size: 1.05rem;
+    font-weight: 600;
+}
+
+.run-case-row td {
+    padding-top: 2px;
+    padding-bottom: 2px;
+    font-size: 0.82rem;
+    border-bottom: none;
+}
+
+.run-case-name { padding-left: 16px; }
+
+.run-figure-note {
+    font-size: 0.8rem;
+    margin: 6px 0 2px;
+}
+
+.run-failures { color: var(--warn, #e5a50a); font-weight: 500; }
+
+/* One paragraph of a run: source, reference and the model's output side by side,
+   because a figure is not always enough to judge a translation by. */
+.run-rows { padding: 8px 18px 18px; overflow: auto; max-height: 56vh; }
+
+.run-row {
+    padding: 8px 0;
+    border-bottom: 1px solid var(--line);
+}
+
+.run-row-head { font-size: 0.8rem; margin-bottom: 4px; }
+
+.run-texts {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 12px;
+    font-size: 0.9rem;
+}
+
+.run-text-head { font-size: 0.75rem; text-transform: uppercase; letter-spacing: .04em; }
+
+.run-text > div { white-space: pre-wrap; }
+
+@media (max-width: 640px) {
+    .run-texts { grid-template-columns: 1fr; }
+}

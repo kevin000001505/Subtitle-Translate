@@ -1,5 +1,7 @@
+import ast
 import os
 import re
+import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -63,3 +65,86 @@ def test_the_compose_wires_the_webroot_check_and_restart_policies():
     assert "docker-entrypoint.sh" in program
     # nginx runs in the foreground, so it stays the container's main process.
     assert "daemon off;" in program
+
+
+# Which pip package provides each third-party module the backend imports. A module
+# that arrives as another package's dependency names that package. Every third-party
+# import needs an entry, so adding a dependency is a deliberate act rather than
+# something a new `import` line does quietly.
+PROVIDED_BY = {
+    "fastapi": "fastapi",
+    "google": "google-genai",
+    "pydantic": "fastapi",          # installed as fastapi's own dependency
+    "pysubs2": "pysubs2",
+    "requests": "requests",
+    "sacrebleu": "sacrebleu",       # chrF for the benchmark figures (issue #66)
+    "uvicorn": "uvicorn",
+}
+
+
+def third_party_modules():
+    """Every module the backend imports that is neither the standard library nor one
+    of its own files, found by parsing rather than by a line regex: an import inside
+    a `try` is indented and a regex anchored to the line start misses it."""
+    found = set()
+    for name in sorted(local_modules()):
+        tree = ast.parse(open(os.path.join(ROOT, f"{name}.py")).read())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                found |= {alias.name.split(".")[0] for alias in node.names}
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                found.add(node.module.split(".")[0])
+    return found - local_modules() - sys.stdlib_module_names
+
+
+def _requirement(token: str) -> tuple[str, str] | None:
+    """A pip requirement as (package, pinned version), the version empty when it is
+    not pinned; None when the token names no package."""
+    m = re.match(r'"?([A-Za-z0-9][\w.-]*)(?:==([\w.]+))?', token.strip())
+    return (m.group(1), m.group(2) or "") if m else None
+
+
+def image_installs() -> dict:
+    """The packages the image installs by name, and the version each is pinned to."""
+    found = {}
+    for line in open(os.path.join(ROOT, "Dockerfile")):
+        if "pip install" not in line:
+            continue
+        for token in line.split("pip install", 1)[1].split():
+            parsed = _requirement(token)
+            if parsed:
+                found[parsed[0]] = parsed[1]
+    return found
+
+
+def dev_requirements() -> dict:
+    """The same, from requirements-dev.txt."""
+    return dict(filter(None, (_requirement(line) for line
+                              in open(os.path.join(ROOT, "requirements-dev.txt"))
+                              if line.strip() and not line.startswith("#"))))
+
+
+def test_every_dependency_the_backend_imports_is_installed_by_the_image_and_the_dev_env():
+    """The image installs its dependencies BY NAME on a pip line of its own - it does
+    not read requirements-dev.txt - so a package added only to that file passes the
+    whole suite and crashes the container at import. Both are checked here, against
+    what the backend actually imports."""
+    installed, listed = image_installs(), dev_requirements()
+    for module in sorted(third_party_modules()):
+        package = PROVIDED_BY.get(module)
+        assert package, f"{module} is imported but nothing says which package provides it"
+        assert package in installed, f"the Dockerfile never installs {package} (imported as {module})"
+        assert package in listed, f"requirements-dev.txt never lists {package} (imported as {module})"
+
+
+def test_a_dependency_pinned_for_development_is_pinned_the_same_way_in_the_image():
+    """A metric that scores one way in the container and another on a developer's
+    machine is worse than no metric, and two benchmark runs months apart are only
+    comparable if the thing that scored them was the same. So where a version is
+    pinned at all, both places pin the same one."""
+    installed = image_installs()
+    for package, version in dev_requirements().items():
+        if version or installed.get(package):
+            assert installed.get(package) == version, \
+                f"{package} is pinned {version or '(unpinned)'} for development" \
+                f" but {installed.get(package) or '(unpinned)'} in the image"

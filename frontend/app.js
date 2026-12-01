@@ -6,6 +6,8 @@
      3. Preferences (localStorage)
      4. Pickers (server, language, model, operation)
      5. Library grid
+     5b. Benchmark candidates
+     5c. Benchmark runs
      6. Selection
      7. Show dialog
      8. Running jobs
@@ -25,6 +27,7 @@ const SYNC_REFERENCE = { auto: 'the best reference', srt: 'the English subtitle'
 const OPS = {
     translate: { label: 'Translate', meta: (j) => `to ${j.target_lang} with ${j.model}` },
     sync: { label: 'Sync', meta: (j) => `${j.target_lang} against ${SYNC_REFERENCE[j.params.priority] || j.params.priority}` },
+    benchmark: { label: 'Benchmark', meta: (j) => `to ${j.target_lang} with ${j.model}` },
 };
 
 const STATUS_LABEL = {
@@ -33,16 +36,49 @@ const STATUS_LABEL = {
 };
 const SOURCE_LANG = 'en';
 
+// What every tab says when there is no media server to ask: it names the one
+// setting that configures one.
+const NO_MEDIA_SERVER = 'No media server configured. Set JELLYFIN_URL in .env and restart the backend.';
+
+// What the Benchmark tab says about the naming it matched for one side of a pair.
+// A naming no alias recognises, and one that says Chinese without saying which
+// Chinese, are shown rather than resolved by guesswork: scoring Traditional output
+// against a Simplified reference looks exactly like a bad model.
+const NAMING_NOTE = {
+    ambiguous: 'cannot tell Traditional from Simplified',
+    unrecognised: 'no alias recognises this naming',
+};
+
+// What a registered case says about the reference file it was snapshotted from.
+// The case always holds its own copy, so none of these stops it being run: they
+// say whether a score taken today is comparable with one taken months ago.
+const REFERENCE_NOTE = {
+    changed: 'the file on disk is no longer this text',
+    missing: 'the file on disk is gone',
+    unchecked: 'not checked since it was registered',
+};
+
+// Why a candidate could not become a case. Coverage is reported with its own
+// number, so it is not in here.
+const SKIP_REASON = {
+    'no pair': 'has a subtitle in only one of the two languages',
+    'no file': 'has no video file',
+    unreadable: 'the media server lists a subtitle that is not on disk',
+};
+
 const state = {
     config: null,
     server: null,
     lang: 'zh-TW',
     op: 'translate',
+    sourceLang: SOURCE_LANG,    // benchmark only: the language a pair is scored from
     kind: 'all',
     query: '',
     titles: [],
-    selection: new Map(),   // key -> { kind, id, show_id?, label }
-    show: null,             // the show open in the dialog
+    selection: new Map(),       // key -> { kind, id, show_id?, label }
+    cases: new Map(),           // benchmark only: case id -> title, the cases a run would take
+    benchmarkModels: new Map(), // benchmark only: "backend|model" -> { backend, model }
+    show: null,                 // the show open in the dialog
     activeJobs: 0,
 };
 
@@ -87,7 +123,8 @@ function renderServerTabs() {
             state.selection.clear();
             updateRunButton();
             renderServerTabs();
-            loadLibrary();
+            if (state.op === 'benchmark') loadCandidates();
+            else loadLibrary();
         };
         tabs.append(b);
     }
@@ -103,7 +140,25 @@ function renderLanguages() {
     select.onchange = () => {
         state.lang = select.value;
         updateRunButton();
-        loadLibrary();
+        // The target language is the one control both tabs share, so the tab in
+        // front is the one that reloads: the grid would otherwise take back the
+        // state line the candidate list is using.
+        if (state.op === 'benchmark') loadCandidates();
+        else loadLibrary();
+    };
+
+    // The source language is data on the Benchmark tab only: a translate job always
+    // translates the English source.
+    const source = $('source-lang');
+    source.innerHTML = '';
+    for (const l of state.config.languages) {
+        source.append(el('option', { value: l.code, textContent: `${l.name} (${l.code})` }));
+    }
+    source.value = state.sourceLang;
+    source.onchange = () => {
+        state.sourceLang = source.value;
+        prefs.set('source_lang', source.value);
+        loadCandidates();
     };
 }
 
@@ -140,28 +195,94 @@ async function loadModels() {
     note.textContent = body.local_error ? `Local models unavailable: ${body.local_error}` : '';
 
     // Last pick, else the configured default, else any TranslateGemma model, else the first.
-    const values = [...select.options].map(o => o.value);
+    const values = [...select.options].map(o => o.value).filter(Boolean);
     const preferred = [prefs.get('model', ''), `llama-swap|${state.config.default_model}`,
                        values.find(v => /translategemma/i.test(v))];
-    select.value = preferred.find(v => v && values.includes(v)) || values[0];
-    select.onchange = () => prefs.set('model', select.value);
+    select.value = preferred.find(v => v && values.includes(v)) || values[0] || '';
+    select.onchange = () => {
+        prefs.set('model', select.value);
+        updateRunButton();
+    };
+    renderBenchmarkModels(body, select.value);
     updateRunButton();
+    updateBenchmarkButton();
+}
+
+function renderBenchmarkModels(body, fallbackKey) {
+    // The Benchmark tab compares several models in one run, so it gets a multi-select
+    // picker while Translate keeps its single select.
+    const box = $('benchmark-models');
+    box.innerHTML = '';
+    const available = [
+        ...body.local.map(m => ({ backend: 'llama-swap', model: m.id,
+                                  label: m.loaded ? `${m.name} ●` : m.name })),
+        ...(body.gemini ? [{ backend: 'gemini', model: body.gemini.id, label: body.gemini.name }] : []),
+    ];
+    state.benchmarkModels.clear();
+    if (!available.length) {
+        box.append(el('span', { className: 'muted', textContent: 'No model available' }));
+        return;
+    }
+    let saved = [];
+    try {
+        const parsed = JSON.parse(prefs.get('benchmark_models', '[]'));
+        if (Array.isArray(parsed)) saved = parsed;
+    } catch { saved = []; }
+    const keys = new Set(available.map(m => `${m.backend}|${m.model}`));
+    const initial = new Set(saved.filter(k => keys.has(k)));
+    if (!initial.size && fallbackKey && keys.has(fallbackKey)) initial.add(fallbackKey);
+    if (!initial.size) initial.add(`${available[0].backend}|${available[0].model}`);
+    for (const m of available) {
+        const key = `${m.backend}|${m.model}`;
+        const picked = initial.has(key);
+        if (picked) state.benchmarkModels.set(key, { backend: m.backend, model: m.model });
+        const check = el('input', { type: 'checkbox', checked: picked });
+        check.onchange = () => {
+            if (check.checked) state.benchmarkModels.set(key, { backend: m.backend, model: m.model });
+            else state.benchmarkModels.delete(key);
+            prefs.set('benchmark_models', JSON.stringify([...state.benchmarkModels.keys()]));
+            updateBenchmarkButton();
+        };
+        box.append(el('label', { className: 'model-pick' }, check, el('span', { textContent: m.label })));
+    }
 }
 
 function setOp(op) {
+    const leavingBenchmark = state.op === 'benchmark' && op !== 'benchmark';
     state.op = op;
-    for (const b of document.querySelectorAll('#op-tabs .op')) b.classList.toggle('active', b.dataset.op === op);
-    for (const name of Object.keys(OPS)) {
-        for (const node of document.querySelectorAll(`.op-${name}`)) node.classList.toggle('hidden', name !== op);
+    for (const b of document.querySelectorAll('#op-tabs .op')) {
+        b.classList.toggle('active', b.dataset.op === op);
+        for (const node of document.querySelectorAll(`.op-${b.dataset.op}`)) {
+            node.classList.toggle('hidden', b.dataset.op !== op);
+        }
+    }
+    const benchmarking = op === 'benchmark';
+    $('run-row').classList.toggle('hidden', benchmarking);
+    $('grid').classList.toggle('hidden', benchmarking);
+    $('benchmark').classList.toggle('hidden', !benchmarking);
+    // Search, the kind filter and reload belong to the grid, and the candidate
+    // list is not it. They come back with the grid.
+    for (const id of ['search', 'kind-filter', 'reload']) {
+        $(id).classList.toggle('hidden', benchmarking);
     }
     updateRunButton();
+    // The grid and the candidate list share the one state line, so whichever is in
+    // front writes it: loadCandidates for the list, the library's own load for the grid.
+    if (benchmarking) {
+        $('library-state').classList.add('hidden');
+        loadCandidates();
+        loadCases();
+        loadRuns();
+    } else if (leavingBenchmark) {
+        loadLibrary();
+    }
 }
 
 // 5. Library grid ──────────────────────────────────────────────
 async function loadLibrary(refresh = false) {
     const status = $('library-state');
     if (!state.server) {
-        status.textContent = 'No media server configured. Set JELLYFIN_URL in .env and restart the backend.';
+        status.textContent = NO_MEDIA_SERVER;
         status.classList.remove('hidden');
         $('grid').innerHTML = '';
         return;
@@ -242,6 +363,382 @@ function unmappedHint(name, serverPath) {
     return `${name}: ${serverPath} is outside ${variable} in .env, so this app can't reach the file`;
 }
 
+// 5b. Benchmark candidates ────────────────────────────────────
+let candidateRequestId = 0;
+
+async function loadCandidates() {
+    const reqId = ++candidateRequestId;
+    const status = $('benchmark-state');
+    const list = $('candidates');
+    status.classList.remove('hidden');
+    list.innerHTML = '';
+    if (!state.server) {
+        status.textContent = NO_MEDIA_SERVER;
+        return;
+    }
+    if (state.sourceLang === state.lang) {
+        status.textContent = 'Pick two different languages: a benchmark scores a translation against a human one.';
+        return;
+    }
+    status.textContent = 'Looking for titles with both subtitles…';
+    const query = new URLSearchParams({ server: state.server, source_lang: state.sourceLang,
+                                        target_lang: state.lang });
+    try {
+        const body = await api(`/benchmark/candidates?${query}`);
+        if (reqId !== candidateRequestId) return;
+        renderCandidates(body.candidates);
+    } catch (e) {
+        if (reqId !== candidateRequestId) return;
+        status.textContent = `Could not look for candidates: ${e.message}`;
+    }
+}
+
+async function registerCandidate(candidate, button) {
+    // One row, one candidate: the list names each episode separately, because each
+    // holds its own dialogue. Registering a whole show in one call is in the API
+    // (kind: "show") and has no control here yet.
+    button.disabled = true;
+    try {
+        const body = await api('/benchmark/cases', {
+            method: 'POST',
+            body: JSON.stringify({ server: state.server, kind: candidate.kind, id: candidate.id,
+                                   source_lang: state.sourceLang, target_lang: state.lang }),
+        });
+        toast(registrationOutcome(body));
+        loadCases();
+    } catch (e) {
+        toast(`Could not register: ${e.message}`);
+    } finally {
+        button.disabled = false;
+    }
+}
+
+function registrationOutcome(body) {
+    // The number alone would hide a refusal, and a refusal is the whole reason
+    // coverage is measured: it is named with the coverage found.
+    const lines = body.created.map(c => `${c.title}: registered, ${percent(c.coverage)} covered`);
+    for (const r of body.refused) {
+        lines.push(`${r.title}: refused, only ${percent(r.coverage)} of it covered` +
+                   ` (${percent(body.threshold)} needed)`);
+    }
+    for (const s of body.skipped) lines.push(`${s.title}: ${SKIP_REASON[s.reason] || s.reason}`);
+    return lines.join(' · ') || 'Nothing to register';
+}
+
+async function loadCases() {
+    const status = $('cases-state');
+    try {
+        renderCases((await api('/benchmark/cases')).cases);
+    } catch (e) {
+        status.classList.remove('hidden');
+        status.textContent = `Could not read the test cases: ${e.message}`;
+    }
+}
+
+async function checkReferences() {
+    // Reading the files is an action, never a page load: the button is the action.
+    const button = $('check-references');
+    button.disabled = true;
+    try {
+        const cases = (await api('/benchmark/cases/check', { method: 'POST' })).cases;
+        renderCases(cases);
+        const moved = cases.filter(c => c.reference.status !== 'matched');
+        toast(moved.length ? `${moved.length} reference(s) no longer match their snapshot`
+                           : 'Every reference still matches its snapshot');
+    } catch (e) {
+        toast(`Could not check the references: ${e.message}`);
+    } finally {
+        button.disabled = false;
+    }
+}
+
+async function removeCase(id) {
+    try {
+        await api(`/benchmark/cases/${id}`, { method: 'DELETE' });
+        loadCases();
+    } catch (e) {
+        toast(`Could not remove the case: ${e.message}`);
+    }
+}
+
+function renderCases(cases) {
+    const status = $('cases-state');
+    const list = $('cases');
+    list.innerHTML = '';
+    status.classList.toggle('hidden', cases.length > 0);
+    // A case that has been removed cannot be run, so it leaves the selection with it.
+    const registered = new Set(cases.map(c => c.id));
+    for (const id of [...state.cases.keys()]) if (!registered.has(id)) state.cases.delete(id);
+    updateBenchmarkButton();
+    if (!cases.length) {
+        status.textContent = 'No test case registered yet. Register a candidate above.';
+        return;
+    }
+    for (const c of cases) {
+        const row = el('li', { className: 'candidate' });
+        const pick = el('input', { type: 'checkbox', checked: state.cases.has(c.id) });
+        pick.onchange = () => {
+            if (pick.checked) state.cases.set(c.id, c.title); else state.cases.delete(c.id);
+            updateBenchmarkButton();
+        };
+        row.append(el('label', { className: 'candidate-name' }, pick,
+                      el('span', { textContent: ` ${c.title}` })));
+        const detail = el('span', { className: 'candidate-naming' });
+        detail.append(el('span', { className: 'muted',
+                                   textContent: `${c.source_lang}→${c.target_lang} · ` }),
+                      el('code', { textContent: c.target_naming }),
+                      el('span', { className: 'muted',
+                                   textContent: ` ${c.reference.cues} cues · ${percent(c.coverage)} covered` }));
+        const note = REFERENCE_NOTE[c.reference.status];
+        if (note) detail.append(el('span', { className: `chip-warn ${c.reference.status}`, textContent: note }));
+        detail.append(el('button', { className: 'link', textContent: 'Remove',
+                                     onclick: () => removeCase(c.id) }));
+        row.append(detail);
+        list.append(row);
+    }
+}
+
+function percent(share) { return `${Math.round(share * 100)}%`; }
+
+// 5c. Benchmark runs ──────────────────────────────────────────
+function updateBenchmarkButton() {
+    const button = $('run-benchmark');
+    const cases = state.cases.size;
+    const models = state.benchmarkModels.size;
+    const parts = [
+        cases ? `${cases} test case${cases === 1 ? '' : 's'}` : '',
+        models ? `${models} model${models === 1 ? '' : 's'}` : 'no model selected',
+    ].filter(Boolean);
+    $('case-selection').textContent = cases ? `Selected: ${parts.join(' · ')}` : 'No test case selected';
+    button.disabled = !cases || !models;
+    button.textContent = cases ? `Benchmark ${cases} selected` : 'Benchmark';
+}
+
+async function runBenchmark() {
+    const models = [...state.benchmarkModels.values()];
+    if (!models.length) return;
+    const button = $('run-benchmark');
+    button.disabled = true;
+    try {
+        const body = await api('/benchmark/runs', {
+            method: 'POST',
+            body: JSON.stringify({ cases: [...state.cases.keys()], models,
+                                   size: Number($('sample-size').value) || undefined }),
+        });
+        const label = models.length === 1 ? models[0].model : `${models.length} models`;
+        toast(`Queued ${body.queued} benchmark job${body.queued === 1 ? '' : 's'} with ${label}`);
+        refreshJobs();
+        loadRuns();
+    } catch (e) {
+        toast(`Could not start the run: ${e.message}`);
+    } finally {
+        updateBenchmarkButton();
+    }
+}
+
+async function loadRuns() {
+    const status = $('runs-state');
+    try {
+        renderRuns((await api('/benchmark/runs')).runs);
+    } catch (e) {
+        status.classList.remove('hidden');
+        status.textContent = `Could not read the runs: ${e.message}`;
+    }
+}
+
+async function deleteRun(id) {
+    try {
+        await api(`/benchmark/runs/${id}`, { method: 'DELETE' });
+        toast(`Deleted run ${id}`);
+        loadRuns();
+    } catch (e) {
+        toast(`Could not delete run ${id}: ${e.message}`);
+    }
+}
+
+function renderRuns(runs) {
+    const status = $('runs-state');
+    const list = $('runs');
+    list.innerHTML = '';
+    status.classList.toggle('hidden', runs.length > 0);
+    if (!runs.length) {
+        status.textContent = 'No run yet. Select test cases and models, then press Benchmark.';
+        return;
+    }
+    for (const r of runs) {
+        const row = el('li', { className: 'candidate' });
+        row.append(el('span', { className: 'candidate-name',
+                                textContent: `Run ${r.id} — ${when(r.created_at)}` }));
+        const detail = el('span', { className: 'candidate-naming' });
+        detail.append(el('span', { className: 'muted',
+                                   textContent: `${r.paragraphs} paragraph${r.paragraphs === 1 ? '' : 's'}`
+                                              + ` · sample ${r.sample_size}/case · temperature ${r.temperature}` }),
+                      el('button', { className: 'link', textContent: 'Read',
+                                     onclick: () => openRun(r.id) }),
+                      el('button', { className: 'link', textContent: 'Delete',
+                                     onclick: () => deleteRun(r.id) }));
+        row.append(detail);
+        list.append(row);
+    }
+}
+
+async function openRun(id) {
+    $('run-title').textContent = `Run ${id}`;
+    $('run-meta').textContent = 'Loading…';
+    $('run-figures').innerHTML = '';
+    $('run-rows').innerHTML = '';
+    $('run-dialog').showModal();
+    let body;
+    try {
+        body = await api(`/benchmark/runs/${id}`);
+    } catch (e) {
+        $('run-meta').textContent = `Could not read this run: ${e.message}`;
+        return;
+    }
+    const models = body.models.map(m => m.model);
+    $('run-meta').textContent = `${body.results.length} paragraph(s) · sample of up to `
+        + `${body.sample_size} · temperature ${body.temperature} · ${models.join(', ') || 'no model answered'}`;
+    renderRunFigures(body.models, body.temperature);
+    renderRunRows(body.results);
+}
+
+const FAILURE_LABEL = {
+    unusable: 'missing lines',
+    unanswered: 'no reply',
+    echoed: 'echoed source',
+};
+
+function failureSummary(cf) {
+    if (!cf || !cf.total) return '0';
+    const parts = [
+        cf.unusable && `${cf.unusable} unusable`,
+        cf.unanswered && `${cf.unanswered} unanswered`,
+        cf.echoed && `${cf.echoed} echoed`,
+    ].filter(Boolean);
+    return `${cf.total} (${parts.join(', ')})`;
+}
+
+function renderRunFigures(models, temperature) {
+    // Models come back ranked by corpus-level chrF descending, with each model's
+    // contract-failure counts and retries beside its score (never folded into it),
+    // and per-case figures underneath.
+    const box = $('run-figures');
+    box.innerHTML = '';
+    if (!models || !models.length) return;
+    const table = el('table', { className: 'run-table' },
+        el('thead', {}, el('tr', {},
+            el('th', { textContent: '#' }),
+            el('th', { textContent: 'Model' }),
+            el('th', { className: 'num', textContent: 'Corpus chrF' }),
+            el('th', { className: 'num', textContent: 'Scored' }),
+            el('th', { textContent: 'Contract failures' }),
+            el('th', { className: 'num', textContent: 'Retries' }))));
+    const tbody = el('tbody');
+    models.forEach((m, index) => {
+        const hasFailures = m.contract_failures && m.contract_failures.total > 0;
+        tbody.append(el('tr', { className: 'run-model-row' },
+            el('td', { className: 'num muted', textContent: `${index + 1}` }),
+            el('td', {},
+                el('span', { className: 'run-figure-model', textContent: m.model }),
+                el('span', { className: 'muted', textContent: ` · ${m.backend}` })),
+            el('td', { className: 'num run-figure-score', textContent: chrf(m.chrf) }),
+            el('td', { className: 'num muted', textContent: `${m.scored}/${m.paragraphs}` }),
+            el('td', { className: hasFailures ? 'run-failures' : 'muted',
+                       textContent: failureSummary(m.contract_failures) }),
+            el('td', { className: 'num muted', textContent: `${m.retries ?? 0}` })));
+        for (const c of m.cases) {
+            const caseFailures = c.contract_failures && c.contract_failures.total > 0;
+            tbody.append(el('tr', { className: 'run-case-row' },
+                el('td', {}),
+                el('td', { className: 'muted run-case-name', textContent: c.case || `Case ${c.case_id}` }),
+                el('td', { className: 'num muted', textContent: chrf(c.chrf) }),
+                el('td', { className: 'num muted', textContent: `${c.scored}/${c.paragraphs}` }),
+                el('td', { className: caseFailures ? 'run-failures' : 'muted',
+                           textContent: failureSummary(c.contract_failures) }),
+                el('td', { className: 'num muted', textContent: `${c.retries ?? 0}` })));
+        }
+    });
+    table.append(tbody);
+    box.append(table,
+               el('p', { className: 'muted run-figure-note',
+                         textContent: `Corpus-level chrF at temperature ${temperature} (pooled across scored paragraphs; contract failures excluded).` }));
+}
+
+// A chrF figure as it is read: 0 to 100, two decimals, because two models can sit
+// within a point of each other at this temperature.
+function chrf(score) { return score === null || score === undefined ? '—' : score.toFixed(2); }
+
+function renderRunRows(results) {
+    // Source, reference and the model's output in one row each, because a figure is
+    // not always enough: the operator reads the three and judges for themselves.
+    const box = $('run-rows');
+    box.innerHTML = '';
+    for (const r of results) {
+        const failed = r.status && r.status !== 'ok';
+        const head = el('div', { className: 'run-row-head muted' },
+            `${r.case || `Case ${r.case_id}`} · paragraph ${r.paragraph} · ${r.model}`,
+            failed ? ' · ' : ` · chrF ${chrf(r.chrf)}`);
+        if (failed) {
+            head.append(el('span', { className: 'chip-warn',
+                                     textContent: `${r.status}: ${FAILURE_LABEL[r.status] || r.status}` }));
+        }
+        if (r.retries) {
+            head.append(` · ${r.retries} ${r.retries === 1 ? 'retry' : 'retries'}`);
+        }
+        box.append(el('article', { className: 'run-row' },
+            head,
+            el('div', { className: 'run-texts' },
+                column('Source', r.source), column('Reference', r.reference),
+                column(r.model, r.output || '(nothing came back)'))));
+    }
+}
+
+function column(heading, text) {
+    return el('div', { className: 'run-text' },
+              el('div', { className: 'run-text-head muted', textContent: heading }),
+              el('div', { textContent: text }));
+}
+
+function when(seconds) {
+    try { return new Date(seconds * 1000).toLocaleString(); } catch { return `${seconds}`; }
+}
+
+function candidateLabel(c) {
+    const episode = `S${String(c.season).padStart(2, '0')}E${String(c.number).padStart(2, '0')}`;
+    return c.kind === 'episode' ? `${c.show} ${episode} — ${c.name}` : c.name;
+}
+
+function namingSide(side) {
+    const note = NAMING_NOTE[side.status];
+    const naming = el('code', { textContent: side.naming });
+    if (!note) return [naming];
+    return [naming, el('span', { className: `chip-warn ${side.status}`, textContent: note })];
+}
+
+function renderCandidates(candidates) {
+    const status = $('benchmark-state');
+    const list = $('candidates');
+    list.innerHTML = '';
+    if (!candidates.length) {
+        status.textContent = `No title has a subtitle in both ${state.sourceLang} and ${state.lang}.`;
+        return;
+    }
+    status.classList.add('hidden');
+    for (const c of candidates) {
+        const row = el('li', { className: 'candidate' });
+        row.append(el('span', { className: 'candidate-name', textContent: candidateLabel(c) }));
+        const naming = el('span', { className: 'candidate-naming' });
+        naming.append(el('span', { className: 'muted', textContent: `${state.sourceLang}: ` }),
+                      ...namingSide(c.source),
+                      el('span', { className: 'muted', textContent: ` ${state.lang}: ` }),
+                      ...namingSide(c.target));
+        naming.append(el('button', { className: 'link', textContent: 'Register',
+                                     onclick: (e) => registerCandidate(c, e.target) }));
+        row.append(naming);
+        list.append(row);
+    }
+}
+
 // 6. Selection ─────────────────────────────────────────────────
 function selectionKey(kind, id) { return `${kind}:${id}`; }
 
@@ -253,6 +750,7 @@ function toggleSelection(item, on) {
 }
 
 function updateRunButton() {
+    if (state.op === 'benchmark') return;   // the Benchmark tab has its own run control
     const n = state.selection.size;
     const items = [...state.selection.values()];
     const shows = items.filter(i => i.kind === 'show').length;
@@ -407,9 +905,13 @@ async function refreshJobs() {
         list = (await api('/jobs')).jobs;
     } catch { /* keep polling */ }
     const active = list.filter(j => j.status === 'queued' || j.status === 'running').length;
-    if (state.activeJobs && active < state.activeJobs) {     // a job finished: badges changed
-        loadLibrary();
-        if ($('show-dialog').open && state.show) reloadShowEpisodes();
+    if (state.activeJobs && active < state.activeJobs) {     // a job finished
+        if (state.op === 'benchmark') {
+            loadRuns();                                      // ... with paragraphs to read
+        } else {
+            loadLibrary();                                   // ... so badges changed
+            if ($('show-dialog').open && state.show) reloadShowEpisodes();
+        }
     }
     state.activeJobs = active;
     renderJobs(list, active);
@@ -474,6 +976,9 @@ async function init() {
     const savedServer = prefs.get('server', '');
     state.server = names.includes(savedServer) ? savedServer : names[0] || null;
     state.lang = state.config.default_lang;
+    const codes = state.config.languages.map(l => l.code);
+    const savedSource = prefs.get('source_lang', '');
+    state.sourceLang = codes.includes(savedSource) ? savedSource : SOURCE_LANG;
 
     renderServerTabs();
     renderLanguages();
@@ -490,6 +995,9 @@ async function init() {
     $('clear-selection').onclick = clearSelection;
     $('reload').onclick = () => loadLibrary(true);
     $('show-apply').onclick = () => $('show-dialog').close();
+    $('check-references').onclick = checkReferences;
+    $('run-benchmark').onclick = runBenchmark;
+    $('run-done').onclick = () => $('run-dialog').close();
     $('jobs-toggle').onclick = () => $('jobs-panel').classList.toggle('collapsed');
     $('jobs-clear').onclick = async () => { await api('/jobs/finished', { method: 'DELETE' }); refreshJobs(); };
     setOp('translate');

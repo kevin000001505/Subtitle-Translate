@@ -22,13 +22,14 @@ from typing import Callable, Literal
 import requests
 from pydantic import model_validator
 import jobs
+import benchmark
 from media_servers import MediaServerError, configured_servers
 from subtitle_fetch import OpenSubtitlesClient, OpenSubtitlesError
-from translate_gemma import (TRANSLATE_GEMMA_MODEL, TranslateGemmaClient, list_models,
-                             models_url as llama_swap_models_url)
+from translate_gemma import (TEMPERATURE, TRANSLATE_GEMMA_MODEL, TranslateGemmaClient, list_models,
+                             models_url as llama_swap_models_url, uses_translategemma_prompt)
 from subtitle_files import (DEFAULT_TARGET_LANG, LANGUAGES, SOURCE_LANG, canonical_lang, is_source_subtitle,
-                            is_video_file, output_subtitle_path, partial_subtitle_path, sidecar_subtitle_path,
-                            strip_source_suffix)
+                            is_video_file, output_subtitle_path, partial_subtitle_path, sidecar_named,
+                            sidecar_subtitle_path, strip_source_suffix)
 
 try:
     from google import genai
@@ -270,6 +271,7 @@ def init_db():
     conn.commit()
     conn.close()
     jobs.init(DB_FILE)
+    benchmark.init(DB_FILE)
 
 def log_api_call():
     try:
@@ -901,17 +903,30 @@ def parse_gemini_response(response_text):
         updates[sub_id] = text
     return updates
 
-async def generate_with_gemini(prompt, model, index):
+async def _generate_with_gemini_counted(prompt, model, index, temperature=None) -> tuple[str | None, int]:
+    """Ask Gemini for one chunk and return (reply_or_None, retries_used).
+
+    `temperature` names the sampling temperature when the caller has one to hold
+    to - a benchmark run records the temperature it used (issue #65), so it cannot
+    leave Gemini on a default of its own while the local models run at 0.2. A
+    translate job names none and gets the API's."""
+    config = {"temperature": temperature} if temperature is not None else None
     for attempt in range(3):
         try:
-            response = await client.aio.models.generate_content(model=model, contents=prompt)
+            response = await client.aio.models.generate_content(model=model, contents=prompt,
+                                                                config=config)
             log_api_call()
-            return response.text
+            return (response.text if response.text is not None else ""), attempt
         except Exception as e:
             if attempt == 2:
                 logger.error(f"Failed chunk {index} (gemini): {e}")
-                return None
+                return None, attempt
             await asyncio.sleep((attempt + 1) * 2)
+
+
+async def generate_with_gemini(prompt, model, index, temperature=None):
+    reply, _ = await _generate_with_gemini_counted(prompt, model, index, temperature=temperature)
+    return reply
 
 async def generate_with_llama_swap(batch_text, context_text, model, target_lang, previous_text=""):
     for attempt in range(3):
@@ -1376,7 +1391,89 @@ async def run_sync_job(job, report) -> tuple[str, str]:
     return "done", f"Synced against the {'English subtitle' if method == 'srt' else 'audio'}"
 
 
-JOB_RUNNERS = {"translate": run_translate_job, "sync": run_sync_job}
+async def run_benchmark_job(job, report) -> tuple[str, str]:
+    """Translate this case's sample with one model and store what came back, one
+    paragraph at a time.
+
+    No subtitle file is written anywhere: the output goes into the run's own rows.
+    That is the whole point of a benchmark run - it cannot overwrite the reference
+    it depends on, and with no file and no badge op (jobs: badge_targets) it leaves
+    every badge exactly as it was.
+
+    Each paragraph is stored as it comes back rather than all of them at the end, so
+    a run cut short by a restart keeps the paragraphs it had already finished and
+    only the unfinished row is marked."""
+    global _gemini_blocked_until
+    params = job["params"]
+    if not benchmark.run_exists(DB_FILE, params["run"]):
+        return "failed", "This benchmark run has been deleted"
+    if job["backend"] == "gemini" and client is None:
+        return "failed", f"{job['model']} needs Gemini, but GEMINI_API_KEY is not set"
+    case = benchmark.case(DB_FILE, params["case"])
+    if case is None:
+        return "failed", "This test case has been removed"
+    try:
+        source = await in_media_pool(benchmark.read_source, case["video_path"], case["source_naming"])
+    except Exception as e:
+        logger.warning(f"BENCHMARK {case['title']}: {e}")
+        source_path = sidecar_named(case["video_path"], case["source_naming"])
+        return "failed", f"Could not read {os.path.basename(source_path)}"
+    sampled = benchmark.sample(source, case["reference_text"], get_smart_chunks, params["size"])
+    if not sampled:
+        return "failed", "No paragraph of this case has a reference cue to score against"
+    if job["backend"] == "gemini" and (get_calls_last_24h() + len(sampled)) > DAILY_LIMIT:
+        _gemini_blocked_until = time.time() + GEMINI_RETRY_SECONDS
+        return "queued", "Waiting for Gemini's daily limit"
+    unanswered = 0
+    for done, paragraph in enumerate(sampled, start=1):
+        if job["backend"] == "gemini" and get_calls_last_24h() >= DAILY_LIMIT:
+            _gemini_blocked_until = time.time() + GEMINI_RETRY_SECONDS
+            return "queued", "Waiting for Gemini's daily limit"
+        reply, retries = await _benchmark_reply(job, case, source, paragraph)
+        output, status = benchmark.evaluate_reply(paragraph, reply, parse_gemini_response)
+        if status == "unanswered":
+            unanswered += 1
+        saved = benchmark.add_result(DB_FILE, run_id=params["run"], case_id=case["id"],
+                                     backend=job["backend"], model=job["model"],
+                                     paragraph=paragraph["index"], source_text=paragraph["source"],
+                                     reference_text=paragraph["reference"],
+                                     output=output, status=status, retries=retries)
+        if not saved:
+            return "failed", "This benchmark run has been deleted"
+        report(done / len(sampled))
+    # One unreachable model fails only its own rows: the remaining models in the run
+    # still execute their jobs and produce a comparison.
+    if unanswered == len(sampled):
+        return "failed", f"{job['model']} did not answer any of {len(sampled)} paragraphs"
+    return "done", f"{len(sampled)} paragraphs with {job['model']}"
+
+
+async def _benchmark_reply(job, case, source, paragraph) -> tuple[str | None, int]:
+    """Send one paragraph to one model and return (reply_or_None, retries_used).
+
+    Every model is sent the benchmark's own prompt, Gemini included: what differs
+    per backend is only how it is sent. Production cannot do this, which is why the
+    prompt is assembled here - it builds Gemini's prompt inline and the local one
+    inside the model client, and neither can name a source language other than
+    English.
+
+    TranslateGemma is the one exception, and keeps the template its chat format
+    requires on its own endpoint: handed this prompt, its template could not read
+    it, and it would be measured as it will never be used."""
+    batch = benchmark.batch_text(paragraph)
+    previous = context_before(source, paragraph["cues"])
+    if job["backend"] == "llama-swap" and uses_translategemma_prompt(job["model"]):
+        return await translate_gemma_client.translate_counted(batch, "", job["model"], case["target_lang"],
+                                                              previous, case["source_lang"])
+    prompt = benchmark.prompt(batch, case["source_lang"], case["target_lang"], previous)
+    if job["backend"] == "gemini":
+        return await _generate_with_gemini_counted(prompt, job["model"], paragraph["index"],
+                                                   temperature=TEMPERATURE)
+    return await translate_gemma_client.send_prompt_counted(prompt, job["model"])
+
+
+JOB_RUNNERS = {"translate": run_translate_job, "sync": run_sync_job,
+               "benchmark": run_benchmark_job}
 
 
 async def run_next_job() -> bool:
@@ -1404,7 +1501,11 @@ async def run_next_job() -> bool:
     # media folder. Either way the file may be new to the media server, so the item
     # needs the refresh that keeps a badge true after the queue clears its finished
     # jobs. A sync job that skipped changed nothing, so it asks for none.
-    needs_rescan = status == "done" or (status == "skipped" and job["op"] == "translate")
+    # A benchmark run writes no file at all, so it asks for no rescan either: there
+    # is nothing new beside the video and no badge that could answer differently.
+    wrote_a_file = job["op"] in ("translate", "sync")
+    needs_rescan = wrote_a_file and (status == "done" or
+                                     (status == "skipped" and job["op"] == "translate"))
     if needs_rescan and server and job["item_id"]:
         try:
             await in_lookup_pool(server.refresh, job["item_id"])
@@ -1572,6 +1673,199 @@ async def models_endpoint():
         detail = f"HTTP {response.status_code}" if response is not None else type(e).__name__
         local, error = [], f"llama-swap did not answer at {llama_swap_models_url()} ({detail})"
     return {"local": [{"backend": "llama-swap", **m} for m in local], "local_error": error, "gemini": gemini}
+
+
+@app.get("/benchmark/candidates")
+async def benchmark_candidates_endpoint(server: str, source_lang: LangCode, target_lang: LangCode):
+    """The titles that hold a listed sidecar in both languages: what the Benchmark tab
+    offers as material, with the naming matched on each side.
+
+    It reads the media server's listings only and opens no file, so the tab cannot
+    wait on a stalled media folder. Both languages are named by the caller: unlike a
+    translate job, a benchmark has no source language of its own to fall back on."""
+    if source_lang.lower() == target_lang.lower():
+        raise HTTPException(400, "Source and target languages must be different")
+    titles, episodes_by_show = await _library(server)   # _library answers 404 for an unknown server
+    return {"server": server, "source_lang": source_lang, "target_lang": target_lang,
+            "candidates": benchmark.candidates(titles, episodes_by_show, source_lang, target_lang)}
+
+
+class CaseRequest(BaseModel):
+    """What the operator registered: the candidate, by the server and id the candidate
+    list named it with, and the two languages of the pair.
+
+    No file path: registration re-discovers the pair from these four fields, so a
+    caller cannot point it at a file of their choosing."""
+    server: str
+    kind: Literal["movie", "show", "episode"]
+    id: str = Field(min_length=1)
+    source_lang: LangCode
+    target_lang: LangCode
+
+
+@app.post("/benchmark/cases")
+async def register_benchmark_cases(req: CaseRequest):
+    """Register this candidate - or, for a show, every episode of it that holds a
+    pair - as a benchmark test case.
+
+    This is the explicit operator action that reads subtitle files: both are opened
+    in the media pool, the reference is copied and hashed into the case, and
+    coverage is measured so a reference from a different release is refused here
+    rather than after it has wasted a run.
+
+    One answer, three lists, as POST /jobs answers: a show is many candidates, so a
+    pair the service would not take is reported next to the cases it did take
+    rather than turned into an error that hides them."""
+    if req.source_lang.lower() == req.target_lang.lower():
+        raise HTTPException(400, "Source and target languages must be different")
+    titles, episodes_by_show = await _library(req.server)   # _library answers 404 for an unknown server
+    chosen = list(benchmark.selected(titles, episodes_by_show, req.source_lang, req.target_lang,
+                                     kind=req.kind, item_id=req.id))
+    if not chosen:
+        raise HTTPException(404, f"{req.kind} {req.id!r} is not in the {req.server} library")
+    created, refused, skipped = [], [], []
+    for item, title, candidate in chosen:
+        if candidate is None:
+            # An unaired episode has no file and no pair either, and saying "no pair"
+            # about it would send the operator looking for a subtitle that could
+            # never help: the two are reported apart.
+            reason = "no file" if not item.path else "no pair"
+            skipped.append({"id": item.id, "title": title, "reason": reason})
+            continue
+        source_naming, target_naming = candidate["source"]["naming"], candidate["target"]["naming"]
+        try:
+            read = await in_media_pool(benchmark.read_pair, item.path, source_naming, target_naming,
+                                       get_smart_chunks)
+        except (OSError, ValueError, pysubs2.exceptions.Pysubs2Error) as e:
+            # The server listed a sidecar that is missing, empty, or corrupt on disk:
+            # discovery opens no file, so it is found out here. One such episode must
+            # not fail the rest of a show's registration.
+            logger.warning(f"BENCHMARK {title}: {e}")
+            skipped.append({"id": item.id, "title": title, "reason": "unreadable"})
+            continue
+        if read["coverage"] < benchmark.MIN_COVERAGE:
+            refused.append({"id": item.id, "title": title, "reason": "coverage",
+                            "coverage": read["coverage"]})
+            continue
+        created.append(benchmark.add_case(
+            DB_FILE, server=req.server, item_id=item.id, title=title, video_path=item.path,
+            source_lang=req.source_lang, target_lang=req.target_lang,
+            source_naming=source_naming, target_naming=target_naming,
+            reference_text=read["text"], reference_hash=read["hash"], coverage=read["coverage"]))
+    return {"server": req.server, "source_lang": req.source_lang, "target_lang": req.target_lang,
+            "threshold": benchmark.MIN_COVERAGE,
+            "created": created, "refused": refused, "skipped": skipped}
+
+
+@app.post("/benchmark/cases/check")
+async def check_benchmark_references():
+    """Read every case's reference file again and record whether it still matches the
+    snapshot the case holds.
+
+    An action, not a page: it opens files, so it goes through the media pool and the
+    operator asks for it. The case list then reports the answer without opening
+    anything, which is what keeps a stalled media folder from holding that page."""
+    for case in benchmark.cases(DB_FILE):
+        found = await in_media_pool(benchmark.disk_hash, case["video_path"], case["target_naming"])
+        benchmark.record_check(DB_FILE, case["id"], found)
+    return {"cases": benchmark.cases(DB_FILE)}
+
+
+@app.get("/benchmark/cases")
+def list_benchmark_cases():
+    """The registered test cases, from stored data alone.
+
+    No subtitle file is opened here: this answers a page, and a stalled media folder
+    must not be able to hold one."""
+    return {"cases": benchmark.cases(DB_FILE)}
+
+
+@app.delete("/benchmark/cases/{case_id}")
+def remove_benchmark_case(case_id: int):
+    """Forget this test case and the snapshot it holds."""
+    if not benchmark.remove(DB_FILE, case_id):
+        raise HTTPException(404, f"No benchmark case {case_id}")
+    return {"removed": case_id}
+
+
+class RunModel(BaseModel):
+    """One model a run sends to, as the Model picker names it: the backend that
+    serves it and that backend's model id."""
+    backend: Literal["llama-swap", "gemini"]
+    model: str = Field(min_length=1)
+
+
+class RunRequest(BaseModel):
+    """What the operator asked to run: which registered cases, with which models, at
+    what sample size."""
+    cases: list[int] = Field(min_length=1)
+    models: list[RunModel] = Field(min_length=1)
+    size: int = Field(default=benchmark.DEFAULT_SAMPLE_SIZE, ge=1, le=500)
+
+
+@app.post("/benchmark/runs")
+async def start_benchmark_run(req: RunRequest):
+    """Start a run: one job per case and model, queued behind whatever else the queue
+    holds.
+
+    The run itself is only a record - the prompt and temperature it was made with,
+    and the sample size every one of its jobs reads. The work happens in the job
+    queue, which is where restart recovery, progress and the jobs panel already are,
+    and why a benchmark run delays translate jobs (ADR 0001: one at a time)."""
+    chosen = []
+    for case_id in req.cases:
+        case = benchmark.case(DB_FILE, case_id)
+        if case is None:
+            raise HTTPException(404, f"No benchmark case {case_id}")
+        chosen.append(case)
+    if any(model.backend == "gemini" for model in req.models) and client is None:
+        raise HTTPException(400, "Gemini is not configured (GEMINI_API_KEY is empty)")
+    run_id = benchmark.start_run(DB_FILE, sample_size=req.size, prompt=benchmark.PROMPT,
+                                 temperature=TEMPERATURE)
+    queued = 0
+    for case in chosen:
+        for model in req.models:
+            _, is_new = jobs.add(DB_FILE, op="benchmark", video_path=case["video_path"],
+                                 target_lang=case["target_lang"], title=case["title"],
+                                 server=case["server"], item_id=case["item_id"],
+                                 backend=model.backend, model=model.model,
+                                 params={"run": run_id, "case": case["id"], "size": req.size})
+            queued += is_new
+    job_wakeup.set()
+    return {"run": run_id, "queued": queued, "size": req.size}
+
+
+@app.get("/benchmark/runs")
+def list_benchmark_runs():
+    """Every run, newest first: when it was made, the sample size, the prompt and
+    temperature it used, and how many paragraphs it holds."""
+    return {"runs": benchmark.runs(DB_FILE)}
+
+
+@app.get("/benchmark/runs/{run_id}")
+def benchmark_run(run_id: int):
+    """One run: what it says about each model, and every paragraph it holds.
+
+    `models` carries each model's headline chrF - corpus-level, pooling every
+    paragraph of every case in the run - with that model's per-case figures beside
+    it, because the headline hides which case a model struggled with. Both are
+    worked out from the stored paragraphs on every read, so presenting them
+    differently never needs a new run.
+
+    `results` carries source, reference and the model's output side by side, so the
+    operator can judge quality where a figure cannot."""
+    record = benchmark.run(DB_FILE, run_id)
+    if record is None:
+        raise HTTPException(404, f"No benchmark run {run_id}")
+    return record
+
+
+@app.delete("/benchmark/runs/{run_id}")
+def remove_benchmark_run(run_id: int):
+    """Forget this benchmark run and every paragraph it stored."""
+    if not benchmark.remove_run(DB_FILE, run_id):
+        raise HTTPException(404, f"No benchmark run {run_id}")
+    return {"removed": run_id}
 
 
 @app.get("/library/{server_name}")

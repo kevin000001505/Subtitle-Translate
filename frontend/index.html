@@ -24,7 +24,13 @@
     <div class="op-tabs" id="op-tabs" role="tablist">
         <button class="op active" data-op="translate">Translate</button>
         <button class="op" data-op="sync">Sync &amp; align</button>
+        <button class="op" data-op="benchmark">Benchmark</button>
     </div>
+
+    <label class="field op-benchmark hidden">
+        <span>Source</span>
+        <select id="source-lang"></select>
+    </label>
 
     <label class="field">
         <span>Language</span>
@@ -35,6 +41,11 @@
         <span>Model</span>
         <select id="model"></select>
     </label>
+
+    <div class="field op-benchmark hidden">
+        <span>Models</span>
+        <div id="benchmark-models" class="model-picks" role="group" aria-label="Benchmark models"></div>
+    </div>
 
     <label class="field check op-translate">
         <input type="checkbox" id="overwrite">
@@ -50,7 +61,7 @@
         </select>
     </label>
 
-    <div class="run">
+    <div class="run" id="run-row">
         <span id="selection-count" class="muted">Nothing selected</span>
         <button id="clear-selection" class="link hidden">Clear</button>
         <button id="run" class="primary" disabled>Translate</button>
@@ -62,6 +73,29 @@
 <main>
     <div id="library-state" class="state">Loading library…</div>
     <div id="grid" class="grid"></div>
+    <div id="benchmark" class="hidden">
+        <div id="benchmark-state" class="state hidden"></div>
+        <ol id="candidates" class="candidates"></ol>
+        <div class="cases-head">
+            <h2>Test cases</h2>
+            <button id="check-references" class="link">Check references</button>
+        </div>
+        <div id="cases-state" class="state hidden"></div>
+        <ol id="cases" class="candidates"></ol>
+        <div class="cases-foot">
+            <label class="field">
+                <span>Paragraphs</span>
+                <input type="number" id="sample-size" min="1" max="500" value="30">
+            </label>
+            <span id="case-selection" class="muted">No test case selected</span>
+            <button id="run-benchmark" class="primary" disabled>Benchmark</button>
+        </div>
+        <div class="cases-head">
+            <h2>Runs</h2>
+        </div>
+        <div id="runs-state" class="state hidden"></div>
+        <ol id="runs" class="candidates"></ol>
+    </div>
 </main>
 
 <aside class="jobs" id="jobs-panel" aria-label="Jobs">
@@ -85,6 +119,21 @@
     <div id="show-seasons" class="seasons"></div>
     <div class="show-foot">
         <button id="show-apply" class="primary">Done</button>
+    </div>
+</dialog>
+
+<dialog id="run-dialog" class="show-dialog">
+    <form method="dialog" class="show-head">
+        <div>
+            <h2 id="run-title"></h2>
+            <p id="run-meta" class="muted"></p>
+        </div>
+        <button class="close" aria-label="Close">✕</button>
+    </form>
+    <div id="run-figures" class="run-figures"></div>
+    <div id="run-rows" class="run-rows"></div>
+    <div class="show-foot">
+        <button id="run-done" class="primary">Done</button>
     </div>
 </dialog>
 
