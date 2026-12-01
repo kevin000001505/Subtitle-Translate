@@ -63,24 +63,70 @@ CONVERSION_MODES = {"simplified": OPENCC_SIMPLIFIED_MODE, "traditional": "t2tw"}
 # How much of a Chinese file's text a character-level Simplified-to-Traditional conversion has to
 # rewrite before that file is read as Simplified, when its name says only "Chinese". A share of
 # all the CJK characters is the signal and no single character is, because the signal is noisy per
-# character and decisive per file: measured against opencc-python-reimplemented 0.1.7 on the
-# sample sentences this feature was specified from, Simplified text scores about 37% (9 characters
-# of 24) and Traditional text about 4% (1 of 24 - the false positive 游, which s2t maps to 遊). A
-# subtitle file offers thousands of characters rather than 24, so a real file separates far more
-# cleanly than the gap this number sits in.
-SIMPLIFIED_TEXT_RATIO = 0.15
+# character and decisive per file. The characters in TAIWAN_VARIANT_CHARACTERS are not counted;
+# measured against opencc-python-reimplemented 0.1.7 in this container with them excluded,
+# Traditional text dense in Taiwanese place names scores 0.000, ordinary Traditional prose 0.000,
+# Traditional prose dense in other variants the mapping rewrites (群, 峰, 床, 秘, 里, 占) 0.190,
+# ordinary Simplified prose 0.477 and Simplified prose written mostly in characters both scripts
+# share 0.316.
+#
+# 0.25 sits between those two groups with room on each side: it tolerates up to a quarter of the
+# file being some further variant character nobody has identified yet - 台 and 游 are the two that
+# have been - while keeping a 1.26x margin under the lowest Simplified measurement. It is not
+# raised past that, because the failure on the Simplified side is the silent one: a Simplified
+# file read as Traditional goes to t2tw, which leaves it Simplified, and is published as the
+# operator's `zh-TW` sidecar with `done` beside it.
+SIMPLIFIED_TEXT_RATIO = 0.25
+
+# Characters a character-level Simplified-to-Traditional conversion rewrites even though they
+# are already correct Traditional: s2t maps 台 to 臺 and 游 to 遊, which are Traditional variants
+# of Traditional characters, not Simplified forms. 台北 and 台灣 are the everyday Taiwan spellings
+# and 游標 the correct Taiwan term for a cursor, so counting these as Simplified evidence reads
+# Taiwanese place names as mainland Chinese: measured in this container, a correct Traditional
+# sample dense in them scores 0.193 with them counted and 0.000 without. They are excluded from
+# the evidence count only - whichever mode a file is routed to still converts them normally.
+TAIWAN_VARIANT_CHARACTERS = set("台游")
 
 # How many CJK characters a file has to hold before that share is measured at all. Below it the
 # job refuses to route the file rather than guess, because the false positives are reachable at
-# these lengths: measured against opencc-python-reimplemented 0.1.7, a character-level
-# conversion rewrites 台 to 臺 and 游 to 遊, which are ordinary correct Traditional Taiwanese
-# characters (台北 and 台灣 are the everyday spellings), so Traditional text accumulates
-# "Simplified" evidence. One such character puts a file of up to 6 CJK characters over
-# SIMPLIFIED_TEXT_RATIO, two a file of up to 13, three a file of up to 19; a realistic 37-CJK
-# sidecar already routes correctly. The reverse is worse because it is silent: Simplified text
-# too short to clear the ratio would be routed to t2tw, which leaves it Simplified, and a
-# still-Simplified file would be published as the operator's `zh-TW` sidecar reported `done`.
+# these lengths: measured against opencc-python-reimplemented 0.1.7, a character-level conversion
+# rewrites a handful of ordinary correct Traditional characters to another Traditional variant -
+# 群 to 羣, 峰 to 峯, 秘 to 祕, 占 to 佔 - and only the two named in TAIWAN_VARIANT_CHARACTERS are
+# excluded from the count. One such character puts a file of up to 3 CJK characters over
+# SIMPLIFIED_TEXT_RATIO, two a file of up to 7, three a file of up to 11; a realistic sidecar
+# holds far more text than that and routes correctly. The reverse is worse because it is silent:
+# Simplified text too short to clear the ratio would be routed to t2tw, which leaves it
+# Simplified, and a still-Simplified file would be published as the operator's `zh-TW` sidecar
+# reported `done`.
 MIN_CJK_FOR_MEASUREMENT = 50
+
+# What a plausible Chinese subtitle is written with, as codepoint ranges: the CJK ideographs, the
+# rarer blocks a personal or place name can need, the compatibility ideographs, and CJK and
+# fullwidth punctuation. ASCII - every cue number, timestamp, digit and Latin name - and
+# whitespace are plausible in any subtitle and are allowed separately below.
+PLAUSIBLE_SUBTITLE_RANGES = ((0x4e00, 0x9fff),      # CJK Unified Ideographs
+                             (0x3400, 0x4dbf),      # Extension A, for rare name characters
+                             (0x20000, 0x2fa1f),    # Extension B and beyond, same reason
+                             (0xf900, 0xfaff),      # CJK Compatibility Ideographs
+                             (0x3000, 0x303f),      # CJK punctuation, including the ideographic space
+                             (0xff00, 0xffef))      # fullwidth and halfwidth forms
+
+# The Unicode private use area. No font agrees on what these mean, so no subtitle anyone can read
+# is written with them, and a legacy codec that lands in here landed there by accident.
+PRIVATE_USE_AREA = (0xe000, 0xf8ff)
+
+# How large a share of a candidate decode's script-bearing characters - everything that is not
+# ASCII and not whitespace - may fall outside PLAUSIBLE_SUBTITLE_RANGES before that decode is
+# rejected as not this file read right. Legacy CJK mojibake is what this catches, and it is why
+# "it decoded, holds no NUL and parses" is not enough: wrong-codec output is still CJK-shaped,
+# and pysubs2 only needs an SRT's ASCII timing lines to parse it. Measured in this container
+# against the samples this rule was specified from: the Big5 bytes of 我用滑鼠和軟體打開這個檔案
+# read as gb18030 come out as иノ菲公㎝硁砰ゴ秨硂郎 - Cyrillic, katakana, a squared-cm symbol and
+# private-use characters - and score 0.389; GB18030 Simplified read as big5 scores up to 0.25;
+# EUC-JP Japanese scores 0.935 under gb18030 and 0.065 under big5. Genuine utf-8, GB18030, Big5
+# and UTF-16 Chinese subtitles all score 0.000, because Chinese subtitle text is CJK, ASCII and
+# punctuation and nothing else, so the threshold sits low rather than in the middle of a gap.
+IMPLAUSIBLE_SCRIPT_RATIO = 0.05
 
 # The byte order marks that say a file is UTF-16, little-endian first. A `.srt` carrying one is
 # a real subtitle a Windows tool wrote, so it is read as UTF-16 and converted, rather than being
@@ -1541,15 +1587,40 @@ def _source_encodings(data: bytes, script: str | None) -> tuple[str, ...]:
     return ("utf-8-sig", *legacy)
 
 
+def _reads_as_chinese_subtitle(text: str) -> bool:
+    """Whether this candidate decode is plausible Chinese subtitle text, which is the only
+    evidence that the encoding that produced it is the one the file was written in.
+
+    A decode holding any private-use character is rejected outright: nothing writes a subtitle
+    with characters no font agrees on, so one of them is a legacy codec that landed there by
+    accident. Otherwise the share of script-bearing characters falling outside
+    PLAUSIBLE_SUBTITLE_RANGES is weighed against IMPLAUSIBLE_SCRIPT_RATIO, where that comment
+    records what the share measures at. A share rather than a single character, and a share of
+    the script-bearing characters rather than of the whole file, because an SRT is mostly ASCII
+    timing lines: measured over every character, the mojibake this rejects scores 0.082 and a
+    threshold that low would reject a subtitle carrying one Japanese song title.
+
+    The share is multiplied out rather than divided, so a decode with no script-bearing
+    character at all - an all-ASCII subtitle - needs no special case and is plausible."""
+    if any(PRIVATE_USE_AREA[0] <= ord(ch) <= PRIVATE_USE_AREA[1] for ch in text):
+        return False
+    script_bearing = [ch for ch in text if not ch.isascii() and not ch.isspace()]
+    implausible = sum(1 for ch in script_bearing
+                      if not any(low <= ord(ch) <= high for low, high in PLAUSIBLE_SUBTITLE_RANGES))
+    return implausible <= len(script_bearing) * IMPLAUSIBLE_SCRIPT_RATIO
+
+
 def _load_subtitle(source_path: str, script: str | None = None) -> tuple[pysubs2.SSAFile, str]:
     """The subtitle at source_path and the encoding that read it, tried in _source_encodings
     order for a source whose name declares this script.
 
-    A candidate is accepted only when it yields text that holds no NUL character and that
-    pysubs2 parses as a subtitle. Decoding without raising is not evidence of anything: gb18030
-    turns almost any bytes into characters, so a reading is judged by what it produced, and no
-    `.srt` holds a NUL. A file no candidate can read is refused rather than guessed at, naming
-    the encodings that were tried, so an unreadable source fails cleanly and writes nothing."""
+    A candidate is accepted only when it yields text that holds no NUL character, that reads as
+    plausible Chinese subtitle text (_reads_as_chinese_subtitle), and that pysubs2 parses as a
+    subtitle. Decoding without raising is not evidence of anything: gb18030 turns almost any
+    bytes into characters, so a reading is judged by what it produced, and no `.srt` holds a NUL.
+    A file no candidate can read is refused rather than guessed at, naming the encodings that
+    were tried, so an unreadable source fails cleanly and writes nothing - never a guess
+    published into the operator's media folder as their subtitle."""
     with open(source_path, "rb") as handle:
         data = handle.read()
     candidates = _source_encodings(data, script)
@@ -1560,6 +1631,8 @@ def _load_subtitle(source_path: str, script: str | None = None) -> tuple[pysubs2
             continue
         if "\x00" in text:
             continue                    # no `.srt` holds a NUL: this is not the file read right
+        if not _reads_as_chinese_subtitle(text):
+            continue                    # nor is text no Chinese subtitle would be written with
         try:
             return pysubs2.SSAFile.from_string(text), encoding
         except pysubs2.exceptions.Pysubs2Error:
@@ -1572,6 +1645,21 @@ def _cue_count(path: str) -> int:
     GB18030 sidecar is counted as well as a utf-8 one."""
     subs, _ = _load_subtitle(path)
     return len(subs)
+
+
+def _cues_to_protect(path: str) -> int | None:
+    """How many cues the sidecar at this path holds, or None when it holds nothing an overwrite
+    could destroy: the file is not there at all, or no reading of it is a subtitle.
+
+    The overwrite guard weighs a conversion against what it would replace, and a file nobody can
+    read is not work anyone paid for - an empty, truncated or half-written `zh-TW.srt` is the
+    canonical reason to ask for an overwrite in the first place. So it is reported as nothing to
+    protect and the repair goes through, rather than raising and being reported as the source
+    being unreadable, which it was not."""
+    try:
+        return _cue_count(path)
+    except (OSError, ValueError, pysubs2.exceptions.Pysubs2Error):
+        return None
 
 
 def _convert_subtitle(source_path: str, out_path: str, mode: str, script: str | None) -> str:
@@ -1603,15 +1691,18 @@ def _reads_as_simplified(text: str) -> bool:
     SIMPLIFIED_TEXT_RATIO.
 
     Each character is converted on its own, so what is measured is the glyphs the text is written
-    with and not the wording it uses. Traditional text scores low rather than nothing, because
-    the mapping is one-directional and misfires on a few Traditional characters, which is why a
+    with and not the wording it uses. The characters the mapping is known to misfire on -
+    TAIWAN_VARIANT_CHARACTERS - are not counted as evidence, because they are correct Traditional
+    characters and a file full of Taiwanese place names is not mainland Chinese. Traditional text
+    can still score above nothing on some other variant the mapping rewrites, which is why a
     share is weighed against a threshold and no single character decides. The share is multiplied
     out rather than divided, so text holding no CJK character at all needs no special case:
     nothing is over a share of nothing, and such a file reads as Traditional, the route that only
     normalises glyphs and so cannot rewrite anyone's wording."""
     converter = opencc.OpenCC("s2t")
     cjk = _cjk_characters(text)
-    rewritten = sum(1 for ch in cjk if converter.convert(ch) != ch)
+    rewritten = sum(1 for ch in cjk
+                    if ch not in TAIWAN_VARIANT_CHARACTERS and converter.convert(ch) != ch)
     return rewritten > len(cjk) * SIMPLIFIED_TEXT_RATIO
 
 
@@ -1666,9 +1757,15 @@ async def run_convert_job(job, report) -> tuple[str, str]:
     translation they paid a model for - so it is skipped rather than clobbered, and only an
     explicit overwrite redoes the conversion over it. That check comes before the source is
     chosen, so the skip names the file that is there whatever the title's Chinese sidecars are.
-    An overwrite is still checked against what it would replace: a conversion holding under
-    OVERWRITE_MIN_CUE_FRACTION of the existing sidecar's cues is not that subtitle redone, so it
-    is refused with both counts named and the existing file is left exactly as it was.
+    Whatever is in the way is still checked against what would replace it: a conversion holding
+    under OVERWRITE_MIN_CUE_FRACTION of the existing sidecar's cues is not that subtitle redone,
+    so it is refused with both counts named and the existing file is left exactly as it was. That
+    check reads the folder as it is immediately before the rename rather than trusting the look
+    taken at the top of the job, because the media folder is not this service's alone: a
+    translation another writer landed while the conversion ran is protected, and a sidecar
+    deleted while it ran leaves nothing to protect rather than turning a success into a failure.
+    A sidecar no reading can make a subtitle of holds nothing to protect either, so an overwrite
+    repairs it.
     A failure writes nothing: a missing video, no Chinese sidecar at all, a source that cannot be
     parsed, a source holding too little Chinese for its script to be measured, and an overwrite
     that would shrink the sidecar away each come back with the reason named."""
@@ -1692,8 +1789,8 @@ async def run_convert_job(job, report) -> tuple[str, str]:
         mode = CONVERSION_MODES[script]
         encoding = await in_media_pool(_convert_subtitle, source.path, partial, mode,
                                        source.script)
-        if existing:
-            kept = await in_media_pool(_cue_count, out_path)
+        kept = await in_media_pool(_cues_to_protect, out_path)
+        if kept is not None:
             writing = await in_media_pool(_cue_count, partial)
             if writing < kept * OVERWRITE_MIN_CUE_FRACTION:
                 await in_media_pool(_remove_partial_subtitle, partial)

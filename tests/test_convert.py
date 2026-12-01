@@ -334,21 +334,116 @@ def test_an_ambiguous_sidecar_holding_traditional_text_keeps_its_taiwan_wording(
     assert "游標" in (library.movie / "Arrival.zh-TW.srt").read_text(encoding="utf-8")
 
 
-# A Chinese sidecar short enough that the measurement cannot be trusted. 台北 and 台灣大學 are
-# the everyday Taiwanese spellings and 游泳池 the correct one, yet the character-level mapping
-# rewrites 台 to 臺 and 游 to 遊, so this Traditional file scores 3 of 9 CJK characters - over
+# A Chinese sidecar short enough that the measurement cannot be trusted. 群峰 and 秘密 are
+# ordinary correct Traditional spellings, yet the character-level mapping rewrites 群 to 羣, 峰 to
+# 峯 and 秘 to 祕, so this Traditional file scores 3 of 7 CJK characters - over
 # SIMPLIFIED_TEXT_RATIO - and a measurement with no length floor reads it as Simplified.
-SHORT_TRADITIONAL_CUES = ("台北", "台灣大學", "游泳池")
+SHORT_TRADITIONAL_CUES = ("群峰", "秘密", "在那裡")
 # The mirror: Simplified text short enough to score under the ratio (1 of 9, 们) and so read as
 # Traditional, which routes it to t2tw and publishes it still Simplified.
 SHORT_SIMPLIFIED_CUES = ("你好", "我们走", "是的", "不要")
 
 
+# Correct Traditional text dense in Taiwanese place names, long enough to be measured: 57 CJK
+# characters, 20 of them 台. The character-level mapping rewrites 台 to 臺 - a Traditional
+# variant of a Traditional character - so counting it as Simplified evidence scores this file
+# 0.351 and routes a Taipei station announcement to the mainland conversion. Measured in this
+# container; 0.000 once 台 is excluded, and t2tw leaves every cue of it exactly as it is.
+TRADITIONAL_PLACE_NAME_CUES = ("台北 台中 台南 台東 台灣", "台鐵 台電 台塑 台南 台中",
+                               "台北 台南 台灣 台中 台東", "台北市 台中市 台南市",
+                               "台灣高鐵 台鐵售票口", "出口在右邊 南下列車")
+# The same thing for the other character the mapping misfires on: 51 CJK characters, 16 of them
+# 游, which s2t and s2twp rewrite to 遊. 游泳, 上游, 下游 and 游標 are all correct Taiwan
+# spellings. Scores 0.314 with 游 counted and 0.000 without, measured in this container.
+TRADITIONAL_CURSOR_AND_RIVER_CUES = ("游泳池 上游 下游 游標", "游移 游牧 游離 游泳",
+                                     "上游 下游 游標 游泳", "游牧民族 游泳比賽",
+                                     "河的上游有魚 下游沒有", "水很深 不要下去玩")
+
+
+def test_an_ambiguous_sidecar_dense_in_taiwanese_place_names_keeps_its_own_spellings(library):
+    """台北, 台中 and 台灣 are the everyday Taiwan spellings, yet a character-level
+    Simplified-to-Traditional mapping rewrites 台 to 臺, so a correct Traditional file dense in
+    place names accumulates "Simplified" evidence and used to be measured as mainland Chinese
+    and published as 臺北. 台 is not evidence of anything - it is a Traditional character s2t
+    rewrites to another Traditional variant - so the file is measured as Traditional, normalised
+    with t2tw, and every spelling the operator's subtitle was written with survives."""
+    a_chinese_sidecar(library, "zho", TRADITIONAL_PLACE_NAME_CUES)
+
+    convert(library)
+
+    assert job_view(library) == (
+        "done", "Wrote Arrival.zh-TW.srt from Arrival.zho.srt with OpenCC t2tw, read as utf-8-sig")
+    assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(TRADITIONAL_PLACE_NAME_CUES)
+
+
+def test_an_ambiguous_sidecar_dense_in_the_taiwan_cursor_character_keeps_it(library):
+    """The second of the two characters the mapping misfires on, and the one the Traditional
+    route exists for: 游 is the correct Taiwan spelling in 游泳, 上游, 下游 and 游標, and s2twp
+    rewrites it to 遊. A river documentary's subtitle is dense in it, so counting it as
+    Simplified evidence measures this correct Traditional file as mainland Chinese and publishes
+    遊標 and 遊牧. It is not evidence: the file is normalised with t2tw and every 游 survives."""
+    a_chinese_sidecar(library, "zho", TRADITIONAL_CURSOR_AND_RIVER_CUES)
+
+    convert(library)
+
+    assert job_view(library) == (
+        "done", "Wrote Arrival.zh-TW.srt from Arrival.zho.srt with OpenCC t2tw, read as utf-8-sig")
+    assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(TRADITIONAL_CURSOR_AND_RIVER_CUES)
+
+
+# Ordinary correct Traditional prose that happens to be dense in other characters the
+# character-level mapping rewrites to a second Traditional variant: 群, 峰, 床, 秘, 里 and 占 are
+# the standard Taiwan spellings, and s2t maps them to 羣, 峯, 牀, 祕, 裏 and 佔. 58 CJK
+# characters, 11 of them such a character: a share of 0.190, measured in this container. It is
+# under SIMPLIFIED_TEXT_RATIO and over the 0.15 that used to be there, which is the margin that
+# number exists for - 台 and 游 are the two misfires anyone has named, not the only ones.
+TRADITIONAL_VARIANT_DENSE_CUES = ("山峰上的那群人還在睡床邊", "這是個秘密不能告訴任何人",
+                                  "從這裡到山峰頂端還有三公里", "一群登山客占據了整個床位",
+                                  "秘書說峰頂的風很大")
+# Ordinary Simplified prose written mostly in characters both scripts share, which is the other
+# edge of the same number: 57 CJK characters, 18 of them Simplified-only, a share of 0.316. A
+# threshold raised past that would read this file as Traditional, hand it to t2tw, and publish it
+# still Simplified as the operator's `zh-TW` sidecar reported `done`. Measured in this container.
+SCRIPT_NEUTRAL_SIMPLIFIED_CUES = ("我们明天早上八点在那家饭店门口见面", "他说这件事情已经过去很久了",
+                                  "你如果有时间就先去看看里面的东西", "外面下着雨记得关门带伞")
+
+
+def test_an_ambiguous_traditional_sidecar_dense_in_other_variants_reads_as_traditional(library):
+    """台 and 游 are the two misfires that have been identified, not the only ones the mapping
+    has: 群, 峰, 床, 秘, 里 and 占 are ordinary correct Taiwan spellings that s2t rewrites too.
+    This correct Traditional file scores 0.190 on them, so the threshold has to leave room above
+    the zero a clean Traditional file scores. It is read as Traditional and normalised with
+    t2tw, which leaves 占據 alone; the Simplified route would have published 佔據."""
+    a_chinese_sidecar(library, "zho", TRADITIONAL_VARIANT_DENSE_CUES)
+
+    convert(library)
+
+    assert job_view(library) == (
+        "done", "Wrote Arrival.zh-TW.srt from Arrival.zho.srt with OpenCC t2tw, read as utf-8-sig")
+    assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(TRADITIONAL_VARIANT_DENSE_CUES)
+
+
+def test_an_ambiguous_simplified_sidecar_written_in_shared_characters_is_still_converted(library):
+    """The threshold's other edge, and the failure that is silent: Simplified prose written
+    mostly in characters both scripts share scores 0.316, so a threshold raised much further
+    would read this file as Traditional, hand it to t2tw - which leaves Simplified text
+    Simplified - and publish it as the operator's `zh-TW` sidecar with `done` beside it. It is
+    measured as Simplified and converted, 门口 coming out as 門口."""
+    a_chinese_sidecar(library, "zho", SCRIPT_NEUTRAL_SIMPLIFIED_CUES)
+
+    convert(library)
+
+    assert job_view(library) == (
+        "done", "Wrote Arrival.zh-TW.srt from Arrival.zho.srt with OpenCC s2twp, read as utf-8-sig")
+    written = (library.movie / "Arrival.zh-TW.srt").read_text(encoding="utf-8")
+    assert "門口" in written and "門口見面" in written, written
+
+
 def test_an_ambiguous_sidecar_too_short_to_measure_is_refused_rather_than_guessed(library):
     """Criterion 11 and 36: the measurement is only decisive per file, and this file is three
-    cues of ordinary Traditional Taiwanese - 台北, 台灣大學, 游泳池 - whose 台 and 游 the
+    cues of ordinary Traditional Chinese - 群峰, 秘密, 在那裡 - whose 群, 峰 and 秘 the
     character-level mapping rewrites anyway, so measuring it reads Simplified and s2twp would
-    publish 臺北. A name that says only "Chinese" over too little text is not guessed at: the
+    publish 羣峯. A name that says only "Chinese" over too little text is not guessed at: the
     job fails naming the file, writes nothing, and tells the operator to name the script in the
     filename, which is the route that decides without measuring anything."""
     a_chinese_sidecar(library, "zho", SHORT_TRADITIONAL_CUES)
@@ -479,6 +574,72 @@ def test_a_big5_traditional_sidecar_is_read_as_big5_and_not_as_gb18030(library):
         "done", "Wrote Arrival.zh-TW.srt from Arrival.cht.srt with OpenCC t2tw, read as big5")
     assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(TRADITIONAL_AS_T2TW)
     assert "游標" in (library.movie / "Arrival.zh-TW.srt").read_text(encoding="utf-8")
+
+
+def test_an_ambiguous_big5_source_is_not_published_as_gb18030_mojibake(library):
+    """gb18030 is tried first on a name that says only "Chinese", and it decodes Big5 bytes into
+    wrong characters rather than failing: measured here, the Big5 bytes of 我用滑鼠和軟體打開這個檔案
+    come out of gb18030 as иノ菲公㎝硁砰ゴ秨硂郎, which holds no NUL and which pysubs2 parses
+    happily, because an SRT only needs its ASCII timing lines to parse. "It decoded" is therefore
+    no evidence at all, and that reading used to be published as the operator's subtitle. A
+    reading is judged by what it produced: Cyrillic и, katakana ノ and private-use characters are
+    not Chinese subtitle text, so gb18030 is rejected here and big5 - the next candidate - reads
+    the file as what it is."""
+    a_chinese_sidecar(library, "zho", TRADITIONAL_CUES).write_bytes(
+        srt_of(TRADITIONAL_CUES).encode("big5"))
+
+    convert(library)
+
+    assert job_view(library) == (
+        "done", "Wrote Arrival.zh-TW.srt from Arrival.zho.srt with OpenCC t2tw, read as big5")
+    assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(TRADITIONAL_AS_T2TW)
+
+
+# Simplified cues whose GB18030 bytes big5 decodes without raising: 今天 becomes 踏毞 there and
+# 气 the katakana ァ, so a `.cht.srt` - a name that declares Traditional and so offers the file
+# to big5 first - used to be published as that. Measured in this container.
+GB18030_CUES_BIG5_MIS_DECODES = ("今天天气很好", "国家机器坏了") * 3
+
+
+def test_a_gb18030_source_named_traditional_is_not_published_as_big5_mojibake(library):
+    """The mirror of the test above, and the second half of the same regression: a name that says
+    Traditional offers the file to big5 first, and big5 decodes these GB18030 bytes into 踏毞毞ァ竭疑
+    without failing - no NUL, parses fine, published as the operator's subtitle. The katakana ァ
+    is the tell: a Chinese subtitle has no reason to carry it. big5 is rejected, gb18030 reads the
+    file, and the job names gb18030 as what it read. The conversion is still t2tw, because the
+    name says Traditional and a name that says its script is not second-guessed from the text."""
+    a_chinese_sidecar(library, "cht", GB18030_CUES_BIG5_MIS_DECODES).write_bytes(
+        srt_of(GB18030_CUES_BIG5_MIS_DECODES).encode("gb18030"))
+
+    convert(library)
+
+    assert job_view(library) == (
+        "done", "Wrote Arrival.zh-TW.srt from Arrival.cht.srt with OpenCC t2tw, read as gb18030")
+    assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(GB18030_CUES_BIG5_MIS_DECODES)
+
+
+# A Japanese subtitle somebody mis-named as Chinese, written in EUC-JP: the file that has no
+# right reading at all among the encodings a Chinese source is offered. utf-8 raises on it,
+# gb18030 turns it into 93% non-Chinese characters, and big5 into 6.5% - over
+# main.IMPLAUSIBLE_SCRIPT_RATIO either way. Measured in this container.
+EUC_JP_CUES = ("コンピューターのマウスとソフトウェア", "ファイルをひらいてください") * 3
+
+
+def test_a_source_no_encoding_reads_plausibly_fails_and_publishes_nothing(library):
+    """The other half of judging a reading by what it produced: when every candidate produces
+    something no Chinese subtitle would be written with, there is no reading to prefer and the
+    job writes nothing. gb18030 decodes this EUC-JP file without raising and pysubs2 parses what
+    it makes of it, so the old ladder would have published it; the operator gets a named failure
+    and their media folder is left exactly as it was."""
+    a_chinese_sidecar(library, "zh-CN", EUC_JP_CUES).write_bytes(
+        srt_of(EUC_JP_CUES).encode("euc_jp"))
+
+    convert(library)
+
+    assert job_view(library) == (
+        "failed", "Could not convert Arrival.zh-CN.srt: not readable as a subtitle in "
+                  "utf-8-sig, gb18030, big5")
+    assert folder_view(library.movie) == ["Arrival.en.srt", "Arrival.mkv", "Arrival.zh-CN.srt"]
 
 
 def test_a_source_holding_a_nul_byte_is_refused_rather_than_published_with_it(library):
@@ -686,6 +847,73 @@ def test_overwrite_still_replaces_a_sidecar_the_conversion_is_only_a_little_smal
     the operator's own overwrite doing exactly what they asked, and goes through."""
     a_chinese_sidecar(library, "zh-CN", SIMPLIFIED_CUES)
     a_full_translation(library.movie / "Arrival.zh-TW.srt", cues=10)
+
+    convert(library, overwrite=True)
+
+    assert job_view(library) == (
+        "done", "Wrote Arrival.zh-TW.srt from Arrival.zh-CN.srt with OpenCC s2twp, "
+                "read as utf-8-sig")
+    assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(SIMPLIFIED_AS_S2TWP)
+
+
+def test_overwrite_repairs_an_existing_sidecar_that_cannot_be_read_at_all(library):
+    """Repairing a broken `zh-TW.srt` is the canonical reason to ask for an overwrite, and the
+    cue-count guard used to make it impossible: it read the existing file through the same
+    ladder a source goes through, and a 0-byte sidecar is no subtitle, so the job failed - and
+    blamed the source, which was perfectly readable. A file that cannot be read holds no cues to
+    protect, so there is nothing for the guard to weigh and the overwrite goes through."""
+    a_chinese_sidecar(library, "zh-CN", SIMPLIFIED_CUES)
+    (library.movie / "Arrival.zh-TW.srt").write_bytes(b"")
+
+    convert(library, overwrite=True)
+
+    assert job_view(library) == (
+        "done", "Wrote Arrival.zh-TW.srt from Arrival.zh-CN.srt with OpenCC s2twp, "
+                "read as utf-8-sig")
+    assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(SIMPLIFIED_AS_S2TWP)
+
+
+def test_a_translation_landing_while_the_conversion_runs_is_not_clobbered(library, monkeypatch):
+    """The media folder is not this service's alone: Bazarr, the operator and another instance of
+    this service all write into it. Here the `zh-TW.srt` is absent when the job starts - so no
+    skip, no overwrite asked for - and a 400-cue translation lands in it while the conversion is
+    running. The guard that protects a translation from being replaced by something that is not
+    it has to be decided from the folder as it is when the rename happens, not from how it looked
+    before the source was even chosen, or this 6-cue conversion is renamed straight over it."""
+    a_chinese_sidecar(library, "zh-CN", SIMPLIFIED_CUES)
+    real_convert = main._convert_subtitle
+    before = None
+
+    def convert_and_let_another_writer_in(*args, **kwargs):
+        nonlocal before
+        before = a_full_translation(library.movie / "Arrival.zh-TW.srt")
+        return real_convert(*args, **kwargs)
+
+    monkeypatch.setattr(main, "_convert_subtitle", convert_and_let_another_writer_in)
+
+    convert(library)
+
+    assert job_view(library) == (
+        "failed", "Refusing to overwrite Arrival.zh-TW.srt: it holds 400 cues and converting "
+                  "Arrival.zh-CN.srt would write only 6")
+    assert (library.movie / "Arrival.zh-TW.srt").read_bytes() == before
+
+
+def test_a_sidecar_deleted_while_the_conversion_runs_is_still_written(library, monkeypatch):
+    """The converse of the race above, and the reason the guard is decided from a fresh look
+    rather than from a second flag: the `zh-TW.srt` the overwrite was asked for is gone by the
+    time the conversion finishes - the operator deleted it, or another writer moved it - so there
+    is nothing left to protect and the conversion is published instead of the job failing over a
+    file that is no longer in anyone's way."""
+    a_chinese_sidecar(library, "zh-CN", SIMPLIFIED_CUES)
+    a_full_translation(library.movie / "Arrival.zh-TW.srt")
+    real_convert = main._convert_subtitle
+
+    def convert_and_let_another_writer_delete_it(*args, **kwargs):
+        (library.movie / "Arrival.zh-TW.srt").unlink()
+        return real_convert(*args, **kwargs)
+
+    monkeypatch.setattr(main, "_convert_subtitle", convert_and_let_another_writer_delete_it)
 
     convert(library, overwrite=True)
 
