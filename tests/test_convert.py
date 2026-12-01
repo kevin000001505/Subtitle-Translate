@@ -463,20 +463,92 @@ def test_a_gb18030_source_is_converted_and_the_finished_job_names_the_encoding(l
     assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(SIMPLIFIED_AS_S2TWP)
 
 
-def test_a_mis_decoded_source_is_named_by_the_encoding_it_was_read_as(library):
-    """Why the encoding is named at all. The encodings are tried in a fixed order and the first
-    that decodes wins, and gb18030 accepts every byte pair Big5 uses - there is no Big5 sequence
-    it rejects - so a Big5 sidecar is decoded by gb18030 into nonsense instead of failing. The
-    job cannot tell; what it can do is say which encoding it read, so an operator looking at a
-    subtitle that came out wrong is told where to look instead of being left guessing."""
+def test_a_big5_traditional_sidecar_is_read_as_big5_and_not_as_gb18030(library):
+    """Big5 is the other encoding a Taiwanese library is full of, and trying the two legacy
+    encodings in a fixed order cannot find it: measured here, every byte pair Big5 uses is also
+    a valid gb18030 pair, so gb18030 offered this file first decodes it into nonsense without
+    failing and big5 is never reached. The sidecar's name says Traditional, which says which of
+    the two it is, so Big5 is tried first: the cues come back as the Traditional text they were
+    written as, 游標 and all, and the job names big5 as what it read."""
     a_chinese_sidecar(library, "cht", TRADITIONAL_CUES).write_bytes(
         srt_of(TRADITIONAL_CUES).encode("big5"))
 
     convert(library)
 
     assert job_view(library) == (
-        "done", "Wrote Arrival.zh-TW.srt from Arrival.cht.srt with OpenCC t2tw, read as gb18030")
-    assert "游標" not in (library.movie / "Arrival.zh-TW.srt").read_text(encoding="utf-8")
+        "done", "Wrote Arrival.zh-TW.srt from Arrival.cht.srt with OpenCC t2tw, read as big5")
+    assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(TRADITIONAL_AS_T2TW)
+    assert "游標" in (library.movie / "Arrival.zh-TW.srt").read_text(encoding="utf-8")
+
+
+def test_a_source_holding_a_nul_byte_is_refused_rather_than_published_with_it(library):
+    """A NUL byte is valid utf-8 and pysubs2 carries it through a cue, so a source that holds
+    one used to be published with it - a subtitle nothing can display, written into the media
+    folder and reported `done`. No `.srt` holds a NUL, so text holding one is not this file read
+    correctly, whatever decoded it: that reading is rejected, and a file no reading can read is
+    a clean failure that writes nothing."""
+    path = a_chinese_sidecar(library, "zh-CN", SIMPLIFIED_CUES)
+    path.write_bytes(srt_of(SIMPLIFIED_CUES).replace("请", "请\x00").encode("utf-8"))
+
+    convert(library)
+
+    status, message = job_view(library)
+    assert status == "failed"
+    assert message.startswith("Could not convert Arrival.zh-CN.srt:"), message
+    assert folder_view(library.movie) == ["Arrival.en.srt", "Arrival.mkv", "Arrival.zh-CN.srt"]
+
+
+def test_a_utf_16_source_with_a_byte_order_mark_is_converted_and_named_utf_16(library):
+    """A UTF-16 `.srt` with a byte order mark in front of it is a real subtitle a Windows tool
+    wrote, and the mark says so outright. It is read as UTF-16 rather than offered to encodings
+    that can only mangle it, so the operator's file converts like any other and the job names
+    utf-16 as what it read."""
+    for encoding in ("utf-16-le", "utf-16-be"):      # both byte orders, each behind its own mark
+        bom = b"\xff\xfe" if encoding == "utf-16-le" else b"\xfe\xff"
+        a_chinese_sidecar(library, "zh-CN", SIMPLIFIED_CUES).write_bytes(
+            bom + srt_of(SIMPLIFIED_CUES).encode(encoding))
+        library.client.delete("/jobs/finished")
+
+        convert(library, overwrite=True)
+
+        assert job_view(library) == (
+            "done", "Wrote Arrival.zh-TW.srt from Arrival.zh-CN.srt with OpenCC s2twp, "
+                    "read as utf-16"), encoding
+        assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(SIMPLIFIED_AS_S2TWP)
+
+
+def no_published_subtitle_holds_nul(folder) -> bool:
+    """Whether every `.zh-TW.srt` in this folder is free of NUL bytes. No `.srt` a player can
+    read holds one, so a NUL in a file this job published means a mis-decoded source was
+    written into the operator's media folder as their subtitle."""
+    return all(b"\x00" not in path.read_bytes()
+               for path in folder.iterdir() if path.name.endswith(".zh-TW.srt"))
+
+
+# Cues whose UTF-16LE bytes gb18030 decodes without raising: the half of BOM-less UTF-16 that
+# a fixed encoding order cannot catch. Every ASCII character of an SRT - its cue numbers and
+# timestamps - becomes a byte pair ending in 0x00 there, and gb18030 has no 0x00 trail byte, so
+# whatever gb18030 makes of such a file is riddled with NUL.
+GB18030_DECODABLE_UTF16_CUES = ("你好世界", "你好世界")
+
+
+def test_a_bom_less_utf_16_source_is_refused_instead_of_published_as_nonsense(library):
+    """UTF-16LE with no byte order mark is what several Windows subtitle tools write, and it is
+    the encoding that shows why "the first encoding that does not raise" is not a safe test:
+    gb18030 decodes these bytes without failing, into text riddled with NUL. No `.srt` holds a
+    NUL, so that reading is rejected rather than converted, and when no reading of the file
+    yields a subtitle the job fails with the reason named and writes nothing - the clean failure
+    an unreadable file is owed, never a guess published into the media folder."""
+    a_chinese_sidecar(library, "zh-CN", GB18030_DECODABLE_UTF16_CUES).write_bytes(
+        srt_of(GB18030_DECODABLE_UTF16_CUES).encode("utf-16-le"))
+
+    convert(library)
+
+    status, message = job_view(library)
+    assert status == "failed"
+    assert message.startswith("Could not convert Arrival.zh-CN.srt:"), message
+    assert folder_view(library.movie) == ["Arrival.en.srt", "Arrival.mkv", "Arrival.zh-CN.srt"]
+    assert no_published_subtitle_holds_nul(library.movie)
 
 
 def test_a_listed_source_that_is_not_on_disk_fails_cleanly(library):
@@ -645,9 +717,9 @@ def test_a_source_that_cannot_be_parsed_fails_and_leaves_no_partial_behind(libra
 
     convert(library)
 
-    status, message = job_view(library)
-    assert status == "failed"
-    assert message.startswith("Could not convert Arrival.zh-CN.srt:"), message
+    assert job_view(library) == (
+        "failed", "Could not convert Arrival.zh-CN.srt: not readable as a subtitle in "
+                  "utf-8-sig, gb18030, big5")
     assert folder_view(library.movie) == ["Arrival.en.srt", "Arrival.mkv", "Arrival.zh-CN.srt"]
     assert statuses(library)["Arrival"][0] == "missing"
 

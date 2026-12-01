@@ -82,18 +82,10 @@ SIMPLIFIED_TEXT_RATIO = 0.15
 # still-Simplified file would be published as the operator's `zh-TW` sidecar reported `done`.
 MIN_CJK_FOR_MEASUREMENT = 50
 
-# The encodings a convert job tries on its source, in order, the first that decodes it winning.
-# utf-8 is what this service, Bazarr and OpenSubtitles write, and utf-8-sig reads it whether or
-# not an editor left a byte order mark in front of it, which plain utf-8 keeps as a character. A
-# library filled by hand holds plenty of GB18030 and Big5 `.srt` files besides, and plain utf-8
-# cannot read those at all.
-#
-# Trying them in order is all this can do, and it is not enough on its own: measured here, every
-# byte pair Big5 uses is also a valid gb18030 pair, so a Big5 sidecar is decoded by gb18030 into
-# wrong characters instead of failing and reaching big5. That is why the encoding used is named
-# in the finished job's message - a mis-decode is then visible to the operator rather than
-# silent - and why big5 stays last: it is the reading for bytes gb18030 does reject.
-SOURCE_ENCODINGS = ("utf-8-sig", "gb18030", "big5")
+# The byte order marks that say a file is UTF-16, little-endian first. A `.srt` carrying one is
+# a real subtitle a Windows tool wrote, so it is read as UTF-16 and converted, rather than being
+# offered to an encoding that would turn it into characters nobody can read.
+UTF16_BOMS = (b"\xff\xfe", b"\xfe\xff")
 
 # The least of an existing `zh-TW` sidecar's cues an overwrite may replace it with. An overwrite
 # is asked for to redo a conversion, so a result of about the same size is what it is for; a
@@ -1526,24 +1518,53 @@ async def _benchmark_reply(job, case, source, paragraph) -> tuple[str | None, in
     return await translate_gemma_client.send_prompt_counted(prompt, job["model"])
 
 
-def _load_subtitle(source_path: str) -> tuple[pysubs2.SSAFile, str]:
-    """The subtitle at source_path and the SOURCE_ENCODINGS entry that decoded it.
+def _source_encodings(data: bytes, script: str | None) -> tuple[str, ...]:
+    """The encodings to try on these bytes, in the order to try them, for a source whose name
+    declares this script (ConvertSource.script, None when the name says only "Chinese").
 
-    Each encoding is tried in turn and the first that decodes the whole file wins, so a
-    hand-filled library's GB18030 and Big5 sidecars are read as well as the utf-8 this service
-    writes. The last encoding is tried outside the loop, so a file that none of them can read
-    fails with that attempt's own decode error named.
+    utf-8 comes first because it is what this service, Bazarr and OpenSubtitles write, and
+    utf-8-sig reads it whether or not an editor left a byte order mark in front of it, which
+    plain utf-8 would keep as a character. A UTF-16 byte order mark is read for what it says
+    instead of being guessed at: such a file is a real subtitle and converts like any other.
 
-    Only a decoding failure moves on to the next encoding: a file that decodes but is no
-    subtitle is a corrupt subtitle, not a wrongly encoded one, and re-reading its bytes as
-    something else cannot make it a subtitle."""
-    *fallbacks, last = SOURCE_ENCODINGS
-    for encoding in fallbacks:
+    The two legacy encodings are ordered by the declared script, because that decides which of
+    them is right far better than trying them in a fixed order can: gb18030 accepts every byte
+    pair Big5 uses, so a Big5 sidecar offered to gb18030 first decodes into wrong characters
+    rather than failing, and big5 would never be reached at all. A name that says Traditional is
+    read as Big5 first; Simplified and a name that says only "Chinese" are read as GB18030
+    first, that being the commoner file. An ambiguous name on a Big5 file can still be
+    mis-decoded this way, which is why the encoding used is named in the finished job's
+    message."""
+    legacy = ("big5", "gb18030") if script == "traditional" else ("gb18030", "big5")
+    if data[:2] in UTF16_BOMS:
+        return ("utf-16", "utf-8-sig", *legacy)
+    return ("utf-8-sig", *legacy)
+
+
+def _load_subtitle(source_path: str, script: str | None = None) -> tuple[pysubs2.SSAFile, str]:
+    """The subtitle at source_path and the encoding that read it, tried in _source_encodings
+    order for a source whose name declares this script.
+
+    A candidate is accepted only when it yields text that holds no NUL character and that
+    pysubs2 parses as a subtitle. Decoding without raising is not evidence of anything: gb18030
+    turns almost any bytes into characters, so a reading is judged by what it produced, and no
+    `.srt` holds a NUL. A file no candidate can read is refused rather than guessed at, naming
+    the encodings that were tried, so an unreadable source fails cleanly and writes nothing."""
+    with open(source_path, "rb") as handle:
+        data = handle.read()
+    candidates = _source_encodings(data, script)
+    for encoding in candidates:
         try:
-            return pysubs2.load(source_path, encoding=encoding), encoding
+            text = data.decode(encoding)
         except UnicodeDecodeError:
             continue
-    return pysubs2.load(source_path, encoding=last), last
+        if "\x00" in text:
+            continue                    # no `.srt` holds a NUL: this is not the file read right
+        try:
+            return pysubs2.SSAFile.from_string(text), encoding
+        except pysubs2.exceptions.Pysubs2Error:
+            continue                    # nor is text no subtitle can be read out of
+    raise ValueError(f"not readable as a subtitle in {', '.join(candidates)}")
 
 
 def _cue_count(path: str) -> int:
@@ -1553,16 +1574,17 @@ def _cue_count(path: str) -> int:
     return len(subs)
 
 
-def _convert_subtitle(source_path: str, out_path: str, mode: str) -> str:
+def _convert_subtitle(source_path: str, out_path: str, mode: str, script: str | None) -> str:
     """Convert every cue of the subtitle at source_path with OpenCC and write it to out_path.
-    Returns the encoding source_path was read as.
+    Returns the encoding source_path was read as; script is the one its name declares, which
+    orders the encodings tried on it.
 
     pysubs2 parses and writes it, so only the text of each cue is converted and every cue
     timing is carried over untouched. The output is always utf-8 whatever the source was, and
     out_path is a partial subtitle (GLOSSARY), whose name says no format, so the format is
     named here."""
     converter = opencc.OpenCC(mode)
-    subs, encoding = _load_subtitle(source_path)
+    subs, encoding = _load_subtitle(source_path, script)
     for line in subs:
         line.text = converter.convert(line.text)
     subs.save(out_path, encoding="utf-8", format_="srt")
@@ -1668,7 +1690,8 @@ async def run_convert_job(job, report) -> tuple[str, str]:
                               f"from Simplified: name the script in its filename "
                               f"(e.g. .zh-CN.srt or .cht.srt) and convert it again")
         mode = CONVERSION_MODES[script]
-        encoding = await in_media_pool(_convert_subtitle, source.path, partial, mode)
+        encoding = await in_media_pool(_convert_subtitle, source.path, partial, mode,
+                                       source.script)
         if existing:
             kept = await in_media_pool(_cue_count, out_path)
             writing = await in_media_pool(_cue_count, partial)
