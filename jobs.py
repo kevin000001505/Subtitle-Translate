@@ -13,20 +13,25 @@ from dataclasses import dataclass
 ACTIVE = ("queued", "running")
 _ACTIVE_SQL = f"status IN {ACTIVE}"
 _TRANSLATED_STATUSES = ("done", "skipped")
+# The ops whose finished job produced this language's sidecar: a translate job wrote it, and a
+# convert job wrote the same file out of a Chinese subtitle already beside the video. A sync job
+# changed a subtitle that was already there, so it produced none.
+_SIDECAR_WRITING_OPS = ("translate", "convert")
 # The ops a badge reads: the ones that write or rewrite the sidecar a badge answers
 # for. An op that is not real subtitle work - a benchmark run, say - says nothing
 # about a title's subtitles, so it leaves every badge exactly as it was.
-_BADGE_OPS = ("translate", "sync")
+_BADGE_OPS = ("translate", "sync", "convert")
 
 
 @dataclass(frozen=True)
 class BadgeTargets:
     """What the job queue answers for a badge, as data: (video_path, target_lang) sets.
 
-    active - a translate or sync job queued or running for that title and language:
-    the badge answers running, and a job for any other op is not in it. translated -
-    a translate job that finished for it: the badge answers done, before the media
-    server has rescanned the item. A badge takes this one
+    active - a translate, sync or convert job queued or running for that title and
+    language: the badge answers running, and a job for any other op is not in it.
+    translated - a job that produced this language's sidecar finished for it, which
+    a translate job and a convert job both do: the badge answers done, before the
+    media server has rescanned the item. A badge takes this one
     value, so the two sets cannot be swapped or reach the rule apart."""
     active: set[tuple[str, str]]
     translated: set[tuple[str, str]]
@@ -148,12 +153,13 @@ def badge_targets(db_file) -> BadgeTargets:
 
     One read per page request, next to the library cache, so a job that finished
     after the cache was filled still answers. A translate job that finished wrote
-    its sidecar; one that skipped found a sidecar already there. Either way the
-    title is translated, even while the media server still lists its old view of
-    the item. Only a translate job counts, and only one that translated: a
-    finished sync job changed a subtitle that was already there, and a failed job
-    saved nothing. Only a job that works on subtitles counts as active either: a
-    queued or running job for any other op leaves every badge as it was."""
+    its sidecar, and so did a convert job; one that skipped found a sidecar already
+    there. Either way the title has that language's sidecar, even while the media
+    server still lists its old view of the item. Only a job that produced the
+    sidecar counts, and only one that produced it: a finished sync job changed a
+    subtitle that was already there, and a failed job saved nothing. Only a job
+    that works on subtitles counts as active either: a queued or running job for
+    any other op leaves every badge as it was."""
     with _connect(db_file) as conn:
         rows = conn.execute("SELECT video_path, target_lang, op, status FROM jobs").fetchall()
     active, translated = set(), set()
@@ -161,7 +167,7 @@ def badge_targets(db_file) -> BadgeTargets:
         pair = (r["video_path"], r["target_lang"])
         if r["op"] in _BADGE_OPS and r["status"] in ACTIVE:
             active.add(pair)
-        elif r["op"] == "translate" and r["status"] in _TRANSLATED_STATUSES:
+        elif r["op"] in _SIDECAR_WRITING_OPS and r["status"] in _TRANSLATED_STATUSES:
             translated.add(pair)
     return BadgeTargets(active, translated)
 

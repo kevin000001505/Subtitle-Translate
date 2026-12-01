@@ -4,6 +4,7 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import AfterValidator, BaseModel, Field
 from typing import Annotated
 import uvicorn
+import opencc
 import os
 import pysubs2
 import logging
@@ -27,9 +28,9 @@ from media_servers import MediaServerError, configured_servers
 from subtitle_fetch import OpenSubtitlesClient, OpenSubtitlesError
 from translate_gemma import (TEMPERATURE, TRANSLATE_GEMMA_MODEL, TranslateGemmaClient, list_models,
                              models_url as llama_swap_models_url, uses_translategemma_prompt)
-from subtitle_files import (DEFAULT_TARGET_LANG, LANGUAGES, SOURCE_LANG, canonical_lang, is_source_subtitle,
-                            is_video_file, output_subtitle_path, partial_subtitle_path, sidecar_named,
-                            sidecar_subtitle_path, strip_source_suffix)
+from subtitle_files import (DEFAULT_TARGET_LANG, LANGUAGES, SOURCE_LANG, canonical_lang, convert_source,
+                            is_source_subtitle, is_video_file, output_subtitle_path, partial_subtitle_path,
+                            sidecar_named, sidecar_subtitle_path, strip_source_suffix)
 
 try:
     from google import genai
@@ -48,6 +49,16 @@ translate_gemma_client = TranslateGemmaClient()
 
 # Which translator to use by default: "translatemgemma" or "gemini"
 TRANSLATOR_BACKEND = os.getenv("TRANSLATOR_BACKEND", "translatemgemma")
+
+# The OpenCC conversion a convert job (GLOSSARY) applies, by the script its source is written
+# in. Only the Simplified route is configurable, so a self-hoster can ask for Taiwan glyphs
+# with mainland wording kept (s2tw) or Hong Kong glyphs (s2hk) instead of the default Taiwan
+# phrasing. The Traditional route is always t2tw and is not a preference: measured against
+# opencc-python-reimplemented 0.1.7, s2twp rewrites the correct Taiwan term 游標 (cursor) to
+# 遊標, and s2t does the same, because the mapping is one-directional and misfires on
+# Traditional input. t2tw leaves 游標 alone and is idempotent.
+OPENCC_SIMPLIFIED_MODE = os.getenv("OPENCC_SIMPLIFIED_MODE", "s2twp")
+CONVERSION_MODES = {"simplified": OPENCC_SIMPLIFIED_MODE, "traditional": "t2tw"}
 
 # OpenSubtitles: the English subtitle a job can download instead of extracting. All three are
 # empty by default, and without an API key the step is skipped entirely.
@@ -1472,8 +1483,66 @@ async def _benchmark_reply(job, case, source, paragraph) -> tuple[str | None, in
     return await translate_gemma_client.send_prompt_counted(prompt, job["model"])
 
 
+def _convert_subtitle(source_path: str, out_path: str, mode: str) -> None:
+    """Convert every cue of the subtitle at source_path with OpenCC and write it to out_path.
+
+    pysubs2 parses and writes it, so only the text of each cue is converted and every cue
+    timing is carried over untouched. out_path is a partial subtitle (GLOSSARY), whose name
+    says no format, so the format is named here."""
+    converter = opencc.OpenCC(mode)
+    subs = pysubs2.load(source_path, encoding="utf-8")
+    for line in subs:
+        line.text = converter.convert(line.text)
+    subs.save(out_path, encoding="utf-8", format_="srt")
+
+
+async def _listed_sidecars(server_name: str, item_id: str) -> frozenset[str]:
+    """The listed sidecars (GLOSSARY) the media server reported beside this item's video.
+
+    Read out of the library the pages read, so a job's source is chosen from exactly what a
+    badge was answered from, and no file is opened to find it."""
+    titles, episodes_by_show = await _library(server_name)
+    items = [*titles, *(e for episodes in episodes_by_show.values() for e in episodes)]
+    for item in items:
+        if item.id == item_id:
+            return item.subtitle_paths
+    return frozenset()
+
+
+async def run_convert_job(job, report) -> tuple[str, str]:
+    """Write this title's `zh-TW` sidecar from the Chinese subtitle already beside its video.
+
+    No model, no OpenSubtitles lookup and no English source: seconds of local text work. The
+    source is chosen from the item's listed sidecars by what their names say, never from a
+    stream's language tag or title, and the conversion applied is chosen by the script the
+    chosen name says it is.
+
+    The output is written to a partial subtitle and renamed, the discipline an extraction
+    follows, so an interrupted conversion leaves no `zh-TW` sidecar for a badge or the next job
+    to mistake for a real subtitle. Every read, write and rename happens in the media pool."""
+    video, lang = job["video_path"], job["target_lang"]
+    source = convert_source(video, await _listed_sidecars(job["server"] or "", job["item_id"]), lang)
+    if source is None:
+        return "failed", f"No Chinese subtitle beside {os.path.basename(video)} to convert"
+    if source.script is None:
+        return "failed", (f"{os.path.basename(source.path)} is named for Chinese without saying which "
+                          f"script it is, and reading the text to tell is not built yet")
+    mode = CONVERSION_MODES[source.script]
+    out_path = sidecar_subtitle_path(video, lang)
+    partial = partial_subtitle_path(out_path)
+    try:
+        await in_media_pool(_convert_subtitle, source.path, partial, mode)
+        await in_media_pool(os.replace, partial, out_path)
+    except Exception as e:
+        logger.warning(f"CONVERT {os.path.basename(source.path)}: {e}")
+        await in_media_pool(_remove_partial_subtitle, partial)
+        return "failed", f"Could not convert {os.path.basename(source.path)}: {e}"
+    return "done", (f"Wrote {os.path.basename(out_path)} from {os.path.basename(source.path)} "
+                    f"with OpenCC {mode}")
+
+
 JOB_RUNNERS = {"translate": run_translate_job, "sync": run_sync_job,
-               "benchmark": run_benchmark_job}
+               "benchmark": run_benchmark_job, "convert": run_convert_job}
 
 
 async def run_next_job() -> bool:
@@ -1503,7 +1572,7 @@ async def run_next_job() -> bool:
     # jobs. A sync job that skipped changed nothing, so it asks for none.
     # A benchmark run writes no file at all, so it asks for no rescan either: there
     # is nothing new beside the video and no badge that could answer differently.
-    wrote_a_file = job["op"] in ("translate", "sync")
+    wrote_a_file = job["op"] in ("translate", "sync", "convert")
     needs_rescan = wrote_a_file and (status == "done" or
                                      (status == "skipped" and job["op"] == "translate"))
     if needs_rescan and server and job["item_id"]:
@@ -1932,7 +2001,7 @@ class JobItem(BaseModel):
 
 class JobRequest(BaseModel):
     server: str
-    op: Literal["translate", "sync"] = "translate"
+    op: Literal["translate", "sync", "convert"] = "translate"
     lang: LangCode = DEFAULT_TARGET_LANG
     backend: Literal["llama-swap", "gemini"] = "llama-swap"
     model: str = Field(default=TRANSLATE_GEMMA_MODEL, min_length=1)
@@ -1953,6 +2022,8 @@ async def create_jobs(req: JobRequest):
     episode that has a file)."""
     if req.op == "translate" and req.lang == SOURCE_LANG:
         raise HTTPException(400, "English is the source language; pick another target language")
+    if req.op == "convert" and req.lang != DEFAULT_TARGET_LANG:
+        raise HTTPException(400, f"Convert only writes {DEFAULT_TARGET_LANG}; pick it as the target language")
     if req.op == "translate" and req.backend == "gemini" and client is None:
         raise HTTPException(400, "Gemini is not configured (GEMINI_API_KEY is empty)")
     server = _server(req.server)

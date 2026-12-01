@@ -1,4 +1,5 @@
 import os
+from dataclasses import dataclass
 
 DEFAULT_TARGET_LANG = "zh-TW"
 SOURCE_LANG = "en"
@@ -132,3 +133,66 @@ def sidecar_langs(spelling: str | None) -> tuple[str, ...]:
     says which language it is, two when it cannot tell Traditional from Simplified
     Chinese, and none when no alias recognises it at all."""
     return SIDECAR_LANG_ALIASES.get((spelling or "").lower(), ())
+
+
+# Which Chinese script each of this table's Chinese codes is written in. A convert job
+# (GLOSSARY) needs the script and not the language, because the script is what decides the
+# conversion: a Simplified source has its vocabulary rewritten where a Traditional one is only
+# normalised.
+SIDECAR_SCRIPTS = {"zh-TW": "traditional", "zh-CN": "simplified"}
+
+
+def sidecar_script(spelling: str | None) -> str | None:
+    """Which Chinese script this sidecar spelling says its file is written in: `traditional`
+    for `cht`, `zh-hant`, `zh-hk` and `zh-tw`, `simplified` for `zh-cn`, `zh-hans` and `chs`.
+
+    None when the spelling does not say. Either it is not Chinese at all, or it is one of the
+    spellings that name both Chinese codes - `zh`, `chi`, `zho` say "Chinese" and no more - and
+    then only the file's own text could tell, which is not read here."""
+    langs = sidecar_langs(spelling)
+    if len(langs) != 1:
+        return None
+    return SIDECAR_SCRIPTS.get(langs[0])
+
+
+@dataclass(frozen=True)
+class ConvertSource:
+    """The sidecar a convert job reads, as its name alone describes it.
+
+    script is None when the spelling names both Chinese codes: the file is Chinese, and which
+    script it holds is not yet known from anything read here."""
+    path: str
+    spelling: str
+    script: str | None
+
+
+def convert_source(video_path: str, sidecar_paths, lang: str = DEFAULT_TARGET_LANG) -> ConvertSource | None:
+    """The Chinese sidecar beside this video that a convert job reads, or None when none of
+    these listed sidecars (GLOSSARY) is Chinese at all.
+
+    A candidate is a sidecar whose spelling can name a Chinese language, which is why nothing
+    else here qualifies: an `.en.srt` names `en`, and a subtitle in a `Subs` folder, an `.ass`
+    beside the video and a partial subtitle are not namings of this video at all, so
+    `sidecar_spelling` returns None for each of them. The `<lang>.srt` this job writes is never
+    its own source.
+
+    Where several candidates sit beside one video, the one whose spelling says which script it
+    is wins over one that only says "Chinese", the same precedence benchmark applies to a
+    pair's sides and for the same reason: a library part way through a rename should be read by
+    the more specific name. Between two that both say, the Traditional one wins, because that
+    is the less destructive read - a Traditional source is only normalised, where a Simplified
+    one has its wording rewritten."""
+    target = sidecar_subtitle_path(video_path, lang)
+    candidates = []
+    for path in sidecar_paths:
+        if path == target:
+            continue
+        spelling = sidecar_spelling(video_path, path)
+        if not set(sidecar_langs(spelling)) & set(SIDECAR_SCRIPTS):
+            continue
+        script = sidecar_script(spelling)
+        candidates.append(((script is None, script != "traditional", path),
+                           ConvertSource(path, spelling, script)))
+    if not candidates:
+        return None
+    return min(candidates, key=lambda candidate: candidate[0])[1]

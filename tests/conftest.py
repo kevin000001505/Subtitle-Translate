@@ -425,7 +425,7 @@ def make_mkv(tmp_path):
 
 
 
-def jellyfin_subtitle_stream(server_path, lang="eng", external=True, codec="text"):
+def jellyfin_subtitle_stream(server_path, lang="eng", external=True, codec="text", title=None):
     """One subtitle stream in the shape Jellyfin reports.
 
     Jellyfin names the stream's type, its codec, its language, whether it is a
@@ -435,9 +435,15 @@ def jellyfin_subtitle_stream(server_path, lang="eng", external=True, codec="text
 
     external=False is a track inside the video file. Jellyfin gives such a track
     no path of its own; a test that wants the external flag to be the thing under
-    test sets one."""
-    return {"Codec": codec, "Type": "Subtitle", "Language": lang, "IsExternal": external,
-            "Path": server_path, "IsTextSubtitleStream": True, "SupportsExternalStream": True}
+    test sets one.
+
+    title is the stream's free-text Title, which Jellyfin carries only when the file
+    names one ("Traditional", "SDH", "Forced"). No stream carries it unless a test
+    asks for it, because the backend reads no stream's Title: a test that sets one
+    is showing that naming a script there changes nothing."""
+    stream = {"Codec": codec, "Type": "Subtitle", "Language": lang, "IsExternal": external,
+              "Path": server_path, "IsTextSubtitleStream": True, "SupportsExternalStream": True}
+    return stream if title is None else {**stream, "Title": title}
 
 
 def jellyfin_video_stream(server_path, codec="h264"):

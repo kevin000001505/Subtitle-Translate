@@ -1,0 +1,361 @@
+"""The convert op: a Chinese subtitle already beside the video becomes the `zh-TW` sidecar.
+
+Seam (#70): the backend's HTTP endpoints through the `library` fixture. A convert job is queued
+by posting to `/jobs` with `op: "convert"`, run with the suite's drain loop, and read back
+through the job record, the badges and the real files under the fixture's media folder. No test
+calls the mode routing or the source selection itself.
+
+A convert source has to exist twice over: the Jellyfin fake has to have listed it (a badge and
+a job's source both come from listed sidecars, GLOSSARY) and the file has to hold real bytes (a
+convert job reads them). `a_chinese_sidecar` does both, and
+`test_a_listed_source_that_is_not_on_disk_fails_cleanly` is what keeps the two halves from
+drifting apart.
+
+Every stream these tests compose carries a language tag, and the embedded one a stream title,
+that disagrees with its own path: a convert source found here was found by its path alone, as
+the glossary requires of every listed sidecar.
+"""
+import os
+
+import pysubs2
+
+import main
+
+from conftest import (ARRIVAL, SEVERANCE_S01E01, SEVERANCE_S01E02, episodes_with_streams,
+                      jellyfin_subtitle_stream, job_view, titles_with_streams)
+from test_library import queue, run_all, statuses
+
+
+# The sample sentences the parent spec measured OpenCC 0.1.7 against, as subtitle cues: a
+# Simplified pair, and the Traditional pair whose 游標 (cursor) a Simplified mode would rewrite
+# to 遊標.
+SIMPLIFIED_CUES = ("我用鼠标和软件打开这个文件", "请打开这个文件")
+TRADITIONAL_CUES = ("我用滑鼠和軟體打開這個檔案", "游標在這裡")
+# What OpenCC 0.1.7 answers for those cues, measured in this container.
+SIMPLIFIED_AS_S2TWP = ("我用滑鼠和軟體開啟這個檔案", "請開啟這個檔案")
+TRADITIONAL_AS_T2TW = TRADITIONAL_CUES
+
+# The cue timings every source here carries, so a test can see them come through untouched.
+CUE_TIMINGS = ((1000, 2500), (4000, 6250))
+
+
+def srt_of(cues) -> str:
+    """Those cues as an SRT file, at CUE_TIMINGS."""
+    blocks = []
+    for index, (cue, (start, end)) in enumerate(zip(cues, CUE_TIMINGS, strict=True), start=1):
+        def stamp(ms):
+            return f"00:00:{ms // 1000:02d},{ms % 1000:03d}"
+        blocks.append(f"{index}\n{stamp(start)} --> {stamp(end)}\n{cue}\n")
+    return "\n".join(blocks)
+
+
+def cues_of(path) -> list[str]:
+    """The lines of the subtitle at this path, as a viewer would read them."""
+    return [line.text for line in pysubs2.load(str(path), encoding="utf-8")]
+
+
+def timings_of(path) -> list[tuple[int, int]]:
+    """Every cue's (start, end) in milliseconds."""
+    return [(line.start, line.end) for line in pysubs2.load(str(path), encoding="utf-8")]
+
+
+# Each item of the library fixture a convert test uses: the folder its video is in, the video's
+# stem on disk, the stem Jellyfin itself names, and how this fake is told what it listed.
+ITEMS = {
+    "m1": (lambda lib: lib.movie, "Arrival", ARRIVAL, titles_with_streams),
+    "e1": (lambda lib: lib.show, "S01E01", SEVERANCE_S01E01, episodes_with_streams),
+    "e2": (lambda lib: lib.show, "S01E02", SEVERANCE_S01E02, episodes_with_streams),
+}
+
+
+def a_chinese_sidecar(lib, spelling, cues, item_id="m1", on_disk=True):
+    """A Chinese subtitle beside this item's video, both ways over: told to the Jellyfin fake as
+    a listed sidecar, and written under the fixture's media folder as real bytes.
+
+    The listing carries a language tag and no useful title, so only the path says which subtitle
+    this is. `on_disk=False` lists a file that is not there - a library the server scanned
+    before someone deleted the file.
+    """
+    folder, stem, server_stem, with_streams = ITEMS[item_id]
+    path = folder(lib) / f"{stem}.{spelling}.srt"
+    if on_disk:
+        path.write_text(srt_of(cues), encoding="utf-8")
+    with_streams(lib.http, item_id, jellyfin_subtitle_stream(f"{server_stem}.{spelling}.srt", lang="eng"))
+    return path
+
+
+def convert(lib, item_id="m1", **body):
+    """Queue a convert job for one item and run the queue dry."""
+    answer = queue(lib, op="convert", items=[{"kind": "movie", "id": item_id}], **body)
+    run_all()
+    return answer
+
+
+def test_a_convert_job_for_another_target_language_is_refused_when_queued(library):
+    """Criterion 13: only `zh-TW` is built, so a convert job for any other target language is
+    refused where it is asked for, the way a translate job into the source language is."""
+    a_chinese_sidecar(library, "zh-CN", SIMPLIFIED_CUES)
+
+    response = library.client.post("/jobs", json={"server": "jellyfin", "op": "convert", "lang": "ja",
+                                                  "items": [{"kind": "movie", "id": "m1"}]})
+
+    assert response.status_code == 400, response.text
+    assert "zh-TW" in response.json()["detail"]
+    assert library.client.get("/jobs").json()["jobs"] == []
+
+
+def test_a_simplified_sidecar_is_converted_with_taiwan_vocabulary(library):
+    """Criteria 1 and 9: a `.zh-CN.srt` beside the video becomes `Arrival.zh-TW.srt`, with both
+    its glyphs and its mainland vocabulary rewritten - 鼠标 and 软件 come out as 滑鼠 and 軟體,
+    and 打开 as 開啟 - and the finished job names the file it wrote and the conversion it
+    applied."""
+    a_chinese_sidecar(library, "zh-CN", SIMPLIFIED_CUES)
+
+    convert(library)
+
+    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt from Arrival.zh-CN.srt with OpenCC s2twp")
+    assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(SIMPLIFIED_AS_S2TWP)
+
+
+def test_a_traditional_sidecar_is_normalised_and_keeps_its_taiwan_wording(library):
+    """Criterion 2: a `.cht.srt` is already Traditional, so only its glyphs are normalised -
+    with t2tw, never a Simplified mode. Measured against OpenCC 0.1.7, s2twp rewrites the
+    correct Taiwan term 游標 to 遊標 and 打開 to 開啟; t2tw leaves both alone, which is why the
+    routing exists at all."""
+    a_chinese_sidecar(library, "cht", TRADITIONAL_CUES)
+
+    convert(library)
+
+    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt from Arrival.cht.srt with OpenCC t2tw")
+    assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(TRADITIONAL_AS_T2TW)
+    assert "游標" in (library.movie / "Arrival.zh-TW.srt").read_text(encoding="utf-8")
+
+
+def test_the_badge_runs_while_a_convert_job_is_queued_and_is_done_before_the_rescan(library):
+    """Criterion 6: convert is real subtitle work - it writes the very sidecar a badge answers
+    for - so a queued convert job answers running, and once it has finished the title answers
+    done straight away, while Jellyfin still lists no `.zh-TW.srt` next to the video."""
+    a_chinese_sidecar(library, "zh-CN", SIMPLIFIED_CUES)
+
+    queue(library, op="convert", items=[{"kind": "movie", "id": "m1"}])
+    assert statuses(library)["Arrival"][0] == "running"
+
+    run_all()
+
+    assert statuses(library)["Arrival"][0] == "done"
+    listed = [s["Path"] for s in library.http.title_items["Items"][0]["MediaStreams"]]
+    assert f"{ARRIVAL}.zh-TW.srt" not in listed, "Jellyfin listed the new sidecar itself"
+
+
+def test_a_successful_conversion_asks_the_media_server_to_rescan_the_item(library):
+    """Criterion 7: the conversion wrote a file next to the video, so Jellyfin is asked to
+    refresh that item and lists the new sidecar without the operator's help."""
+    a_chinese_sidecar(library, "zh-CN", SIMPLIFIED_CUES)
+
+    convert(library)
+
+    assert ("POST", "/Items/m1/Refresh") in [(c["method"], c["path"]) for c in library.http.calls]
+
+
+def test_a_chinese_track_inside_the_video_is_no_convert_source_and_moves_no_badge(library):
+    """Criterion 11: a subtitle inside the video file is not a listed sidecar, so it moves no
+    badge and offers nothing to convert - not even one whose stream title reads "Traditional",
+    which is exactly the free-text guesswork this service refuses. Arrival stays missing and
+    the job fails saying there is nothing Chinese beside the video."""
+    titles_with_streams(library.http, "m1",
+                        jellyfin_subtitle_stream(None, lang="chi", external=False, codec="subrip",
+                                                 title="Traditional"))
+
+    assert statuses(library)["Arrival"][0] == "missing"
+
+    convert(library)
+
+    assert job_view(library) == ("failed", "No Chinese subtitle beside Arrival.mkv to convert")
+    assert statuses(library)["Arrival"][0] == "missing"
+
+
+def test_every_simplified_spelling_is_converted_with_the_simplified_mode(library):
+    """Criterion 1, by spelling: `zh-cn`, `zh-hans` and `chs` all say Simplified, and the one
+    alias table the project keeps says so, so each of them is read with s2twp."""
+    for spelling in ("zh-CN", "zh-hans", "chs"):
+        library.http.title_items = None
+        main._library_cache.clear()      # this spelling is the only Chinese sidecar Jellyfin lists
+        a_chinese_sidecar(library, spelling, SIMPLIFIED_CUES)
+        library.client.delete("/jobs/finished")
+
+        convert(library)
+
+        assert job_view(library) == (
+            "done", f"Wrote Arrival.zh-TW.srt from Arrival.{spelling}.srt with OpenCC s2twp")
+        assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(SIMPLIFIED_AS_S2TWP)
+        (library.movie / f"Arrival.{spelling}.srt").unlink()
+
+
+def test_every_traditional_spelling_keeps_its_taiwan_wording(library):
+    """Criterion 2, by spelling: `cht`, `zh-hant` and `zh-hk` all say Traditional, so each is
+    normalised with t2tw and each output still reads 游標."""
+    for spelling in ("cht", "zh-hant", "zh-hk"):
+        library.http.title_items = None
+        main._library_cache.clear()      # this spelling is the only Chinese sidecar Jellyfin lists
+        a_chinese_sidecar(library, spelling, TRADITIONAL_CUES)
+        library.client.delete("/jobs/finished")
+
+        convert(library)
+
+        assert job_view(library) == (
+            "done", f"Wrote Arrival.zh-TW.srt from Arrival.{spelling}.srt with OpenCC t2tw")
+        assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(TRADITIONAL_CUES)
+        (library.movie / f"Arrival.{spelling}.srt").unlink()
+
+
+def test_converting_the_same_traditional_source_twice_produces_identical_bytes(library):
+    """Criterion 3: t2tw is idempotent, so re-running a job an operator is unsure about is
+    harmless - the second conversion writes exactly the bytes the first one did."""
+    a_chinese_sidecar(library, "cht", TRADITIONAL_CUES)
+    convert(library)
+    first = (library.movie / "Arrival.zh-TW.srt").read_bytes()
+
+    convert(library)
+
+    assert (library.movie / "Arrival.zh-TW.srt").read_bytes() == first
+
+
+def test_every_cue_timing_is_carried_over_unchanged(library):
+    """Criterion 8: only the text of each cue is converted, so a subtitle that was in sync
+    stays in sync and can be synced further afterwards."""
+    a_chinese_sidecar(library, "zh-CN", SIMPLIFIED_CUES)
+
+    convert(library)
+
+    assert timings_of(library.movie / "Arrival.zh-TW.srt") == list(CUE_TIMINGS)
+
+
+def test_the_traditional_sidecar_is_the_source_when_a_simplified_one_sits_beside_it(library):
+    """Criterion 5: a library part way through a rename holds both. The Traditional one is the
+    less destructive read - it is only normalised, where the Simplified one would have its
+    wording rewritten - so it is the source, and the output reads its cues."""
+    a_chinese_sidecar(library, "zh-CN", SIMPLIFIED_CUES)
+    a_chinese_sidecar(library, "cht", TRADITIONAL_CUES)
+
+    convert(library)
+
+    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt from Arrival.cht.srt with OpenCC t2tw")
+    assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(TRADITIONAL_CUES)
+
+
+def test_a_convert_job_on_a_show_converts_every_episode_that_has_a_file(library):
+    """Criterion 4: a show expands to its episodes the way every other op expands one. Both
+    Severance episodes with a file are converted; the season 2 episode has none and comes back
+    as unavailable."""
+    a_chinese_sidecar(library, "zh-CN", SIMPLIFIED_CUES, item_id="e1")
+    a_chinese_sidecar(library, "cht", TRADITIONAL_CUES, item_id="e2")
+
+    answer = queue(library, op="convert", items=[{"kind": "show", "id": "s1"}])
+    run_all()
+
+    assert (answer["created"], answer["unavailable"]) == (2, ["Severance S02E01"])
+    assert cues_of(library.show / "S01E01.zh-TW.srt") == list(SIMPLIFIED_AS_S2TWP)
+    assert cues_of(library.show / "S01E02.zh-TW.srt") == list(TRADITIONAL_CUES)
+    assert statuses(library)["Severance"] == ("done", 2, 2)
+
+
+def test_the_finished_job_is_in_the_history_like_a_translate_or_sync_job(library):
+    """Criterion 9: one record of everything done to the library, so a conversion appears in
+    the history under its own op."""
+    a_chinese_sidecar(library, "zh-CN", SIMPLIFIED_CUES)
+
+    convert(library)
+
+    history = [(os.path.basename(entry["path"]), entry["operation"])
+               for entry in library.client.get("/history").json()["history"]]
+    assert ("Arrival.mkv", "convert") in history
+
+
+def test_no_english_subs_folder_ass_or_partial_file_is_ever_a_convert_source(library):
+    """Criterion 10: convert works on the same files the rest of the service recognises. The
+    `.en.srt` names English; a subtitle in a `Subs` folder, an `.ass` beside the video and a
+    partial subtitle left by an interrupted run are no namings of this video at all. None of
+    them is Chinese to convert, so the job fails saying so and writes nothing."""
+    for path in (f"{ARRIVAL}.en.srt", f"{os.path.dirname(ARRIVAL)}/Subs/Arrival.cht.srt",
+                 f"{ARRIVAL}.cht.ass", f"{ARRIVAL}.zh-TW.srt.partial"):
+        titles_with_streams(library.http, "m1", jellyfin_subtitle_stream(path, lang="zho"))
+
+    convert(library)
+
+    assert job_view(library) == ("failed", "No Chinese subtitle beside Arrival.mkv to convert")
+    assert not (library.movie / "Arrival.zh-TW.srt").exists()
+
+
+def test_an_ambiguous_spelling_is_not_convertible_yet(library):
+    """An `.zho.srt` says "Chinese" and no more, and converting it needs its own text read to
+    tell Traditional from Simplified (#73). Until that exists the job says so rather than
+    guessing a mode, because the wrong one would rewrite a good subtitle's wording."""
+    a_chinese_sidecar(library, "zho", TRADITIONAL_CUES)
+
+    convert(library)
+
+    status, message = job_view(library)
+    assert status == "failed"
+    assert message.startswith("Arrival.zho.srt is named for Chinese without saying which script")
+    assert not (library.movie / "Arrival.zh-TW.srt").exists()
+
+
+def test_a_listed_source_that_is_not_on_disk_fails_cleanly(library):
+    """A source has to exist twice over: Jellyfin listed it, and the file holds real bytes. A
+    library scanned before someone deleted the file has the first and not the second, and the
+    job says which file it could not read instead of writing a broken sidecar."""
+    a_chinese_sidecar(library, "zh-CN", SIMPLIFIED_CUES, on_disk=False)
+
+    convert(library)
+
+    status, message = job_view(library)
+    assert status == "failed"
+    assert message.startswith("Could not convert Arrival.zh-CN.srt:"), message
+    assert sorted(p.name for p in library.movie.iterdir()) == ["Arrival.en.srt", "Arrival.mkv"]
+
+
+def test_an_interrupted_conversion_leaves_no_zh_tw_sidecar_behind(library, monkeypatch):
+    """Criterion 12: the conversion is written to a partial subtitle (GLOSSARY) and only a
+    complete one is renamed into place, so a run that dies before the rename leaves no
+    `zh-TW.srt` for a badge or the next job to mistake for a real subtitle. The badge still
+    answers missing."""
+    a_chinese_sidecar(library, "zh-CN", SIMPLIFIED_CUES)
+    monkeypatch.setattr(main.os, "replace",
+                        lambda *args: (_ for _ in ()).throw(OSError("the run died here")))
+
+    convert(library)
+
+    status, message = job_view(library)
+    assert (status, message) == ("failed", "Could not convert Arrival.zh-CN.srt: the run died here")
+    assert sorted(p.name for p in library.movie.iterdir()) == [
+        "Arrival.en.srt", "Arrival.mkv", "Arrival.zh-CN.srt"], "a partial was left behind"
+    assert statuses(library)["Arrival"][0] == "missing"
+
+
+def test_a_sidecar_whose_spelling_says_its_script_beats_one_that_says_only_chinese(library):
+    """A library part way through a rename holds both a `.chi.srt` and a `.zh-CN.srt`. The name
+    that says which script it is wins, the same precedence a benchmark pair's sides follow, so
+    the job reads the file it can convert correctly instead of refusing the title for want of a
+    text reading it cannot do yet."""
+    a_chinese_sidecar(library, "chi", SIMPLIFIED_CUES)
+    a_chinese_sidecar(library, "zh-CN", SIMPLIFIED_CUES)
+
+    convert(library)
+
+    assert job_view(library) == (
+        "done", "Wrote Arrival.zh-TW.srt from Arrival.zh-CN.srt with OpenCC s2twp")
+    assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(SIMPLIFIED_AS_S2TWP)
+
+
+def test_an_existing_zh_tw_sidecar_is_never_its_own_convert_source(library):
+    """The file a convert job writes is never the file it reads: a `.zh-TW.srt` already there is
+    the operator's own subtitle, so the job does not convert it from itself and does not touch
+    it."""
+    before = a_chinese_sidecar(library, "zh-TW", TRADITIONAL_CUES).read_bytes()
+
+    convert(library)
+
+    status, message = job_view(library)
+    assert status == "failed"
+    assert "from Arrival.zh-TW.srt" not in message, message
+    assert (library.movie / "Arrival.zh-TW.srt").read_bytes() == before
