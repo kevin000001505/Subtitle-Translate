@@ -15,14 +15,17 @@ Every stream these tests compose carries a language tag, and the embedded one a 
 that disagrees with its own path: a convert source found here was found by its path alone, as
 the glossary requires of every listed sidecar.
 """
+import asyncio
 import os
 
 import pysubs2
 
 import main
 
-from conftest import (ARRIVAL, SEVERANCE_S01E01, SEVERANCE_S01E02, episodes_with_streams,
-                      finished_jobs, jellyfin_subtitle_stream, job_view, titles_with_streams)
+from conftest import (ARRIVAL, REQUEST_DEADLINE_SECONDS, SEVERANCE_S01E01, SEVERANCE_S01E02,
+                      asgi_client, backend_answers_while, episodes_with_streams, finished_jobs,
+                      folder_view, jellyfin_subtitle_stream, job_view, request_within,
+                      run_scenario, titles_with_streams)
 from test_library import queue, run_all, statuses
 
 
@@ -188,7 +191,8 @@ def test_every_simplified_spelling_is_converted_with_the_simplified_mode(library
         assert job_view(library) == (
             "done", f"Wrote Arrival.zh-TW.srt from Arrival.{spelling}.srt with OpenCC s2twp")
         assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(SIMPLIFIED_AS_S2TWP)
-        (library.movie / f"Arrival.{spelling}.srt").unlink()
+        for written in (f"Arrival.{spelling}.srt", "Arrival.zh-TW.srt"):
+            (library.movie / written).unlink()      # the next spelling starts from no zh-TW sidecar
 
 
 def test_every_traditional_spelling_keeps_its_taiwan_wording(library):
@@ -205,18 +209,21 @@ def test_every_traditional_spelling_keeps_its_taiwan_wording(library):
         assert job_view(library) == (
             "done", f"Wrote Arrival.zh-TW.srt from Arrival.{spelling}.srt with OpenCC t2tw")
         assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(TRADITIONAL_CUES)
-        (library.movie / f"Arrival.{spelling}.srt").unlink()
+        for written in (f"Arrival.{spelling}.srt", "Arrival.zh-TW.srt"):
+            (library.movie / written).unlink()      # the next spelling starts from no zh-TW sidecar
 
 
 def test_converting_the_same_traditional_source_twice_produces_identical_bytes(library):
-    """Criterion 3: t2tw is idempotent, so re-running a job an operator is unsure about is
-    harmless - the second conversion writes exactly the bytes the first one did."""
+    """Criterion 4: t2tw is idempotent, so re-running a job an operator is unsure about is
+    harmless - the second conversion really runs, over the first one's output, and writes
+    exactly the bytes the first one did."""
     a_chinese_sidecar(library, "cht", TRADITIONAL_CUES)
-    convert(library)
+    convert(library, overwrite=True)
     first = (library.movie / "Arrival.zh-TW.srt").read_bytes()
 
-    convert(library)
+    convert(library, overwrite=True)
 
+    assert [status for status, _ in finished_jobs(library)] == ["done", "done"]
     assert (library.movie / "Arrival.zh-TW.srt").read_bytes() == first
 
 
@@ -410,14 +417,115 @@ def test_a_sidecar_whose_spelling_says_its_script_beats_one_that_says_only_chine
 
 
 def test_an_existing_zh_tw_sidecar_is_never_its_own_convert_source(library):
-    """The file a convert job writes is never the file it reads: a `.zh-TW.srt` already there is
-    the operator's own subtitle, so the job does not convert it from itself and does not touch
-    it."""
+    """Criterion 1: a `.zh-TW.srt` already there is the operator's own subtitle - possibly a
+    translation they paid for - so converting a whole library cannot clobber it. The job is
+    skipped naming that file, writes nothing, and never reads it as its own source."""
     before = a_chinese_sidecar(library, "zh-TW", TRADITIONAL_CUES).read_bytes()
+
+    convert(library)
+
+    assert job_view(library) == ("skipped", "Arrival.zh-TW.srt already exists")
+    assert (library.movie / "Arrival.zh-TW.srt").read_bytes() == before
+    assert folder_view(library.movie) == ["Arrival.en.srt", "Arrival.mkv", "Arrival.zh-TW.srt"]
+
+
+def refreshes_of(lib) -> list:
+    """Every item the media server was asked to rescan, in order."""
+    return [c["path"] for c in lib.http.calls if c["method"] == "POST" and c["path"].endswith("/Refresh")]
+
+
+def test_a_skipped_convert_job_still_asks_the_media_server_to_rescan_the_item(library):
+    """Criterion 2: the `.zh-TW.srt` is there but the media server may never have listed it -
+    which is exactly how a title an operator already converted keeps badging missing. A skipped
+    convert job asks for the rescan for the same reason a skipped translate job does."""
+    a_chinese_sidecar(library, "zh-TW", TRADITIONAL_CUES)
+
+    convert(library)
+
+    assert job_view(library)[0] == "skipped"
+    assert refreshes_of(library) == ["/Items/m1/Refresh"]
+
+
+def test_a_convert_job_queued_with_overwrite_replaces_the_existing_sidecar(library):
+    """Criterion 3: the operator asked for the conversion to be redone, so the `.zh-TW.srt`
+    they are unhappy with is replaced from the Chinese source that is still beside the video
+    instead of the job being skipped."""
+    a_chinese_sidecar(library, "zh-CN", SIMPLIFIED_CUES)
+    (library.movie / "Arrival.zh-TW.srt").write_text(srt_of(("a conversion gone wrong", "x")),
+                                                     encoding="utf-8")
+
+    convert(library, overwrite=True)
+
+    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt from Arrival.zh-CN.srt with OpenCC s2twp")
+    assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(SIMPLIFIED_AS_S2TWP)
+
+
+def test_a_convert_job_on_a_title_whose_video_file_is_missing_fails(library):
+    """Criterion 7: the media server lists a file that is no longer on the media folder - a
+    stale scan, or a mount that came back empty. The job fails the way a translate job on the
+    same title does, and writes no sidecar beside a video that is not there."""
+    a_chinese_sidecar(library, "zh-CN", SIMPLIFIED_CUES)
+    (library.movie / "Arrival.mkv").unlink()
+
+    convert(library)
+
+    assert job_view(library) == ("failed", "Video file not found")
+    assert not (library.movie / "Arrival.zh-TW.srt").exists()
+
+
+def test_a_source_that_cannot_be_parsed_fails_and_leaves_no_partial_behind(library):
+    """Criterion 6: a corrupt Chinese sidecar is no subtitle at all, so the job says which file
+    it could not convert and the title's folder is left exactly as it was - no `zh-TW.srt` for a
+    badge to mistake for a real subtitle, and no partial subtitle (GLOSSARY) either."""
+    a_chinese_sidecar(library, "zh-CN", SIMPLIFIED_CUES)
+    (library.movie / "Arrival.zh-CN.srt").write_text("this is not a subtitle at all", encoding="utf-8")
 
     convert(library)
 
     status, message = job_view(library)
     assert status == "failed"
-    assert "from Arrival.zh-TW.srt" not in message, message
-    assert (library.movie / "Arrival.zh-TW.srt").read_bytes() == before
+    assert message.startswith("Could not convert Arrival.zh-CN.srt:"), message
+    assert folder_view(library.movie) == ["Arrival.en.srt", "Arrival.mkv", "Arrival.zh-CN.srt"]
+    assert statuses(library)["Arrival"][0] == "missing"
+
+
+def test_a_file_outside_the_path_map_is_unmapped_and_a_title_with_no_file_unavailable(library):
+    """Criterion 8: convert reports the two titles no op can touch exactly as every other op
+    reports them. Elsewhere's file is outside the path map, so it is unmapped; the season 2
+    episode has no file at all, so it is unavailable. Neither queues a job."""
+    answer = queue(library, op="convert", items=[{"kind": "movie", "id": "m2"},
+                                                 {"kind": "episode", "id": "e3", "show_id": "s1"}])
+    run_all()
+
+    assert (answer["created"], answer["unmapped"], answer["unavailable"]) == (
+        0, ["Elsewhere"], ["Severance S02E01"])
+    assert library.client.get("/jobs").json()["jobs"] == []
+
+
+def test_a_convert_job_waiting_on_a_stalled_media_folder_holds_no_page(media_stall, library):
+    """Criterion 9: a convert job reads and writes its subtitle in the media pool, so a hard
+    mount that stops answering holds that job's thread and nothing else. The source is read
+    through a file open, so the stall holds the opens only and lets the job get as far as its
+    subtitle: the library page still answers its badges and the job queue still lists, on an
+    event loop the job never touched."""
+    a_chinese_sidecar(library, "zh-CN", SIMPLIFIED_CUES)
+
+    async def scenario():
+        async with asgi_client() as client:
+            created = await request_within(client, "POST", "/jobs",
+                                           json={"server": "jellyfin", "op": "convert",
+                                                 "items": [{"kind": "movie", "id": "m1"}]})
+            assert created.status_code == 200, created.text
+
+            media_stall.stall(checks=False)      # let the job reach the subtitle it reads
+            job = asyncio.create_task(main.run_next_job())
+            await backend_answers_while(client, media_stall, job,
+                                        paths=("/library/jellyfin", "/jobs", "/config"))
+
+            media_stall.release()
+            assert await asyncio.wait_for(job, REQUEST_DEADLINE_SECONDS) is True
+            return (await request_within(client, "GET", "/jobs")).json()["jobs"][0]
+
+    job = run_scenario(scenario())
+    assert (job["status"], job["message"]) == (
+        "done", "Wrote Arrival.zh-TW.srt from Arrival.zh-CN.srt with OpenCC s2twp")

@@ -1559,12 +1559,23 @@ async def run_convert_job(job, report) -> tuple[str, str]:
 
     The output is written to a partial subtitle and renamed, the discipline an extraction
     follows, so an interrupted conversion leaves no `zh-TW` sidecar for a badge or the next job
-    to mistake for a real subtitle. Every read, write and rename happens in the media pool."""
+    to mistake for a real subtitle. Every read, write and rename happens in the media pool.
+
+    A `<lang>.srt` already beside the video is the operator's own subtitle - possibly a
+    translation they paid a model for - so it is skipped rather than clobbered, and only an
+    explicit overwrite redoes the conversion over it. That check comes before the source is
+    chosen, so the skip names the file that is there whatever the title's Chinese sidecars are.
+    A failure writes nothing: a missing video, no Chinese sidecar at all, and a source that
+    cannot be parsed each come back with the reason named."""
     video, lang = job["video_path"], job["target_lang"]
+    if not await in_media_pool(os.path.exists, video):
+        return "failed", "Video file not found"
+    out_path = sidecar_subtitle_path(video, lang)
+    if await in_media_pool(os.path.exists, out_path) and not job["overwrite"]:
+        return "skipped", f"{os.path.basename(out_path)} already exists"
     source = convert_source(video, await _listed_sidecars(job["server"] or "", job["item_id"]), lang)
     if source is None:
         return "failed", f"No Chinese subtitle beside {os.path.basename(video)} to convert"
-    out_path = sidecar_subtitle_path(video, lang)
     partial = partial_subtitle_path(out_path)
     try:
         script = source.script or await in_media_pool(_measured_script, source.path)
@@ -1604,15 +1615,15 @@ async def run_next_job() -> bool:
         status, message = "failed", f"Error: {e}"
 
     server = SERVERS.get(job["server"] or "")
-    # A done job wrote a sidecar; a translate job that skipped found one already on the
-    # media folder. Either way the file may be new to the media server, so the item
+    # A done job wrote a sidecar; a translate or convert job that skipped found one already on
+    # the media folder. Either way the file may be new to the media server, so the item
     # needs the refresh that keeps a badge true after the queue clears its finished
     # jobs. A sync job that skipped changed nothing, so it asks for none.
     # A benchmark run writes no file at all, so it asks for no rescan either: there
     # is nothing new beside the video and no badge that could answer differently.
     wrote_a_file = job["op"] in ("translate", "sync", "convert")
     needs_rescan = wrote_a_file and (status == "done" or
-                                     (status == "skipped" and job["op"] == "translate"))
+                                     (status == "skipped" and job["op"] in ("translate", "convert")))
     if needs_rescan and server and job["item_id"]:
         try:
             await in_lookup_pool(server.refresh, job["item_id"])
@@ -2093,11 +2104,15 @@ async def create_jobs(req: JobRequest):
             (unmapped if target and target.unmapped else unavailable).append(name)
             continue
         translating = req.op == "translate"
+        # Only the ops that write the sidecar a badge answers for have anything to overwrite,
+        # and only they are asked whether they may: a sync job rewrites a subtitle in place and
+        # a benchmark run writes no file at all.
+        writes_the_sidecar = req.op in ("translate", "convert")
         _, is_new = jobs.add(DB_FILE, op=req.op, video_path=path, target_lang=req.lang, title=name,
                              server=req.server, item_id=item_id,
                              backend=req.backend if translating else None,
                              model=req.model if translating else None,
-                             overwrite=req.overwrite and translating, params=params)
+                             overwrite=req.overwrite and writes_the_sidecar, params=params)
         created += is_new
         existing += not is_new
     job_wakeup.set()
