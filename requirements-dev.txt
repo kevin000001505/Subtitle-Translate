@@ -4,5 +4,6 @@ google-genai
 pysubs2
 requests
 sacrebleu==2.6.0
+opencc-python-reimplemented==0.1.7
 httpx
 pytest

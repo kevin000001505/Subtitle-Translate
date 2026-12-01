@@ -38,6 +38,17 @@ def test_the_opensubtitles_account_reaches_the_backend_from_the_env_file():
         assert f"\n{name}=" in env_example, f"{name} is missing from .env.example"
 
 
+def test_the_opencc_conversion_mode_reaches_the_backend_from_the_env_file():
+    """The conversion mode a Simplified source is converted with is read at import, so it has to
+    arrive as an environment variable; unset, the compose default is the code default s2twp."""
+    backend = compose_section("backend")
+    env_example = open(os.path.join(ROOT, ".env.example")).read()
+    assert "- OPENCC_SIMPLIFIED_MODE=${OPENCC_SIMPLIFIED_MODE:-s2twp}" in backend, \
+        "OPENCC_SIMPLIFIED_MODE never reaches the backend"
+    assert "\nOPENCC_SIMPLIFIED_MODE=" in env_example, \
+        "OPENCC_SIMPLIFIED_MODE is missing from .env.example"
+
+
 def test_the_compose_wires_the_webroot_check_and_restart_policies():
     frontend = compose_section("frontend")
     backend = compose_section("backend")
@@ -74,6 +85,7 @@ def test_the_compose_wires_the_webroot_check_and_restart_policies():
 PROVIDED_BY = {
     "fastapi": "fastapi",
     "google": "google-genai",
+    "opencc": "opencc-python-reimplemented",
     "pydantic": "fastapi",          # installed as fastapi's own dependency
     "pysubs2": "pysubs2",
     "requests": "requests",

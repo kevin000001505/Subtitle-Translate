@@ -18,6 +18,7 @@ services:
       - OPENSUBTITLES_API_KEY=${OPENSUBTITLES_API_KEY:-}
       - OPENSUBTITLES_USERNAME=${OPENSUBTITLES_USERNAME:-}
       - OPENSUBTITLES_PASSWORD=${OPENSUBTITLES_PASSWORD:-}
+      - OPENCC_SIMPLIFIED_MODE=${OPENCC_SIMPLIFIED_MODE:-s2twp}
     volumes:
       - ${MEDIA}/media:/media
       - ./queue_data:/app/data
