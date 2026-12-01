@@ -60,6 +60,16 @@ TRANSLATOR_BACKEND = os.getenv("TRANSLATOR_BACKEND", "translatemgemma")
 OPENCC_SIMPLIFIED_MODE = os.getenv("OPENCC_SIMPLIFIED_MODE", "s2twp")
 CONVERSION_MODES = {"simplified": OPENCC_SIMPLIFIED_MODE, "traditional": "t2tw"}
 
+# How much of a Chinese file's text a character-level Simplified-to-Traditional conversion has to
+# rewrite before that file is read as Simplified, when its name says only "Chinese". A share of
+# all the CJK characters is the signal and no single character is, because the signal is noisy per
+# character and decisive per file: measured against opencc-python-reimplemented 0.1.7 on the
+# sample sentences this feature was specified from, Simplified text scores about 37% (9 characters
+# of 24) and Traditional text about 4% (1 of 24 - the false positive 游, which s2t maps to 遊). A
+# subtitle file offers thousands of characters rather than 24, so a real file separates far more
+# cleanly than the gap this number sits in.
+SIMPLIFIED_TEXT_RATIO = 0.15
+
 # OpenSubtitles: the English subtitle a job can download instead of extracting. All three are
 # empty by default, and without an API key the step is skipped entirely.
 OPENSUBTITLES_API_KEY = os.getenv("OPENSUBTITLES_API_KEY", "")
@@ -1496,6 +1506,35 @@ def _convert_subtitle(source_path: str, out_path: str, mode: str) -> None:
     subs.save(out_path, encoding="utf-8", format_="srt")
 
 
+def _reads_as_simplified(text: str) -> bool:
+    """Whether this text is written in Simplified characters: whether the share of its CJK
+    characters that a character-level Simplified-to-Traditional conversion would rewrite is over
+    SIMPLIFIED_TEXT_RATIO.
+
+    Each character is converted on its own, so what is measured is the glyphs the text is written
+    with and not the wording it uses. Traditional text scores low rather than nothing, because
+    the mapping is one-directional and misfires on a few Traditional characters, which is why a
+    share is weighed against a threshold and no single character decides. The share is multiplied
+    out rather than divided, so text holding no CJK character at all needs no special case:
+    nothing is over a share of nothing, and such a file reads as Traditional, the route that only
+    normalises glyphs and so cannot rewrite anyone's wording."""
+    converter = opencc.OpenCC("s2t")
+    cjk = [ch for ch in text if "\u4e00" <= ch <= "\u9fff"]
+    rewritten = sum(1 for ch in cjk if converter.convert(ch) != ch)
+    return rewritten > len(cjk) * SIMPLIFIED_TEXT_RATIO
+
+
+def _measured_script(source_path: str) -> str:
+    """Which Chinese script the subtitle at source_path is written in, measured from its own text.
+
+    This is how a sidecar whose name says only "Chinese" - `zh`, `chi`, `zho` - is routed: the
+    operator never has to open the file to know which conversion is safe, and nothing the file's
+    name says is consulted here."""
+    subs = pysubs2.load(source_path, encoding="utf-8")
+    text = "".join(line.text for line in subs)
+    return "simplified" if _reads_as_simplified(text) else "traditional"
+
+
 async def _listed_sidecars(server_name: str, item_id: str) -> frozenset[str]:
     """The listed sidecars (GLOSSARY) the media server reported beside this item's video.
 
@@ -1514,8 +1553,9 @@ async def run_convert_job(job, report) -> tuple[str, str]:
 
     No model, no OpenSubtitles lookup and no English source: seconds of local text work. The
     source is chosen from the item's listed sidecars by what their names say, never from a
-    stream's language tag or title, and the conversion applied is chosen by the script the
-    chosen name says it is.
+    stream's language tag or title. The conversion applied is chosen by the script that name says
+    it is, and for a name that says only "Chinese" by measuring the file's own text, so the
+    finished message names the conversion actually applied rather than the one its name implied.
 
     The output is written to a partial subtitle and renamed, the discipline an extraction
     follows, so an interrupted conversion leaves no `zh-TW` sidecar for a badge or the next job
@@ -1524,13 +1564,11 @@ async def run_convert_job(job, report) -> tuple[str, str]:
     source = convert_source(video, await _listed_sidecars(job["server"] or "", job["item_id"]), lang)
     if source is None:
         return "failed", f"No Chinese subtitle beside {os.path.basename(video)} to convert"
-    if source.script is None:
-        return "failed", (f"{os.path.basename(source.path)} is named for Chinese without saying which "
-                          f"script it is, and reading the text to tell is not built yet")
-    mode = CONVERSION_MODES[source.script]
     out_path = sidecar_subtitle_path(video, lang)
     partial = partial_subtitle_path(out_path)
     try:
+        script = source.script or await in_media_pool(_measured_script, source.path)
+        mode = CONVERSION_MODES[script]
         await in_media_pool(_convert_subtitle, source.path, partial, mode)
         await in_media_pool(os.replace, partial, out_path)
     except Exception as e:

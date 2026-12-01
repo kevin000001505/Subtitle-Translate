@@ -22,7 +22,7 @@ import pysubs2
 import main
 
 from conftest import (ARRIVAL, SEVERANCE_S01E01, SEVERANCE_S01E02, episodes_with_streams,
-                      jellyfin_subtitle_stream, job_view, titles_with_streams)
+                      finished_jobs, jellyfin_subtitle_stream, job_view, titles_with_streams)
 from test_library import queue, run_all, statuses
 
 
@@ -286,18 +286,80 @@ def test_no_english_subs_folder_ass_or_partial_file_is_ever_a_convert_source(lib
     assert not (library.movie / "Arrival.zh-TW.srt").exists()
 
 
-def test_an_ambiguous_spelling_is_not_convertible_yet(library):
-    """An `.zho.srt` says "Chinese" and no more, and converting it needs its own text read to
-    tell Traditional from Simplified (#73). Until that exists the job says so rather than
-    guessing a mode, because the wrong one would rewrite a good subtitle's wording."""
+def test_an_ambiguous_sidecar_holding_simplified_text_is_converted_with_taiwan_vocabulary(library):
+    """Criterion 1: a `.zho.srt` says "Chinese" and no more, so the file's own text decides. This
+    one holds Simplified text, and it gets both glyph and vocabulary conversion - 鼠标 and 软件
+    come out as 滑鼠 and 軟體 - exactly as a sidecar spelled `.zh-CN.srt` would."""
+    a_chinese_sidecar(library, "zho", SIMPLIFIED_CUES)
+
+    convert(library)
+
+    assert job_view(library) == (
+        "done", "Wrote Arrival.zh-TW.srt from Arrival.zho.srt with OpenCC s2twp")
+    assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(SIMPLIFIED_AS_S2TWP)
+
+
+def test_an_ambiguous_sidecar_holding_traditional_text_keeps_its_taiwan_wording(library):
+    """Criterion 2, and the regression the whole routing exists for: a `.zho.srt` holding
+    Traditional text is normalised with t2tw and nothing else. Measured against OpenCC 0.1.7,
+    a Simplified mode rewrites the correct Taiwan term 游標 (cursor) to 遊標 - s2twp and s2t
+    both do - so an implementation that fed every Chinese source to the Simplified mode would
+    pass the test above and quietly degrade this subtitle. 游標 survives."""
     a_chinese_sidecar(library, "zho", TRADITIONAL_CUES)
 
     convert(library)
 
-    status, message = job_view(library)
-    assert status == "failed"
-    assert message.startswith("Arrival.zho.srt is named for Chinese without saying which script")
-    assert not (library.movie / "Arrival.zh-TW.srt").exists()
+    assert job_view(library) == (
+        "done", "Wrote Arrival.zh-TW.srt from Arrival.zho.srt with OpenCC t2tw")
+    assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(TRADITIONAL_AS_T2TW)
+    assert "游標" in (library.movie / "Arrival.zh-TW.srt").read_text(encoding="utf-8")
+
+
+def test_two_sidecars_with_the_same_ambiguous_name_are_routed_by_their_own_text(library):
+    """Criterion 3: Arrival and the first Severance episode each carry a sidecar spelled
+    `.zho.srt`, so their names say exactly the same thing and only their text differs. Arrival's
+    holds Simplified text and is given the vocabulary conversion; the episode's holds Traditional
+    text and is only normalised, keeping its 游標. Nothing but the measured text could have told
+    the two apart."""
+    a_chinese_sidecar(library, "zho", SIMPLIFIED_CUES)
+    a_chinese_sidecar(library, "zho", TRADITIONAL_CUES, item_id="e1")
+
+    queue(library, op="convert", items=[{"kind": "movie", "id": "m1"},
+                                        {"kind": "episode", "id": "e1", "show_id": "s1"}])
+    run_all()
+
+    assert finished_jobs(library) == [
+        ("done", "Wrote Arrival.zh-TW.srt from Arrival.zho.srt with OpenCC s2twp"),
+        ("done", "Wrote S01E01.zh-TW.srt from S01E01.zho.srt with OpenCC t2tw")]
+    assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(SIMPLIFIED_AS_S2TWP)
+    assert cues_of(library.show / "S01E01.zh-TW.srt") == list(TRADITIONAL_CUES)
+
+
+def test_a_movie_whose_only_chinese_sidecar_is_ambiguous_goes_from_missing_to_done(library):
+    """Criterion 5, the reported title end to end: the Chinese text is on disk under a name the
+    badge rule does not accept - `.zho.srt` and nothing else - so the title badges missing, and
+    one convert job writes the `.zh-TW.srt` the badge was waiting for and turns it done."""
+    a_chinese_sidecar(library, "zho", SIMPLIFIED_CUES)
+
+    assert statuses(library)["Arrival"][0] == "missing"
+
+    convert(library)
+
+    assert statuses(library)["Arrival"][0] == "done"
+    assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(SIMPLIFIED_AS_S2TWP)
+
+
+def test_a_sidecar_whose_name_says_its_script_is_not_re_read_from_its_text(library):
+    """The text is read only when the name says nothing. A `.cht.srt` says Traditional, so it is
+    normalised with t2tw even though its text would measure as Simplified: the one alias table
+    the project keeps is trusted where it speaks, and only `zh`, `chi` and `zho` fall through to
+    a reading of the file."""
+    a_chinese_sidecar(library, "cht", SIMPLIFIED_CUES)
+
+    convert(library)
+
+    assert job_view(library) == (
+        "done", "Wrote Arrival.zh-TW.srt from Arrival.cht.srt with OpenCC t2tw")
 
 
 def test_a_listed_source_that_is_not_on_disk_fails_cleanly(library):
