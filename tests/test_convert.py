@@ -31,21 +31,27 @@ from test_library import jellyfin_title_lookups, queue, run_all, statuses
 
 # The sample sentences the parent spec measured OpenCC 0.1.7 against, as subtitle cues: a
 # Simplified pair, and the Traditional pair whose 游標 (cursor) a Simplified mode would rewrite
-# to 遊標.
-SIMPLIFIED_CUES = ("我用鼠标和软件打开这个文件", "请打开这个文件")
-TRADITIONAL_CUES = ("我用滑鼠和軟體打開這個檔案", "游標在這裡")
+# to 遊標. Each pair is repeated so that every source here is long enough to be measured: a
+# sidecar whose name says only "Chinese" is routed by its text, and a file holding fewer than
+# main.MIN_CJK_FOR_MEASUREMENT CJK characters is refused rather than guessed at. Three
+# repetitions is 60 CJK characters of Simplified text and 54 of Traditional.
+SIMPLIFIED_CUES = ("我用鼠标和软件打开这个文件", "请打开这个文件") * 3
+TRADITIONAL_CUES = ("我用滑鼠和軟體打開這個檔案", "游標在這裡") * 3
 # What OpenCC 0.1.7 answers for those cues, measured in this container.
-SIMPLIFIED_AS_S2TWP = ("我用滑鼠和軟體開啟這個檔案", "請開啟這個檔案")
+SIMPLIFIED_AS_S2TWP = ("我用滑鼠和軟體開啟這個檔案", "請開啟這個檔案") * 3
 TRADITIONAL_AS_T2TW = TRADITIONAL_CUES
 
-# The cue timings every source here carries, so a test can see them come through untouched.
-CUE_TIMINGS = ((1000, 2500), (4000, 6250))
+# The cue timings a source here carries, one per cue from the first, so a test can see them come
+# through untouched.
+CUE_TIMINGS = ((1000, 2500), (4000, 6250), (7000, 9500), (11000, 13250), (14000, 16500),
+               (18000, 20250))
 
 
 def srt_of(cues) -> str:
-    """Those cues as an SRT file, at CUE_TIMINGS."""
+    """Those cues as an SRT file, taking a timing each from the start of CUE_TIMINGS."""
     blocks = []
-    for index, (cue, (start, end)) in enumerate(zip(cues, CUE_TIMINGS, strict=True), start=1):
+    for index, (cue, (start, end)) in enumerate(zip(cues, CUE_TIMINGS[:len(cues)], strict=True),
+                                                start=1):
         def stamp(ms):
             return f"00:00:{ms // 1000:02d},{ms % 1000:03d}"
         blocks.append(f"{index}\n{stamp(start)} --> {stamp(end)}\n{cue}\n")
@@ -116,7 +122,9 @@ def test_a_simplified_sidecar_is_converted_with_taiwan_vocabulary(library):
 
     convert(library)
 
-    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt from Arrival.zh-CN.srt with OpenCC s2twp")
+    assert job_view(library) == (
+        "done", "Wrote Arrival.zh-TW.srt from Arrival.zh-CN.srt with OpenCC s2twp, "
+                "read as utf-8-sig")
     assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(SIMPLIFIED_AS_S2TWP)
 
 
@@ -129,7 +137,8 @@ def test_a_traditional_sidecar_is_normalised_and_keeps_its_taiwan_wording(librar
 
     convert(library)
 
-    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt from Arrival.cht.srt with OpenCC t2tw")
+    assert job_view(library) == (
+        "done", "Wrote Arrival.zh-TW.srt from Arrival.cht.srt with OpenCC t2tw, read as utf-8-sig")
     assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(TRADITIONAL_AS_T2TW)
     assert "游標" in (library.movie / "Arrival.zh-TW.srt").read_text(encoding="utf-8")
 
@@ -189,7 +198,8 @@ def test_every_simplified_spelling_is_converted_with_the_simplified_mode(library
         convert(library)
 
         assert job_view(library) == (
-            "done", f"Wrote Arrival.zh-TW.srt from Arrival.{spelling}.srt with OpenCC s2twp")
+            "done", f"Wrote Arrival.zh-TW.srt from Arrival.{spelling}.srt with OpenCC s2twp, "
+                     "read as utf-8-sig")
         assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(SIMPLIFIED_AS_S2TWP)
         for written in (f"Arrival.{spelling}.srt", "Arrival.zh-TW.srt"):
             (library.movie / written).unlink()      # the next spelling starts from no zh-TW sidecar
@@ -207,7 +217,8 @@ def test_every_traditional_spelling_keeps_its_taiwan_wording(library):
         convert(library)
 
         assert job_view(library) == (
-            "done", f"Wrote Arrival.zh-TW.srt from Arrival.{spelling}.srt with OpenCC t2tw")
+            "done", f"Wrote Arrival.zh-TW.srt from Arrival.{spelling}.srt with OpenCC t2tw, "
+                     "read as utf-8-sig")
         assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(TRADITIONAL_CUES)
         for written in (f"Arrival.{spelling}.srt", "Arrival.zh-TW.srt"):
             (library.movie / written).unlink()      # the next spelling starts from no zh-TW sidecar
@@ -246,7 +257,8 @@ def test_the_traditional_sidecar_is_the_source_when_a_simplified_one_sits_beside
 
     convert(library)
 
-    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt from Arrival.cht.srt with OpenCC t2tw")
+    assert job_view(library) == (
+        "done", "Wrote Arrival.zh-TW.srt from Arrival.cht.srt with OpenCC t2tw, read as utf-8-sig")
     assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(TRADITIONAL_CUES)
 
 
@@ -302,7 +314,7 @@ def test_an_ambiguous_sidecar_holding_simplified_text_is_converted_with_taiwan_v
     convert(library)
 
     assert job_view(library) == (
-        "done", "Wrote Arrival.zh-TW.srt from Arrival.zho.srt with OpenCC s2twp")
+        "done", "Wrote Arrival.zh-TW.srt from Arrival.zho.srt with OpenCC s2twp, read as utf-8-sig")
     assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(SIMPLIFIED_AS_S2TWP)
 
 
@@ -317,9 +329,73 @@ def test_an_ambiguous_sidecar_holding_traditional_text_keeps_its_taiwan_wording(
     convert(library)
 
     assert job_view(library) == (
-        "done", "Wrote Arrival.zh-TW.srt from Arrival.zho.srt with OpenCC t2tw")
+        "done", "Wrote Arrival.zh-TW.srt from Arrival.zho.srt with OpenCC t2tw, read as utf-8-sig")
     assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(TRADITIONAL_AS_T2TW)
     assert "游標" in (library.movie / "Arrival.zh-TW.srt").read_text(encoding="utf-8")
+
+
+# A Chinese sidecar short enough that the measurement cannot be trusted. 台北 and 台灣大學 are
+# the everyday Taiwanese spellings and 游泳池 the correct one, yet the character-level mapping
+# rewrites 台 to 臺 and 游 to 遊, so this Traditional file scores 3 of 9 CJK characters - over
+# SIMPLIFIED_TEXT_RATIO - and a measurement with no length floor reads it as Simplified.
+SHORT_TRADITIONAL_CUES = ("台北", "台灣大學", "游泳池")
+# The mirror: Simplified text short enough to score under the ratio (1 of 9, 们) and so read as
+# Traditional, which routes it to t2tw and publishes it still Simplified.
+SHORT_SIMPLIFIED_CUES = ("你好", "我们走", "是的", "不要")
+
+
+def test_an_ambiguous_sidecar_too_short_to_measure_is_refused_rather_than_guessed(library):
+    """Criterion 11 and 36: the measurement is only decisive per file, and this file is three
+    cues of ordinary Traditional Taiwanese - 台北, 台灣大學, 游泳池 - whose 台 and 游 the
+    character-level mapping rewrites anyway, so measuring it reads Simplified and s2twp would
+    publish 臺北. A name that says only "Chinese" over too little text is not guessed at: the
+    job fails naming the file, writes nothing, and tells the operator to name the script in the
+    filename, which is the route that decides without measuring anything."""
+    a_chinese_sidecar(library, "zho", SHORT_TRADITIONAL_CUES)
+
+    convert(library)
+
+    status, message = job_view(library)
+    assert status == "failed"
+    assert message == ("Arrival.zho.srt is too short to tell Traditional from Simplified: name "
+                       "the script in its filename (e.g. .zh-CN.srt or .cht.srt) and convert "
+                       "it again")
+    assert folder_view(library.movie) == ["Arrival.en.srt", "Arrival.mkv", "Arrival.zho.srt"]
+    assert statuses(library)["Arrival"][0] == "missing"
+
+
+# A Chinese sidecar holding no CJK character at all: a signs-and-songs track is mostly Latin
+# text, and such a file is short of MIN_CJK_FOR_MEASUREMENT without being ambiguous at all.
+NO_CJK_CUES = ("[RADIO CHATTER]", "- OK?", "1984")
+
+
+def test_an_ambiguous_sidecar_with_no_chinese_characters_is_still_converted(library):
+    """A `.zho.srt` holding no CJK character - a signs-and-songs track - has nothing to measure
+    and nothing to get wrong: t2tw is provably a no-op on such text, so the job normalises it
+    and publishes it rather than refusing a file it cannot misroute. Only a file that holds
+    Chinese the measurement cannot be trusted on is refused."""
+    a_chinese_sidecar(library, "zho", NO_CJK_CUES)
+
+    convert(library)
+
+    assert job_view(library) == (
+        "done", "Wrote Arrival.zh-TW.srt from Arrival.zho.srt with OpenCC t2tw, read as utf-8-sig")
+    assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(NO_CJK_CUES)
+
+
+def test_a_short_ambiguous_sidecar_is_never_published_still_simplified(library):
+    """Criterion 25, the silent half of the same defect: four short cues of Simplified text
+    score 1 of 9 CJK characters, under SIMPLIFIED_TEXT_RATIO, so a measurement with no length
+    floor reads them as Traditional and t2tw leaves every one of them alone. That would publish
+    a still-Simplified file as the operator's `zh-TW` sidecar and report `done`. The job refuses
+    instead, so the badge keeps meaning what it meant."""
+    a_chinese_sidecar(library, "zho", SHORT_SIMPLIFIED_CUES)
+
+    convert(library)
+
+    assert job_view(library)[0] == "failed"
+    assert not (library.movie / "Arrival.zh-TW.srt").exists()
+    assert statuses(library)["Arrival"][0] == "missing"
 
 
 def test_two_sidecars_with_the_same_ambiguous_name_are_routed_by_their_own_text(library):
@@ -336,8 +412,9 @@ def test_two_sidecars_with_the_same_ambiguous_name_are_routed_by_their_own_text(
     run_all()
 
     assert finished_jobs(library) == [
-        ("done", "Wrote Arrival.zh-TW.srt from Arrival.zho.srt with OpenCC s2twp"),
-        ("done", "Wrote S01E01.zh-TW.srt from S01E01.zho.srt with OpenCC t2tw")]
+        ("done", "Wrote Arrival.zh-TW.srt from Arrival.zho.srt with OpenCC s2twp, "
+                 "read as utf-8-sig"),
+        ("done", "Wrote S01E01.zh-TW.srt from S01E01.zho.srt with OpenCC t2tw, read as utf-8-sig")]
     assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(SIMPLIFIED_AS_S2TWP)
     assert cues_of(library.show / "S01E01.zh-TW.srt") == list(TRADITIONAL_CUES)
 
@@ -366,7 +443,40 @@ def test_a_sidecar_whose_name_says_its_script_is_not_re_read_from_its_text(libra
     convert(library)
 
     assert job_view(library) == (
-        "done", "Wrote Arrival.zh-TW.srt from Arrival.cht.srt with OpenCC t2tw")
+        "done", "Wrote Arrival.zh-TW.srt from Arrival.cht.srt with OpenCC t2tw, read as utf-8-sig")
+
+
+def test_a_gb18030_source_is_converted_and_the_finished_job_names_the_encoding(library):
+    """A hand-filled Chinese library holds plenty of sidecars that are not utf-8 at all, and a
+    GB18030 `.zh-CN.srt` is the commonest of them. It is read with the encoding that decodes it
+    and converted like any other source, and the finished job names that encoding beside the
+    file and the mode - because gb18030 and big5 each decode the other's bytes into wrong
+    characters without failing, so which one was used has to be visible to the operator."""
+    a_chinese_sidecar(library, "zh-CN", SIMPLIFIED_CUES).write_bytes(
+        srt_of(SIMPLIFIED_CUES).encode("gb18030"))
+
+    convert(library)
+
+    assert job_view(library) == (
+        "done", "Wrote Arrival.zh-TW.srt from Arrival.zh-CN.srt with OpenCC s2twp, "
+                "read as gb18030")
+    assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(SIMPLIFIED_AS_S2TWP)
+
+
+def test_a_mis_decoded_source_is_named_by_the_encoding_it_was_read_as(library):
+    """Why the encoding is named at all. The encodings are tried in a fixed order and the first
+    that decodes wins, and gb18030 accepts every byte pair Big5 uses - there is no Big5 sequence
+    it rejects - so a Big5 sidecar is decoded by gb18030 into nonsense instead of failing. The
+    job cannot tell; what it can do is say which encoding it read, so an operator looking at a
+    subtitle that came out wrong is told where to look instead of being left guessing."""
+    a_chinese_sidecar(library, "cht", TRADITIONAL_CUES).write_bytes(
+        srt_of(TRADITIONAL_CUES).encode("big5"))
+
+    convert(library)
+
+    assert job_view(library) == (
+        "done", "Wrote Arrival.zh-TW.srt from Arrival.cht.srt with OpenCC t2tw, read as gb18030")
+    assert "游標" not in (library.movie / "Arrival.zh-TW.srt").read_text(encoding="utf-8")
 
 
 def test_a_listed_source_that_is_not_on_disk_fails_cleanly(library):
@@ -412,7 +522,8 @@ def test_a_sidecar_whose_spelling_says_its_script_beats_one_that_says_only_chine
     convert(library)
 
     assert job_view(library) == (
-        "done", "Wrote Arrival.zh-TW.srt from Arrival.zh-CN.srt with OpenCC s2twp")
+        "done", "Wrote Arrival.zh-TW.srt from Arrival.zh-CN.srt with OpenCC s2twp, "
+                "read as utf-8-sig")
     assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(SIMPLIFIED_AS_S2TWP)
 
 
@@ -456,7 +567,59 @@ def test_a_convert_job_queued_with_overwrite_replaces_the_existing_sidecar(libra
 
     convert(library, overwrite=True)
 
-    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt from Arrival.zh-CN.srt with OpenCC s2twp")
+    assert job_view(library) == (
+        "done", "Wrote Arrival.zh-TW.srt from Arrival.zh-CN.srt with OpenCC s2twp, "
+                "read as utf-8-sig")
+    assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(SIMPLIFIED_AS_S2TWP)
+
+
+# The two cues a signs-and-songs sidecar holds, against the hundreds a full translation does.
+SIGNS_CUES = SIMPLIFIED_CUES[:2]
+
+
+def a_full_translation(path, cues: int = 400) -> bytes:
+    """A `.zh-TW.srt` holding `cues` cues, written where a translate job would have left it:
+    what the operator paid a model for. Returns its bytes, so a test can see them unchanged."""
+    def stamp(index, ms):
+        return f"00:{index // 60:02d}:{index % 60:02d},{ms:03d}"
+    blocks = [f"{index}\n{stamp(index, 0)} --> {stamp(index, 900)}\n翻譯的第{index}句\n"
+              for index in range(1, cues + 1)]
+    path.write_text("\n".join(blocks), encoding="utf-8")
+    return path.read_bytes()
+
+
+def test_overwrite_refuses_to_replace_a_full_translation_with_a_handful_of_cues(library):
+    """Criterion 14 is an option to redo a conversion, not a licence to destroy a translation.
+    Arrival has a 400-cue `.zh-TW.srt` from a model and a 2-cue signs sidecar beside it, and one
+    overwrite request would publish those 2 cues over the 400 and report `done`. The job refuses
+    instead: it writes nothing, leaves the file byte-identical, and names both cue counts so the
+    operator can see what it protected them from."""
+    a_chinese_sidecar(library, "zh-CN", SIGNS_CUES)
+    before = a_full_translation(library.movie / "Arrival.zh-TW.srt")
+
+    convert(library, overwrite=True)
+
+    assert job_view(library) == (
+        "failed", "Refusing to overwrite Arrival.zh-TW.srt: it holds 400 cues and converting "
+                  "Arrival.zh-CN.srt would write only 2")
+    assert (library.movie / "Arrival.zh-TW.srt").read_bytes() == before
+    assert folder_view(library.movie) == [
+        "Arrival.en.srt", "Arrival.mkv", "Arrival.zh-CN.srt", "Arrival.zh-TW.srt"]
+
+
+def test_overwrite_still_replaces_a_sidecar_the_conversion_is_only_a_little_smaller_than(library):
+    """The guard protects a translation from being replaced by something that is not it, and
+    nothing else: a redone conversion that comes out somewhat shorter than the file it replaces
+    - 6 cues over 10, because a subtitle legitimately loses a cue or two between sources - is
+    the operator's own overwrite doing exactly what they asked, and goes through."""
+    a_chinese_sidecar(library, "zh-CN", SIMPLIFIED_CUES)
+    a_full_translation(library.movie / "Arrival.zh-TW.srt", cues=10)
+
+    convert(library, overwrite=True)
+
+    assert job_view(library) == (
+        "done", "Wrote Arrival.zh-TW.srt from Arrival.zh-CN.srt with OpenCC s2twp, "
+                "read as utf-8-sig")
     assert cues_of(library.movie / "Arrival.zh-TW.srt") == list(SIMPLIFIED_AS_S2TWP)
 
 
@@ -528,7 +691,8 @@ def test_a_convert_job_waiting_on_a_stalled_media_folder_holds_no_page(media_sta
 
     job = run_scenario(scenario())
     assert (job["status"], job["message"]) == (
-        "done", "Wrote Arrival.zh-TW.srt from Arrival.zh-CN.srt with OpenCC s2twp")
+        "done", "Wrote Arrival.zh-TW.srt from Arrival.zh-CN.srt with OpenCC s2twp, "
+                "read as utf-8-sig")
 
 
 # ---------- the convertible mark on the library and show pages (#75) ----------
@@ -651,7 +815,9 @@ def test_the_marked_source_is_the_file_the_convert_job_then_reads(library):
 
     convert(library)
 
-    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt from Arrival.zh-CN.srt with OpenCC s2twp")
+    assert job_view(library) == (
+        "done", "Wrote Arrival.zh-TW.srt from Arrival.zh-CN.srt with OpenCC s2twp, "
+                "read as utf-8-sig")
     assert statuses(library)["Arrival"][0] == "done"
 
 

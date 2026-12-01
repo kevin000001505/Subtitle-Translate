@@ -70,6 +70,39 @@ CONVERSION_MODES = {"simplified": OPENCC_SIMPLIFIED_MODE, "traditional": "t2tw"}
 # cleanly than the gap this number sits in.
 SIMPLIFIED_TEXT_RATIO = 0.15
 
+# How many CJK characters a file has to hold before that share is measured at all. Below it the
+# job refuses to route the file rather than guess, because the false positives are reachable at
+# these lengths: measured against opencc-python-reimplemented 0.1.7, a character-level
+# conversion rewrites 台 to 臺 and 游 to 遊, which are ordinary correct Traditional Taiwanese
+# characters (台北 and 台灣 are the everyday spellings), so Traditional text accumulates
+# "Simplified" evidence. One such character puts a file of up to 6 CJK characters over
+# SIMPLIFIED_TEXT_RATIO, two a file of up to 13, three a file of up to 19; a realistic 37-CJK
+# sidecar already routes correctly. The reverse is worse because it is silent: Simplified text
+# too short to clear the ratio would be routed to t2tw, which leaves it Simplified, and a
+# still-Simplified file would be published as the operator's `zh-TW` sidecar reported `done`.
+MIN_CJK_FOR_MEASUREMENT = 50
+
+# The encodings a convert job tries on its source, in order, the first that decodes it winning.
+# utf-8 is what this service, Bazarr and OpenSubtitles write, and utf-8-sig reads it whether or
+# not an editor left a byte order mark in front of it, which plain utf-8 keeps as a character. A
+# library filled by hand holds plenty of GB18030 and Big5 `.srt` files besides, and plain utf-8
+# cannot read those at all.
+#
+# Trying them in order is all this can do, and it is not enough on its own: measured here, every
+# byte pair Big5 uses is also a valid gb18030 pair, so a Big5 sidecar is decoded by gb18030 into
+# wrong characters instead of failing and reaching big5. That is why the encoding used is named
+# in the finished job's message - a mis-decode is then visible to the operator rather than
+# silent - and why big5 stays last: it is the reading for bytes gb18030 does reject.
+SOURCE_ENCODINGS = ("utf-8-sig", "gb18030", "big5")
+
+# The least of an existing `zh-TW` sidecar's cues an overwrite may replace it with. An overwrite
+# is asked for to redo a conversion, so a result of about the same size is what it is for; a
+# result a fraction of the size means the source was not the same subtitle at all - a
+# signs-and-songs track of a few cues, beside a full translation of several hundred - and
+# replacing one with the other destroys work a model was paid for and leaves no copy. Below this
+# share the job refuses and names both counts instead.
+OVERWRITE_MIN_CUE_FRACTION = 0.5
+
 # OpenSubtitles: the English subtitle a job can download instead of extracting. All three are
 # empty by default, and without an API key the step is skipped entirely.
 OPENSUBTITLES_API_KEY = os.getenv("OPENSUBTITLES_API_KEY", "")
@@ -1493,17 +1526,53 @@ async def _benchmark_reply(job, case, source, paragraph) -> tuple[str | None, in
     return await translate_gemma_client.send_prompt_counted(prompt, job["model"])
 
 
-def _convert_subtitle(source_path: str, out_path: str, mode: str) -> None:
+def _load_subtitle(source_path: str) -> tuple[pysubs2.SSAFile, str]:
+    """The subtitle at source_path and the SOURCE_ENCODINGS entry that decoded it.
+
+    Each encoding is tried in turn and the first that decodes the whole file wins, so a
+    hand-filled library's GB18030 and Big5 sidecars are read as well as the utf-8 this service
+    writes. The last encoding is tried outside the loop, so a file that none of them can read
+    fails with that attempt's own decode error named.
+
+    Only a decoding failure moves on to the next encoding: a file that decodes but is no
+    subtitle is a corrupt subtitle, not a wrongly encoded one, and re-reading its bytes as
+    something else cannot make it a subtitle."""
+    *fallbacks, last = SOURCE_ENCODINGS
+    for encoding in fallbacks:
+        try:
+            return pysubs2.load(source_path, encoding=encoding), encoding
+        except UnicodeDecodeError:
+            continue
+    return pysubs2.load(source_path, encoding=last), last
+
+
+def _cue_count(path: str) -> int:
+    """How many cues the subtitle at this path holds, read the way a source is read, so a
+    GB18030 sidecar is counted as well as a utf-8 one."""
+    subs, _ = _load_subtitle(path)
+    return len(subs)
+
+
+def _convert_subtitle(source_path: str, out_path: str, mode: str) -> str:
     """Convert every cue of the subtitle at source_path with OpenCC and write it to out_path.
+    Returns the encoding source_path was read as.
 
     pysubs2 parses and writes it, so only the text of each cue is converted and every cue
-    timing is carried over untouched. out_path is a partial subtitle (GLOSSARY), whose name
-    says no format, so the format is named here."""
+    timing is carried over untouched. The output is always utf-8 whatever the source was, and
+    out_path is a partial subtitle (GLOSSARY), whose name says no format, so the format is
+    named here."""
     converter = opencc.OpenCC(mode)
-    subs = pysubs2.load(source_path, encoding="utf-8")
+    subs, encoding = _load_subtitle(source_path)
     for line in subs:
         line.text = converter.convert(line.text)
     subs.save(out_path, encoding="utf-8", format_="srt")
+    return encoding
+
+
+def _cjk_characters(text: str) -> list[str]:
+    """The CJK characters of this text, which is all a script measurement reads: punctuation,
+    Latin names and the digits of a cue all say nothing about which script a file is in."""
+    return [ch for ch in text if "\u4e00" <= ch <= "\u9fff"]
 
 
 def _reads_as_simplified(text: str) -> bool:
@@ -1519,19 +1588,29 @@ def _reads_as_simplified(text: str) -> bool:
     nothing is over a share of nothing, and such a file reads as Traditional, the route that only
     normalises glyphs and so cannot rewrite anyone's wording."""
     converter = opencc.OpenCC("s2t")
-    cjk = [ch for ch in text if "\u4e00" <= ch <= "\u9fff"]
+    cjk = _cjk_characters(text)
     rewritten = sum(1 for ch in cjk if converter.convert(ch) != ch)
     return rewritten > len(cjk) * SIMPLIFIED_TEXT_RATIO
 
 
-def _measured_script(source_path: str) -> str:
+def _measured_script(source_path: str) -> str | None:
     """Which Chinese script the subtitle at source_path is written in, measured from its own text.
 
     This is how a sidecar whose name says only "Chinese" - `zh`, `chi`, `zho` - is routed: the
     operator never has to open the file to know which conversion is safe, and nothing the file's
-    name says is consulted here."""
-    subs = pysubs2.load(source_path, encoding="utf-8")
+    name says is consulted here.
+
+    None when the file holds some Chinese but too little of it for the share to mean anything -
+    fewer than MIN_CJK_FOR_MEASUREMENT characters - because at those lengths the measurement is
+    wrong in both directions and this job never guesses a mode.
+
+    A file holding no CJK character at all is not such a file: there is nothing in it a mode
+    could rewrite, t2tw is a no-op over it, so it reads as Traditional the way text with no
+    Simplified evidence always has."""
+    subs, _ = _load_subtitle(source_path)
     text = "".join(line.text for line in subs)
+    if 0 < len(_cjk_characters(text)) < MIN_CJK_FOR_MEASUREMENT:
+        return None
     return "simplified" if _reads_as_simplified(text) else "traditional"
 
 
@@ -1565,13 +1644,18 @@ async def run_convert_job(job, report) -> tuple[str, str]:
     translation they paid a model for - so it is skipped rather than clobbered, and only an
     explicit overwrite redoes the conversion over it. That check comes before the source is
     chosen, so the skip names the file that is there whatever the title's Chinese sidecars are.
-    A failure writes nothing: a missing video, no Chinese sidecar at all, and a source that
-    cannot be parsed each come back with the reason named."""
+    An overwrite is still checked against what it would replace: a conversion holding under
+    OVERWRITE_MIN_CUE_FRACTION of the existing sidecar's cues is not that subtitle redone, so it
+    is refused with both counts named and the existing file is left exactly as it was.
+    A failure writes nothing: a missing video, no Chinese sidecar at all, a source that cannot be
+    parsed, a source holding too little Chinese for its script to be measured, and an overwrite
+    that would shrink the sidecar away each come back with the reason named."""
     video, lang = job["video_path"], job["target_lang"]
     if not await in_media_pool(os.path.exists, video):
         return "failed", "Video file not found"
     out_path = sidecar_subtitle_path(video, lang)
-    if await in_media_pool(os.path.exists, out_path) and not job["overwrite"]:
+    existing = await in_media_pool(os.path.exists, out_path)
+    if existing and not job["overwrite"]:
         return "skipped", f"{os.path.basename(out_path)} already exists"
     source = convert_source(video, await _listed_sidecars(job["server"] or "", job["item_id"]), lang)
     if source is None:
@@ -1579,15 +1663,27 @@ async def run_convert_job(job, report) -> tuple[str, str]:
     partial = partial_subtitle_path(out_path)
     try:
         script = source.script or await in_media_pool(_measured_script, source.path)
+        if script is None:
+            return "failed", (f"{os.path.basename(source.path)} is too short to tell Traditional "
+                              f"from Simplified: name the script in its filename "
+                              f"(e.g. .zh-CN.srt or .cht.srt) and convert it again")
         mode = CONVERSION_MODES[script]
-        await in_media_pool(_convert_subtitle, source.path, partial, mode)
+        encoding = await in_media_pool(_convert_subtitle, source.path, partial, mode)
+        if existing:
+            kept = await in_media_pool(_cue_count, out_path)
+            writing = await in_media_pool(_cue_count, partial)
+            if writing < kept * OVERWRITE_MIN_CUE_FRACTION:
+                await in_media_pool(_remove_partial_subtitle, partial)
+                return "failed", (f"Refusing to overwrite {os.path.basename(out_path)}: it holds "
+                                  f"{kept} cues and converting {os.path.basename(source.path)} "
+                                  f"would write only {writing}")
         await in_media_pool(os.replace, partial, out_path)
     except Exception as e:
         logger.warning(f"CONVERT {os.path.basename(source.path)}: {e}")
         await in_media_pool(_remove_partial_subtitle, partial)
         return "failed", f"Could not convert {os.path.basename(source.path)}: {e}"
     return "done", (f"Wrote {os.path.basename(out_path)} from {os.path.basename(source.path)} "
-                    f"with OpenCC {mode}")
+                    f"with OpenCC {mode}, read as {encoding}")
 
 
 JOB_RUNNERS = {"translate": run_translate_job, "sync": run_sync_job,
