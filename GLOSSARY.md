@@ -91,16 +91,6 @@ What a translate job's message says while ffmpeg reads the video for its **Engli
 _Avoid_: extracting status, ffmpeg progress
 
 
-## Planned language: benchmark and library index
-
-These terms name concepts that are designed but not yet built. Unlike the entries
-above, nothing here describes how the service behaves today.
-
-**Library index**:
-The stored copy of a media server's listings that the pages read, refreshed on a
-schedule, so opening a page never waits on the media server.
-_Avoid_: library cache, Jellyfin cache, snapshot
-
 **Benchmark run**:
 One comparison of chosen models over chosen test cases, at a single fixed sample of
 paragraphs.
@@ -130,10 +120,21 @@ taken from another release visible instead of scoring every model near zero.
 _Avoid_: overlap, alignment score, match rate
 
 **Contract failure**:
-A model reply that does not carry back the lines it was given, or that returns the
-source untranslated. Counted and reported beside a model's score, never folded
-into it.
+A model reply that does not carry back the lines it was given (`unusable`), a reply
+never received (`unanswered`), or output that returns the source untranslated
+(`echoed`). Counted and reported beside a model's score, never folded into it.
 _Avoid_: parse error, bad output, malformed response
+
+
+## Planned language: library index
+
+This term names a concept that is designed but not yet built. Unlike the entries
+above, nothing here describes how the service behaves today.
+
+**Library index**:
+The stored copy of a media server's listings that the pages read, refreshed on a
+schedule, so opening a page never waits on the media server.
+_Avoid_: library cache, Jellyfin cache, snapshot
 
 ## Relationships
 

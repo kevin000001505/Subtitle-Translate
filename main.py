@@ -1403,6 +1403,7 @@ async def run_benchmark_job(job, report) -> tuple[str, str]:
     Each paragraph is stored as it comes back rather than all of them at the end, so
     a run cut short by a restart keeps the paragraphs it had already finished and
     only the unfinished row is marked."""
+    global _gemini_blocked_until
     params = job["params"]
     if not benchmark.run_exists(DB_FILE, params["run"]):
         return "failed", "This benchmark run has been deleted"
@@ -1420,17 +1421,25 @@ async def run_benchmark_job(job, report) -> tuple[str, str]:
     sampled = benchmark.sample(source, case["reference_text"], get_smart_chunks, params["size"])
     if not sampled:
         return "failed", "No paragraph of this case has a reference cue to score against"
+    if job["backend"] == "gemini" and (get_calls_last_24h() + len(sampled)) > DAILY_LIMIT:
+        _gemini_blocked_until = time.time() + GEMINI_RETRY_SECONDS
+        return "queued", "Waiting for Gemini's daily limit"
     unanswered = 0
     for done, paragraph in enumerate(sampled, start=1):
+        if job["backend"] == "gemini" and get_calls_last_24h() >= DAILY_LIMIT:
+            _gemini_blocked_until = time.time() + GEMINI_RETRY_SECONDS
+            return "queued", "Waiting for Gemini's daily limit"
         reply, retries = await _benchmark_reply(job, case, source, paragraph)
         output, status = benchmark.evaluate_reply(paragraph, reply, parse_gemini_response)
         if status == "unanswered":
             unanswered += 1
-        benchmark.add_result(DB_FILE, run_id=params["run"], case_id=case["id"],
-                             backend=job["backend"], model=job["model"],
-                             paragraph=paragraph["index"], source_text=paragraph["source"],
-                             reference_text=paragraph["reference"],
-                             output=output, status=status, retries=retries)
+        saved = benchmark.add_result(DB_FILE, run_id=params["run"], case_id=case["id"],
+                                     backend=job["backend"], model=job["model"],
+                                     paragraph=paragraph["index"], source_text=paragraph["source"],
+                                     reference_text=paragraph["reference"],
+                                     output=output, status=status, retries=retries)
+        if not saved:
+            return "failed", "This benchmark run has been deleted"
         report(done / len(sampled))
     # One unreachable model fails only its own rows: the remaining models in the run
     # still execute their jobs and produce a comparison.
@@ -1674,6 +1683,8 @@ async def benchmark_candidates_endpoint(server: str, source_lang: LangCode, targ
     It reads the media server's listings only and opens no file, so the tab cannot
     wait on a stalled media folder. Both languages are named by the caller: unlike a
     translate job, a benchmark has no source language of its own to fall back on."""
+    if source_lang.lower() == target_lang.lower():
+        raise HTTPException(400, "Source and target languages must be different")
     titles, episodes_by_show = await _library(server)   # _library answers 404 for an unknown server
     return {"server": server, "source_lang": source_lang, "target_lang": target_lang,
             "candidates": benchmark.candidates(titles, episodes_by_show, source_lang, target_lang)}
@@ -1705,6 +1716,8 @@ async def register_benchmark_cases(req: CaseRequest):
     One answer, three lists, as POST /jobs answers: a show is many candidates, so a
     pair the service would not take is reported next to the cases it did take
     rather than turned into an error that hides them."""
+    if req.source_lang.lower() == req.target_lang.lower():
+        raise HTTPException(400, "Source and target languages must be different")
     titles, episodes_by_show = await _library(req.server)   # _library answers 404 for an unknown server
     chosen = list(benchmark.selected(titles, episodes_by_show, req.source_lang, req.target_lang,
                                      kind=req.kind, item_id=req.id))
@@ -1723,10 +1736,10 @@ async def register_benchmark_cases(req: CaseRequest):
         try:
             read = await in_media_pool(benchmark.read_pair, item.path, source_naming, target_naming,
                                        get_smart_chunks)
-        except OSError as e:
-            # The server listed a sidecar it has not rescanned since: discovery
-            # opens no file, so a listing that has moved on is found out here. One
-            # such episode must not fail the rest of a show's registration.
+        except (OSError, ValueError, pysubs2.exceptions.Pysubs2Error) as e:
+            # The server listed a sidecar that is missing, empty, or corrupt on disk:
+            # discovery opens no file, so it is found out here. One such episode must
+            # not fail the rest of a show's registration.
             logger.warning(f"BENCHMARK {title}: {e}")
             skipped.append({"id": item.id, "title": title, "reason": "unreadable"})
             continue

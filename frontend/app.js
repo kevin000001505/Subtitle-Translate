@@ -224,7 +224,10 @@ function renderBenchmarkModels(body, fallbackKey) {
         return;
     }
     let saved = [];
-    try { saved = JSON.parse(prefs.get('benchmark_models', '[]')); } catch { saved = []; }
+    try {
+        const parsed = JSON.parse(prefs.get('benchmark_models', '[]'));
+        if (Array.isArray(parsed)) saved = parsed;
+    } catch { saved = []; }
     const keys = new Set(available.map(m => `${m.backend}|${m.model}`));
     const initial = new Set(saved.filter(k => keys.has(k)));
     if (!initial.size && fallbackKey && keys.has(fallbackKey)) initial.add(fallbackKey);
@@ -361,7 +364,10 @@ function unmappedHint(name, serverPath) {
 }
 
 // 5b. Benchmark candidates ────────────────────────────────────
+let candidateRequestId = 0;
+
 async function loadCandidates() {
+    const reqId = ++candidateRequestId;
     const status = $('benchmark-state');
     const list = $('candidates');
     status.classList.remove('hidden');
@@ -379,8 +385,10 @@ async function loadCandidates() {
                                         target_lang: state.lang });
     try {
         const body = await api(`/benchmark/candidates?${query}`);
+        if (reqId !== candidateRequestId) return;
         renderCandidates(body.candidates);
     } catch (e) {
+        if (reqId !== candidateRequestId) return;
         status.textContent = `Could not look for candidates: ${e.message}`;
     }
 }
@@ -564,7 +572,7 @@ function renderRuns(runs) {
         const detail = el('span', { className: 'candidate-naming' });
         detail.append(el('span', { className: 'muted',
                                    textContent: `${r.paragraphs} paragraph${r.paragraphs === 1 ? '' : 's'}`
-                                              + ` of up to ${r.sample_size} · temperature ${r.temperature}` }),
+                                              + ` · sample ${r.sample_size}/case · temperature ${r.temperature}` }),
                       el('button', { className: 'link', textContent: 'Read',
                                      onclick: () => openRun(r.id) }),
                       el('button', { className: 'link', textContent: 'Delete',

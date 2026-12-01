@@ -466,3 +466,25 @@ def test_a_pair_the_server_lists_but_the_disk_does_not_hold_is_reported(library)
     body = register(library)
     assert [(s["title"], s["reason"]) for s in body["skipped"]] == [("Arrival", "unreadable")]
     assert body["created"] == []
+
+
+def test_a_corrupt_or_empty_subtitle_is_skipped_as_unreadable_without_crashing(library):
+    """A corrupt or empty subtitle file on disk is reported as unreadable rather
+    than raising an unhandled HTTP 500 during registration."""
+    an_arrival_pair(library, source="not a valid srt file at all", reference=an_srt(4))
+
+    body = register(library)
+    assert [(s["title"], s["reason"]) for s in body["skipped"]] == [("Arrival", "unreadable")]
+    assert body["created"] == []
+
+
+def test_identical_source_and_target_languages_are_refused(library):
+    """Comparing a language against itself is rejected at both candidates and
+    registration endpoints."""
+    cand = library.client.get("/benchmark/candidates",
+                              params={"server": "jellyfin", "source_lang": "en", "target_lang": "en"})
+    assert cand.status_code == 400
+    reg = library.client.post("/benchmark/cases",
+                              json={"server": "jellyfin", "kind": "movie", "id": "m1",
+                                    "source_lang": "en", "target_lang": "en"})
+    assert reg.status_code == 400

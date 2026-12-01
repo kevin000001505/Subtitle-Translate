@@ -223,3 +223,54 @@ def test_unreachable_gemini_fails_only_its_own_row_while_daily_limit_still_waits
     assert latest["model"] == "gemini-2.5-flash-lite"
     assert latest["status"] == "queued"
     assert "daily limit" in latest["message"]
+
+
+def test_deleting_a_run_mid_job_stops_writing_and_leaves_no_orphan_rows(
+        library, llama, monkeypatch):
+    """If a run is deleted while one of its jobs is mid-loop, subsequent paragraph
+    writes see the deletion atomically, abort the job, and leave zero orphan rows
+    in benchmark_results."""
+    import sqlite3
+    import translate_gemma
+
+    case = a_case(library)
+    run = start_run(library, [case], models=[QWEN], size=3)
+
+    original = llama.post
+    deleted = {"done": False}
+
+    def delete_on_second_paragraph(url, headers=None, json=None, timeout=None):
+        resp = original(url, headers=headers, json=json, timeout=timeout)
+        if not deleted["done"] and len(llama.requests) == 2:
+            deleted["done"] = True
+            assert library.client.delete(f"/benchmark/runs/{run}").status_code == 200
+        return resp
+
+    monkeypatch.setattr(translate_gemma.requests, "post", delete_on_second_paragraph)
+    run_all()
+
+    job, = library.client.get("/jobs").json()["jobs"]
+    assert job["status"] == "failed" and "deleted" in job["message"]
+    with sqlite3.connect(main.DB_FILE) as conn:
+        orphans = conn.execute("SELECT COUNT(*) FROM benchmark_results WHERE run_id = ?",
+                               (run,)).fetchone()[0]
+    assert orphans == 0
+
+
+def test_gemini_benchmark_job_requeues_when_sample_exceeds_remaining_daily_budget(
+        library, gemini, monkeypatch):
+    """When remaining budget is above LIMIT_HEADROOM so the job is claimed, but
+    smaller than the sample size, run_benchmark_job re-queues instead of exceeding
+    DAILY_LIMIT."""
+    monkeypatch.setattr(main, "DAILY_LIMIT", 103)
+    monkeypatch.setattr(main, "LIMIT_HEADROOM", 1)
+    monkeypatch.setattr(main, "get_calls_last_24h", lambda: 101)  # 2 left, > headroom, < 4 paragraphs
+    case = a_case(library)
+
+    start_run(library, [case], models=[GEMINI], size=4)
+    asyncio.run(main.run_next_job())
+
+    job, = library.client.get("/jobs").json()["jobs"]
+    assert job["status"] == "queued"
+    assert "daily limit" in job["message"]
+    assert gemini.prompts == []

@@ -133,7 +133,7 @@ def read_pair(video_path: str, source_naming: str, target_naming: str, paragraph
     the media pool (GLOSSARY) on an explicit operator action and never during a
     page load. `paragraphs` is the service's paragraph grouping, passed in because
     it lives in main."""
-    source = pysubs2.load(sidecar_named(video_path, source_naming))
+    source = read_source(video_path, source_naming)
     data = _read_bytes(sidecar_named(video_path, target_naming))
     text = _decode(data)
     return {"text": text, "hash": _hash(data),
@@ -516,8 +516,10 @@ def start_run(db_file, *, sample_size: int, prompt: str, temperature: float) -> 
 
 
 def add_result(db_file, *, run_id, case_id, backend, model, paragraph,
-               source_text, reference_text, output, status: str = "ok", retries: int = 0):
-    """Store what one model said about one paragraph.
+               source_text, reference_text, output, status: str = "ok", retries: int = 0) -> bool:
+    """Store what one model said about one paragraph. Returns False without writing
+    if the run has been deleted meanwhile, so deleting a run mid-job leaves no
+    orphan rows behind.
 
     Written as each paragraph comes back rather than at the end, so a run cut short
     by a restart keeps every paragraph it had already finished. A paragraph answered
@@ -528,12 +530,15 @@ def add_result(db_file, *, run_id, case_id, backend, model, paragraph,
     the output contract" stay separate problems."""
     score = corpus_chrf([(output, reference_text)]) if status == "ok" else None
     with _connect(db_file) as conn:
+        if conn.execute("SELECT 1 FROM benchmark_runs WHERE id = ?", (run_id,)).fetchone() is None:
+            return False
         conn.execute(
             "INSERT OR REPLACE INTO benchmark_results (run_id, case_id, backend, model, paragraph,"
             " source_text, reference_text, output, chrf, status, retries, created_at)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (run_id, case_id, backend, model, paragraph, source_text, reference_text,
              output, score, status, retries, time.time()))
+        return True
 
 
 def runs(db_file) -> list[dict]:
