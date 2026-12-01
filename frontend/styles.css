@@ -333,6 +333,8 @@ main { padding: 20px 24px; }
     margin: 6px 0 2px;
 }
 
+.run-failures { color: var(--warn, #e5a50a); font-weight: 500; }
+
 /* One paragraph of a run: source, reference and the model's output side by side,
    because a figure is not always enough to judge a translation by. */
 .run-rows { padding: 8px 18px 18px; overflow: auto; max-height: 56vh; }

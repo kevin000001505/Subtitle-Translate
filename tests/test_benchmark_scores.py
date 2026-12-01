@@ -294,23 +294,21 @@ def test_the_aggregates_are_computed_when_read_so_presenting_them_needs_no_new_r
 
 
 def test_a_paragraph_no_model_answered_still_reads_as_a_figure(library, llama):
-    """A model can answer nothing, and the run stores the empty output it got
-    (issue #65). Scoring reports that as a figure of zero rather than raising, so one
-    unanswered paragraph cannot make a whole run unreadable.
-
-    Saying WHY nothing came back - a reply missing the lines it was given, a reply
-    never received, output echoing the source - is issue #68's classification, not a
-    figure's job. This only has to not break."""
+    """A model that never answers leaves no scored paragraphs, so the run stays
+    readable with chrf=None (contract failures never contribute to chrF) and
+    reports the unanswered paragraphs beside it."""
     llama.status_code = 500
     case = a_case(library)
 
     run = start_run(library, [case], size=2)
     run_all()
 
-    assert [(r["output"], r["chrf"]) for r in results_of(library, run)] == [("", 0.0), ("", 0.0)]
+    assert [(r["output"], r["status"], r["chrf"]) for r in results_of(library, run)] == [
+        ("", "unanswered", None), ("", "unanswered", None)]
     model, = models_of(library, run)
-    assert (model["paragraphs"], model["chrf"]) == (2, 0.0)
-    assert [c["chrf"] for c in model["cases"]] == [0.0]
+    assert (model["paragraphs"], model["scored"], model["chrf"]) == (2, 0, None)
+    assert model["contract_failures"] == {"total": 2, "unusable": 0, "unanswered": 2, "echoed": 0}
+    assert [c["chrf"] for c in model["cases"]] == [None]
 
 
 def test_a_model_whose_first_case_never_ran_still_reports_its_figure(library, llama):

@@ -594,10 +594,26 @@ async function openRun(id) {
     renderRunRows(body.results);
 }
 
+const FAILURE_LABEL = {
+    unusable: 'missing lines',
+    unanswered: 'no reply',
+    echoed: 'echoed source',
+};
+
+function failureSummary(cf) {
+    if (!cf || !cf.total) return '0';
+    const parts = [
+        cf.unusable && `${cf.unusable} unusable`,
+        cf.unanswered && `${cf.unanswered} unanswered`,
+        cf.echoed && `${cf.echoed} echoed`,
+    ].filter(Boolean);
+    return `${cf.total} (${parts.join(', ')})`;
+}
+
 function renderRunFigures(models, temperature) {
     // Models come back ranked by corpus-level chrF descending, with each model's
-    // per-case figures underneath. The headline pools every paragraph of every case,
-    // so it is NOT the average of the per-case figures listed beneath it.
+    // contract-failure counts and retries beside its score (never folded into it),
+    // and per-case figures underneath.
     const box = $('run-figures');
     box.innerHTML = '';
     if (!models || !models.length) return;
@@ -606,28 +622,38 @@ function renderRunFigures(models, temperature) {
             el('th', { textContent: '#' }),
             el('th', { textContent: 'Model' }),
             el('th', { className: 'num', textContent: 'Corpus chrF' }),
-            el('th', { className: 'num', textContent: 'Paragraphs' }))));
+            el('th', { className: 'num', textContent: 'Scored' }),
+            el('th', { textContent: 'Contract failures' }),
+            el('th', { className: 'num', textContent: 'Retries' }))));
     const tbody = el('tbody');
     models.forEach((m, index) => {
+        const hasFailures = m.contract_failures && m.contract_failures.total > 0;
         tbody.append(el('tr', { className: 'run-model-row' },
             el('td', { className: 'num muted', textContent: `${index + 1}` }),
             el('td', {},
                 el('span', { className: 'run-figure-model', textContent: m.model }),
                 el('span', { className: 'muted', textContent: ` · ${m.backend}` })),
             el('td', { className: 'num run-figure-score', textContent: chrf(m.chrf) }),
-            el('td', { className: 'num muted', textContent: `${m.paragraphs}` })));
+            el('td', { className: 'num muted', textContent: `${m.scored}/${m.paragraphs}` }),
+            el('td', { className: hasFailures ? 'run-failures' : 'muted',
+                       textContent: failureSummary(m.contract_failures) }),
+            el('td', { className: 'num muted', textContent: `${m.retries ?? 0}` })));
         for (const c of m.cases) {
+            const caseFailures = c.contract_failures && c.contract_failures.total > 0;
             tbody.append(el('tr', { className: 'run-case-row' },
                 el('td', {}),
                 el('td', { className: 'muted run-case-name', textContent: c.case || `Case ${c.case_id}` }),
                 el('td', { className: 'num muted', textContent: chrf(c.chrf) }),
-                el('td', { className: 'num muted', textContent: `${c.paragraphs}` })));
+                el('td', { className: 'num muted', textContent: `${c.scored}/${c.paragraphs}` }),
+                el('td', { className: caseFailures ? 'run-failures' : 'muted',
+                           textContent: failureSummary(c.contract_failures) }),
+                el('td', { className: 'num muted', textContent: `${c.retries ?? 0}` })));
         }
     });
     table.append(tbody);
     box.append(table,
                el('p', { className: 'muted run-figure-note',
-                         textContent: `Corpus-level chrF at temperature ${temperature} (pooled across cases).` }));
+                         textContent: `Corpus-level chrF at temperature ${temperature} (pooled across scored paragraphs; contract failures excluded).` }));
 }
 
 // A chrF figure as it is read: 0 to 100, two decimals, because two models can sit
@@ -640,10 +666,19 @@ function renderRunRows(results) {
     const box = $('run-rows');
     box.innerHTML = '';
     for (const r of results) {
+        const failed = r.status && r.status !== 'ok';
+        const head = el('div', { className: 'run-row-head muted' },
+            `${r.case || `Case ${r.case_id}`} · paragraph ${r.paragraph} · ${r.model}`,
+            failed ? ' · ' : ` · chrF ${chrf(r.chrf)}`);
+        if (failed) {
+            head.append(el('span', { className: 'chip-warn',
+                                     textContent: `${r.status}: ${FAILURE_LABEL[r.status] || r.status}` }));
+        }
+        if (r.retries) {
+            head.append(` · ${r.retries} ${r.retries === 1 ? 'retry' : 'retries'}`);
+        }
         box.append(el('article', { className: 'run-row' },
-            el('div', { className: 'run-row-head muted',
-                        textContent: `${r.case} · paragraph ${r.paragraph} · ${r.model}`
-                                   + ` · chrF ${chrf(r.chrf)}` }),
+            head,
             el('div', { className: 'run-texts' },
                 column('Source', r.source), column('Reference', r.reference),
                 column(r.model, r.output || '(nothing came back)'))));

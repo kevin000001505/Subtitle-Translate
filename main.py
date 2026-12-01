@@ -903,23 +903,30 @@ def parse_gemini_response(response_text):
         updates[sub_id] = text
     return updates
 
-async def generate_with_gemini(prompt, model, index, temperature=None):
-    """Ask Gemini for one chunk. `temperature` names the sampling temperature when
-    the caller has one to hold to - a benchmark run records the temperature it used
-    (issue #65), so it cannot leave Gemini on a default of its own while the local
-    models run at 0.2. A translate job names none and gets the API's."""
+async def _generate_with_gemini_counted(prompt, model, index, temperature=None) -> tuple[str | None, int]:
+    """Ask Gemini for one chunk and return (reply_or_None, retries_used).
+
+    `temperature` names the sampling temperature when the caller has one to hold
+    to - a benchmark run records the temperature it used (issue #65), so it cannot
+    leave Gemini on a default of its own while the local models run at 0.2. A
+    translate job names none and gets the API's."""
     config = {"temperature": temperature} if temperature is not None else None
     for attempt in range(3):
         try:
             response = await client.aio.models.generate_content(model=model, contents=prompt,
                                                                 config=config)
             log_api_call()
-            return response.text
+            return (response.text if response.text is not None else ""), attempt
         except Exception as e:
             if attempt == 2:
                 logger.error(f"Failed chunk {index} (gemini): {e}")
-                return None
+                return None, attempt
             await asyncio.sleep((attempt + 1) * 2)
+
+
+async def generate_with_gemini(prompt, model, index, temperature=None):
+    reply, _ = await _generate_with_gemini_counted(prompt, model, index, temperature=temperature)
+    return reply
 
 async def generate_with_llama_swap(batch_text, context_text, model, target_lang, previous_text=""):
     for attempt in range(3):
@@ -1415,14 +1422,15 @@ async def run_benchmark_job(job, report) -> tuple[str, str]:
         return "failed", "No paragraph of this case has a reference cue to score against"
     unanswered = 0
     for done, paragraph in enumerate(sampled, start=1):
-        reply = await _benchmark_reply(job, case, source, paragraph)
-        if reply is None:
+        reply, retries = await _benchmark_reply(job, case, source, paragraph)
+        output, status = benchmark.evaluate_reply(paragraph, reply, parse_gemini_response)
+        if status == "unanswered":
             unanswered += 1
         benchmark.add_result(DB_FILE, run_id=params["run"], case_id=case["id"],
                              backend=job["backend"], model=job["model"],
                              paragraph=paragraph["index"], source_text=paragraph["source"],
                              reference_text=paragraph["reference"],
-                             output=_paragraph_output(paragraph, reply))
+                             output=output, status=status, retries=retries)
         report(done / len(sampled))
     # One unreachable model fails only its own rows: the remaining models in the run
     # still execute their jobs and produce a comparison.
@@ -1431,8 +1439,8 @@ async def run_benchmark_job(job, report) -> tuple[str, str]:
     return "done", f"{len(sampled)} paragraphs with {job['model']}"
 
 
-async def _benchmark_reply(job, case, source, paragraph) -> str | None:
-    """Send one paragraph to one model and answer with its reply, or None.
+async def _benchmark_reply(job, case, source, paragraph) -> tuple[str | None, int]:
+    """Send one paragraph to one model and return (reply_or_None, retries_used).
 
     Every model is sent the benchmark's own prompt, Gemini included: what differs
     per backend is only how it is sent. Production cannot do this, which is why the
@@ -1446,23 +1454,13 @@ async def _benchmark_reply(job, case, source, paragraph) -> str | None:
     batch = benchmark.batch_text(paragraph)
     previous = context_before(source, paragraph["cues"])
     if job["backend"] == "llama-swap" and uses_translategemma_prompt(job["model"]):
-        return await translate_gemma_client.translate(batch, "", job["model"], case["target_lang"],
-                                                      previous, case["source_lang"])
+        return await translate_gemma_client.translate_counted(batch, "", job["model"], case["target_lang"],
+                                                              previous, case["source_lang"])
     prompt = benchmark.prompt(batch, case["source_lang"], case["target_lang"], previous)
     if job["backend"] == "gemini":
-        return await generate_with_gemini(prompt, job["model"], paragraph["index"],
-                                          temperature=TEMPERATURE)
-    return await translate_gemma_client.send_prompt(prompt, job["model"])
-
-
-def _paragraph_output(paragraph, reply) -> str:
-    """What one model said about one paragraph: the lines of its own cues, in order.
-
-    A reply may answer the context lines sent with the request too, as a real model
-    does, and those belong to another paragraph: only the ids this paragraph was
-    asked about are kept, the rule a translate job already applies."""
-    translated = parse_gemini_response(reply or "")
-    return "\n".join(translated[index] for index, _ in paragraph["cues"] if translated.get(index))
+        return await _generate_with_gemini_counted(prompt, job["model"], paragraph["index"],
+                                                   temperature=TEMPERATURE)
+    return await translate_gemma_client.send_prompt_counted(prompt, job["model"])
 
 
 JOB_RUNNERS = {"translate": run_translate_job, "sync": run_sync_job,
