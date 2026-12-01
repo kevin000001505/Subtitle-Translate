@@ -1397,6 +1397,10 @@ async def run_benchmark_job(job, report) -> tuple[str, str]:
     a run cut short by a restart keeps the paragraphs it had already finished and
     only the unfinished row is marked."""
     params = job["params"]
+    if not benchmark.run_exists(DB_FILE, params["run"]):
+        return "failed", "This benchmark run has been deleted"
+    if job["backend"] == "gemini" and client is None:
+        return "failed", f"{job['model']} needs Gemini, but GEMINI_API_KEY is not set"
     case = benchmark.case(DB_FILE, params["case"])
     if case is None:
         return "failed", "This test case has been removed"
@@ -1409,14 +1413,21 @@ async def run_benchmark_job(job, report) -> tuple[str, str]:
     sampled = benchmark.sample(source, case["reference_text"], get_smart_chunks, params["size"])
     if not sampled:
         return "failed", "No paragraph of this case has a reference cue to score against"
+    unanswered = 0
     for done, paragraph in enumerate(sampled, start=1):
         reply = await _benchmark_reply(job, case, source, paragraph)
+        if reply is None:
+            unanswered += 1
         benchmark.add_result(DB_FILE, run_id=params["run"], case_id=case["id"],
                              backend=job["backend"], model=job["model"],
                              paragraph=paragraph["index"], source_text=paragraph["source"],
                              reference_text=paragraph["reference"],
                              output=_paragraph_output(paragraph, reply))
         report(done / len(sampled))
+    # One unreachable model fails only its own rows: the remaining models in the run
+    # still execute their jobs and produce a comparison.
+    if unanswered == len(sampled):
+        return "failed", f"{job['model']} did not answer any of {len(sampled)} paragraphs"
     return "done", f"{len(sampled)} paragraphs with {job['model']}"
 
 
@@ -1836,6 +1847,14 @@ def benchmark_run(run_id: int):
     if record is None:
         raise HTTPException(404, f"No benchmark run {run_id}")
     return record
+
+
+@app.delete("/benchmark/runs/{run_id}")
+def remove_benchmark_run(run_id: int):
+    """Forget this benchmark run and every paragraph it stored."""
+    if not benchmark.remove_run(DB_FILE, run_id):
+        raise HTTPException(404, f"No benchmark run {run_id}")
+    return {"removed": run_id}
 
 
 @app.get("/library/{server_name}")

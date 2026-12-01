@@ -75,9 +75,10 @@ const state = {
     kind: 'all',
     query: '',
     titles: [],
-    selection: new Map(),   // key -> { kind, id, show_id?, label }
-    cases: new Map(),       // benchmark only: case id -> title, the cases a run would take
-    show: null,             // the show open in the dialog
+    selection: new Map(),       // key -> { kind, id, show_id?, label }
+    cases: new Map(),           // benchmark only: case id -> title, the cases a run would take
+    benchmarkModels: new Map(), // benchmark only: "backend|model" -> { backend, model }
+    show: null,                 // the show open in the dialog
     activeJobs: 0,
 };
 
@@ -194,17 +195,53 @@ async function loadModels() {
     note.textContent = body.local_error ? `Local models unavailable: ${body.local_error}` : '';
 
     // Last pick, else the configured default, else any TranslateGemma model, else the first.
-    const values = [...select.options].map(o => o.value);
+    const values = [...select.options].map(o => o.value).filter(Boolean);
     const preferred = [prefs.get('model', ''), `llama-swap|${state.config.default_model}`,
                        values.find(v => /translategemma/i.test(v))];
-    select.value = preferred.find(v => v && values.includes(v)) || values[0];
+    select.value = preferred.find(v => v && values.includes(v)) || values[0] || '';
     select.onchange = () => {
         prefs.set('model', select.value);
         updateRunButton();
-        updateBenchmarkButton();
     };
+    renderBenchmarkModels(body, select.value);
     updateRunButton();
     updateBenchmarkButton();
+}
+
+function renderBenchmarkModels(body, fallbackKey) {
+    // The Benchmark tab compares several models in one run, so it gets a multi-select
+    // picker while Translate keeps its single select.
+    const box = $('benchmark-models');
+    box.innerHTML = '';
+    const available = [
+        ...body.local.map(m => ({ backend: 'llama-swap', model: m.id,
+                                  label: m.loaded ? `${m.name} ●` : m.name })),
+        ...(body.gemini ? [{ backend: 'gemini', model: body.gemini.id, label: body.gemini.name }] : []),
+    ];
+    state.benchmarkModels.clear();
+    if (!available.length) {
+        box.append(el('span', { className: 'muted', textContent: 'No model available' }));
+        return;
+    }
+    let saved = [];
+    try { saved = JSON.parse(prefs.get('benchmark_models', '[]')); } catch { saved = []; }
+    const keys = new Set(available.map(m => `${m.backend}|${m.model}`));
+    const initial = new Set(saved.filter(k => keys.has(k)));
+    if (!initial.size && fallbackKey && keys.has(fallbackKey)) initial.add(fallbackKey);
+    if (!initial.size) initial.add(`${available[0].backend}|${available[0].model}`);
+    for (const m of available) {
+        const key = `${m.backend}|${m.model}`;
+        const picked = initial.has(key);
+        if (picked) state.benchmarkModels.set(key, { backend: m.backend, model: m.model });
+        const check = el('input', { type: 'checkbox', checked: picked });
+        check.onchange = () => {
+            if (check.checked) state.benchmarkModels.set(key, { backend: m.backend, model: m.model });
+            else state.benchmarkModels.delete(key);
+            prefs.set('benchmark_models', JSON.stringify([...state.benchmarkModels.keys()]));
+            updateBenchmarkButton();
+        };
+        box.append(el('label', { className: 'model-pick' }, check, el('span', { textContent: m.label })));
+    }
 }
 
 function setOp(op) {
@@ -215,11 +252,6 @@ function setOp(op) {
         for (const node of document.querySelectorAll(`.op-${b.dataset.op}`)) {
             node.classList.toggle('hidden', b.dataset.op !== op);
         }
-    }
-    // The model picker belongs to Translate and to Benchmark: both send a model
-    // somewhere, and only a sync job has none to send.
-    for (const node of document.querySelectorAll('.op-model')) {
-        node.classList.toggle('hidden', op === 'sync');
     }
     const benchmarking = op === 'benchmark';
     $('run-row').classList.toggle('hidden', benchmarking);
@@ -463,26 +495,30 @@ function percent(share) { return `${Math.round(share * 100)}%`; }
 // 5c. Benchmark runs ──────────────────────────────────────────
 function updateBenchmarkButton() {
     const button = $('run-benchmark');
-    const n = state.cases.size;
-    $('case-selection').textContent = n ? `Selected: ${n} test case${n === 1 ? '' : 's'}`
-                                       : 'No test case selected';
-    button.disabled = !n || !$('model').value;
-    button.textContent = n ? `Benchmark ${n} selected` : 'Benchmark';
+    const cases = state.cases.size;
+    const models = state.benchmarkModels.size;
+    const parts = [
+        cases ? `${cases} test case${cases === 1 ? '' : 's'}` : '',
+        models ? `${models} model${models === 1 ? '' : 's'}` : 'no model selected',
+    ].filter(Boolean);
+    $('case-selection').textContent = cases ? `Selected: ${parts.join(' · ')}` : 'No test case selected';
+    button.disabled = !cases || !models;
+    button.textContent = cases ? `Benchmark ${cases} selected` : 'Benchmark';
 }
 
 async function runBenchmark() {
-    // One model per run: the picker is single-select, and a comparison of several
-    // models is read off the runs each of them made.
-    const [backend, model] = $('model').value.split(/\|(.*)/s);
+    const models = [...state.benchmarkModels.values()];
+    if (!models.length) return;
     const button = $('run-benchmark');
     button.disabled = true;
     try {
         const body = await api('/benchmark/runs', {
             method: 'POST',
-            body: JSON.stringify({ cases: [...state.cases.keys()], models: [{ backend, model }],
+            body: JSON.stringify({ cases: [...state.cases.keys()], models,
                                    size: Number($('sample-size').value) || undefined }),
         });
-        toast(`Queued ${body.queued} benchmark job${body.queued === 1 ? '' : 's'} with ${model}`);
+        const label = models.length === 1 ? models[0].model : `${models.length} models`;
+        toast(`Queued ${body.queued} benchmark job${body.queued === 1 ? '' : 's'} with ${label}`);
         refreshJobs();
         loadRuns();
     } catch (e) {
@@ -502,13 +538,23 @@ async function loadRuns() {
     }
 }
 
+async function deleteRun(id) {
+    try {
+        await api(`/benchmark/runs/${id}`, { method: 'DELETE' });
+        toast(`Deleted run ${id}`);
+        loadRuns();
+    } catch (e) {
+        toast(`Could not delete run ${id}: ${e.message}`);
+    }
+}
+
 function renderRuns(runs) {
     const status = $('runs-state');
     const list = $('runs');
     list.innerHTML = '';
     status.classList.toggle('hidden', runs.length > 0);
     if (!runs.length) {
-        status.textContent = 'No run yet. Select test cases and a model, then press Benchmark.';
+        status.textContent = 'No run yet. Select test cases and models, then press Benchmark.';
         return;
     }
     for (const r of runs) {
@@ -520,7 +566,9 @@ function renderRuns(runs) {
                                    textContent: `${r.paragraphs} paragraph${r.paragraphs === 1 ? '' : 's'}`
                                               + ` of up to ${r.sample_size} · temperature ${r.temperature}` }),
                       el('button', { className: 'link', textContent: 'Read',
-                                     onclick: () => openRun(r.id) }));
+                                     onclick: () => openRun(r.id) }),
+                      el('button', { className: 'link', textContent: 'Delete',
+                                     onclick: () => deleteRun(r.id) }));
         row.append(detail);
         list.append(row);
     }
@@ -529,6 +577,7 @@ function renderRuns(runs) {
 async function openRun(id) {
     $('run-title').textContent = `Run ${id}`;
     $('run-meta').textContent = 'Loading…';
+    $('run-figures').innerHTML = '';
     $('run-rows').innerHTML = '';
     $('run-dialog').showModal();
     let body;
@@ -538,7 +587,7 @@ async function openRun(id) {
         $('run-meta').textContent = `Could not read this run: ${e.message}`;
         return;
     }
-    const models = [...new Set(body.results.map(r => `${r.model}`))];
+    const models = body.models.map(m => m.model);
     $('run-meta').textContent = `${body.results.length} paragraph(s) · sample of up to `
         + `${body.sample_size} · temperature ${body.temperature} · ${models.join(', ') || 'no model answered'}`;
     renderRunFigures(body.models, body.temperature);
@@ -546,32 +595,39 @@ async function openRun(id) {
 }
 
 function renderRunFigures(models, temperature) {
-    // The headline figure per model, with that model's per-case figures under it. The
-    // headline is a corpus-level chrF over every paragraph of every case, so it is NOT
-    // the average of the figures listed beneath it: a case of four paragraphs and a
-    // case of one are not equal evidence. Both come from the run's stored paragraphs,
-    // read fresh each time this dialog opens, so nothing here needs the run again.
+    // Models come back ranked by corpus-level chrF descending, with each model's
+    // per-case figures underneath. The headline pools every paragraph of every case,
+    // so it is NOT the average of the per-case figures listed beneath it.
     const box = $('run-figures');
     box.innerHTML = '';
     if (!models || !models.length) return;
-    for (const m of models) {
-        const card = el('article', { className: 'run-figure' });
-        card.append(el('div', { className: 'run-figure-head' },
-            el('span', { className: 'run-figure-model', textContent: m.model }),
-            el('span', { className: 'run-figure-score', textContent: chrf(m.chrf) }),
-            el('span', { className: 'muted',
-                         textContent: `chrF over ${m.paragraphs} paragraph${m.paragraphs === 1 ? '' : 's'}`
-                                    + ` · ${m.backend} · temperature ${temperature}` })));
-        const cases = el('ul', { className: 'run-figure-cases' });
+    const table = el('table', { className: 'run-table' },
+        el('thead', {}, el('tr', {},
+            el('th', { textContent: '#' }),
+            el('th', { textContent: 'Model' }),
+            el('th', { className: 'num', textContent: 'Corpus chrF' }),
+            el('th', { className: 'num', textContent: 'Paragraphs' }))));
+    const tbody = el('tbody');
+    models.forEach((m, index) => {
+        tbody.append(el('tr', { className: 'run-model-row' },
+            el('td', { className: 'num muted', textContent: `${index + 1}` }),
+            el('td', {},
+                el('span', { className: 'run-figure-model', textContent: m.model }),
+                el('span', { className: 'muted', textContent: ` · ${m.backend}` })),
+            el('td', { className: 'num run-figure-score', textContent: chrf(m.chrf) }),
+            el('td', { className: 'num muted', textContent: `${m.paragraphs}` })));
         for (const c of m.cases) {
-            cases.append(el('li', {},
-                el('span', { textContent: c.case }),
-                el('span', { className: 'muted',
-                             textContent: `${chrf(c.chrf)} over ${c.paragraphs}` })));
+            tbody.append(el('tr', { className: 'run-case-row' },
+                el('td', {}),
+                el('td', { className: 'muted run-case-name', textContent: c.case || `Case ${c.case_id}` }),
+                el('td', { className: 'num muted', textContent: chrf(c.chrf) }),
+                el('td', { className: 'num muted', textContent: `${c.paragraphs}` })));
         }
-        card.append(cases);
-        box.append(card);
-    }
+    });
+    table.append(tbody);
+    box.append(table,
+               el('p', { className: 'muted run-figure-note',
+                         textContent: `Corpus-level chrF at temperature ${temperature} (pooled across cases).` }));
 }
 
 // A chrF figure as it is read: 0 to 100, two decimals, because two models can sit

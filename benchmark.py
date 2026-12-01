@@ -533,6 +533,20 @@ def run(db_file, run_id) -> dict | None:
                 "results": [_result(r) for r in results]}
 
 
+def run_exists(db_file, run_id) -> bool:
+    """Whether this run is still stored: a run can be deleted while its jobs are
+    still queued, and a job for a deleted run must not write orphan rows back."""
+    with _connect(db_file) as conn:
+        return conn.execute("SELECT 1 FROM benchmark_runs WHERE id = ?", (run_id,)).fetchone() is not None
+
+
+def remove_run(db_file, run_id) -> bool:
+    """Forget this run and every paragraph it collected. False when no such run exists."""
+    with _connect(db_file) as conn:
+        conn.execute("DELETE FROM benchmark_results WHERE run_id = ?", (run_id,))
+        return conn.execute("DELETE FROM benchmark_runs WHERE id = ?", (run_id,)).rowcount > 0
+
+
 def _run(row) -> dict:
     record = {"id": row["id"], "created_at": row["created_at"], "sample_size": row["sample_size"],
               "prompt": row["prompt"], "temperature": row["temperature"]}
@@ -577,8 +591,8 @@ def corpus_chrf(pairs) -> float:
 
 
 def _models(rows) -> list[dict]:
-    """Each model this run sent to, with its headline figure: the corpus-level chrF
-    of every paragraph it answered, across every case in the run.
+    """Each model this run sent to, ordered by its headline corpus-level chrF
+    highest first, with ties broken by backend and model.
 
     Computed here, on read, from the stored rows - never frozen into a column while
     the run was going - so the same run answers a differently presented figure
@@ -586,8 +600,10 @@ def _models(rows) -> list[dict]:
     grouped = {}
     for row in rows:
         grouped.setdefault((row["backend"], row["model"]), []).append(row)
-    return [_model_figures(backend, model, grouped[(backend, model)])
-            for backend, model in sorted(grouped)]
+    figures = [_model_figures(backend, model, model_rows)
+               for (backend, model), model_rows in grouped.items()]
+    return sorted(figures, key=lambda m: (m["chrf"] is None, -(m["chrf"] or 0.0),
+                                          m["backend"], m["model"]))
 
 
 def _model_figures(backend: str, model: str, rows) -> dict:

@@ -126,13 +126,19 @@ class FakeLlamaSwap:
         # test can say what the model said: scoring the echo against a Chinese
         # reference says nothing but "not Chinese".
         self.answers = {}
+        # Optional per-model overrides for multi-model comparisons: model id ->
+        # {source_line: translation}, and model ids that fail as unreachable.
+        self.model_answers = {}
+        self.failing_models = set()
 
     def post(self, url, headers=None, json=None, timeout=None):
         self.requests.append({"url": url, "json": json})
-        if self.status_code != 200:
-            return FakeResponse(self.status_code, "server error")
+        model = (json or {}).get("model")
+        if self.status_code != 200 or model in self.failing_models:
+            return FakeResponse(self.status_code if self.status_code != 200 else 500, "server error")
         target = target_lang_of(json)
-        reply = "\n".join(f"[{i}] {self.answers.get(t, f'{target}: {t}')}"
+        answers = self.model_answers.get(model, self.answers)
+        reply = "\n".join(f"[{i}] {answers.get(t, f'{target}: {t}')}"
                           for i, t in _LINE_RE.findall(request_text(json)))
         return FakeResponse(200, self.prefix + reply)
 

@@ -315,8 +315,8 @@ def test_a_paragraph_no_model_answered_still_reads_as_a_figure(library, llama):
 
 def test_a_model_whose_first_case_never_ran_still_reports_its_figure(library, llama):
     """A restart can leave a model with no rows for the first case of a run and rows
-    for the next one. Its figure is still reported, and in the same order every read
-    uses - by backend and model - not in the order the rows happened to arrive.
+    for the next one. Its figure is still reported, ordered by corpus-level chrF
+    highest first, not in the order the rows happened to arrive.
 
     Here TranslateGemma loses Arrival to a restart, so the first case holds only
     qwen's paragraphs. A figure per model still means per model, and the model with
@@ -331,9 +331,9 @@ def test_a_model_whose_first_case_never_ran_still_reports_its_figure(library, ll
     run_all()                               # both models then do Severance
 
     assert figures_of(library, run) == [
-        ("TranslateGemma-4B", 1, 24.91, [("Severance S01E01", 1, 24.91)]),
         ("qwen3-14b", 5, 92.64,
-         [("Arrival", 4, 100.0), ("Severance S01E01", 1, 24.91)])]
+         [("Arrival", 4, 100.0), ("Severance S01E01", 1, 24.91)]),
+        ("TranslateGemma-4B", 1, 24.91, [("Severance S01E01", 1, 24.91)])]
 
 
 def test_a_run_stored_before_the_figures_existed_still_scores(library, llama):

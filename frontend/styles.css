@@ -264,46 +264,74 @@ main { padding: 20px 24px; }
 .cases-foot #sample-size { width: 72px; }
 .cases-foot #case-selection { margin-left: auto; }
 
-/* What a run says about each model: the headline figure, and each case's own figure
-   under it. The headline pools every paragraph of every case, so it is deliberately
-   not the average of the per-case figures listed below it. */
+.model-picks {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.model-pick {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 9px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    font-size: 0.85rem;
+    cursor: pointer;
+}
+
+.model-pick:has(input:checked) { border-color: var(--accent); }
+
+/* What a run says about each model: one ranked table ordering models by corpus-level
+   chrF descending, with each model's per-case figures underneath. */
 .run-figures { padding: 8px 18px 0; }
 
-.run-figure {
-    padding: 8px 0;
+.run-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.9rem;
+}
+
+.run-table th, .run-table td {
+    padding: 5px 8px;
+    text-align: left;
     border-bottom: 1px solid var(--line);
 }
 
-.run-figure-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 10px;
+.run-table th {
+    font-size: 0.75rem;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+    color: var(--muted);
+}
+
+.run-table .num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
 }
 
 .run-figure-model { font-weight: 600; }
 
 .run-figure-score {
-    font-size: 1.3rem;
+    font-size: 1.05rem;
     font-weight: 600;
-    font-variant-numeric: tabular-nums;
 }
 
-.run-figure-cases {
-    list-style: none;
-    margin: 4px 0 0;
-    padding: 0;
-    font-size: 0.85rem;
+.run-case-row td {
+    padding-top: 2px;
+    padding-bottom: 2px;
+    font-size: 0.82rem;
+    border-bottom: none;
 }
 
-.run-figure-cases li {
-    display: flex;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 1px 0;
-}
+.run-case-name { padding-left: 16px; }
 
-.run-figure-cases .muted { font-variant-numeric: tabular-nums; }
+.run-figure-note {
+    font-size: 0.8rem;
+    margin: 6px 0 2px;
+}
 
 /* One paragraph of a run: source, reference and the model's output side by side,
    because a figure is not always enough to judge a translation by. */
