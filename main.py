@@ -1732,6 +1732,42 @@ def _badge_statuses_from_server_listings(items, lang, targets) -> list[str]:
     return _badge_statuses(items, lang, targets, [item.subtitle_paths for item in items])
 
 
+def _convert_source_spellings(items, lang) -> list[str | None]:
+    """The spelling of each item's convert source (GLOSSARY: Convert job), in the given order,
+    or None for an item that has none.
+
+    This is what tells a title whose Chinese subtitle is spelled `.zho.srt` from a title with no
+    Chinese subtitle at all: both badge missing, because only a `<lang>.srt` answers done, and
+    only this says which of them a conversion can help.
+
+    The evidence is the same evidence the badges were answered from - the sidecars the media
+    server listed with the item - so both pages compute this beside their badges, with no media
+    server call of their own and no file opened. The source is chosen by the same rule a convert
+    job chooses its own, so a spelling named here is the file that job will read.
+
+    None for every target language but zh-TW: a Chinese sidecar says nothing about whether a
+    Japanese or Korean subtitle is wanted. None too for an item with no file to convert
+    anything beside.
+    """
+    if lang != DEFAULT_TARGET_LANG:
+        return [None] * len(items)
+    sources = [convert_source(item.path, item.subtitle_paths, lang) if item.path else None
+               for item in items]
+    return [source.spelling if source else None for source in sources]
+
+
+def _convertible_rollup(spellings, lang) -> int | None:
+    """How many of a show's episodes a convert job could help, out of the spellings its episodes
+    answered - the show card's own form of the convertible mark, because the library page has no
+    entry per episode to carry one each.
+
+    None, not 0, for a language convert does not write: 0 would say none of these episodes has a
+    Chinese subtitle, where what is true is that nobody asked."""
+    if lang != DEFAULT_TARGET_LANG:
+        return None
+    return len([spelling for spelling in spellings if spelling])
+
+
 def _badge_order(titles, episodes_by_show) -> list:
     """The items a library page needs badges for, in listing order: each movie,
     then the episodes of each show. The badge answers come back in this order."""
@@ -1992,17 +2028,20 @@ async def library_endpoint(server_name: str, lang: LangCode = DEFAULT_TARGET_LAN
     targets = jobs.badge_targets(DB_FILE)   # per request, after the cache, so a job that finished since still answers
     order = _badge_order(titles, episodes_by_show)
     badges = iter(_badge_statuses_from_server_listings(order, lang, targets))
+    spellings = iter(_convert_source_spellings(order, lang))
     result = []
     for title in titles:
         entry = {"id": title.id, "kind": title.kind, "name": title.name, "year": title.year,
                  "poster": f"/poster/{server_name}/{title.id}"}
         if title.kind == "movie":
             entry["status"] = next(badges)
+            entry["convert_source"] = next(spellings)
             if entry["status"] == "unmapped":
                 entry["server_path"] = title.server_path
         else:
             episodes = episodes_by_show.get(title.id, [])
             entry.update(_show_rollup(episodes, [next(badges) for _ in episodes]))
+            entry["convertible"] = _convertible_rollup([next(spellings) for _ in episodes], lang)
         result.append(entry)
     return {"server": server_name, "lang": lang, "titles": result}
 
@@ -2016,11 +2055,12 @@ async def show_endpoint(server_name: str, show_id: str, lang: LangCode = DEFAULT
         raise HTTPException(502, str(e))
     targets = jobs.badge_targets(DB_FILE)   # per request, so a job that finished since still answers
     statuses = _badge_statuses_from_server_listings(episodes, lang, targets)
+    spellings = _convert_source_spellings(episodes, lang)
     seasons: dict[int, list] = {}
-    for e, status in zip(episodes, statuses):
+    for e, status, spelling in zip(episodes, statuses, spellings, strict=True):
         seasons.setdefault(e.season, []).append({
             "id": e.id, "number": e.number, "name": e.name,
-            "status": status,
+            "status": status, "convert_source": spelling,
             **({"server_path": e.server_path} if e.unmapped else {}),
         })
     return {"seasons": [{"season": n, "episodes": eps} for n, eps in sorted(seasons.items())]}

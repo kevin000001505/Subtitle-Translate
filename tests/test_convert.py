@@ -26,7 +26,7 @@ from conftest import (ARRIVAL, REQUEST_DEADLINE_SECONDS, SEVERANCE_S01E01, SEVER
                       asgi_client, backend_answers_while, episodes_with_streams, finished_jobs,
                       folder_view, jellyfin_subtitle_stream, job_view, request_within,
                       run_scenario, titles_with_streams)
-from test_library import queue, run_all, statuses
+from test_library import jellyfin_title_lookups, queue, run_all, statuses
 
 
 # The sample sentences the parent spec measured OpenCC 0.1.7 against, as subtitle cues: a
@@ -529,3 +529,139 @@ def test_a_convert_job_waiting_on_a_stalled_media_folder_holds_no_page(media_sta
     job = run_scenario(scenario())
     assert (job["status"], job["message"]) == (
         "done", "Wrote Arrival.zh-TW.srt from Arrival.zh-CN.srt with OpenCC s2twp")
+
+
+# ---------- the convertible mark on the library and show pages (#75) ----------
+
+# Only a `.zh-TW.srt` answers the badge `done`, so a title whose Chinese subtitle is spelled
+# any other way badges missing and looks exactly like a title with no Chinese subtitle at all.
+# The convertible mark is what tells those two apart: a movie and an episode carry the spelling
+# of the convert source a job would read, a show card the count of its convertible episodes.
+
+
+def library_marks(lib, lang="zh-TW") -> dict:
+    """Each library card's convertible mark, as the page answers it: a movie's convert source
+    spelling, a show's count of convertible episodes."""
+    titles = lib.client.get(f"/library/jellyfin?lang={lang}").json()["titles"]
+    return {t["name"]: t["convert_source"] if t["kind"] == "movie" else t["convertible"]
+            for t in titles}
+
+
+def episode_marks(lib, show_id="s1", lang="zh-TW") -> list:
+    """One show page's episodes, flat: (season, number, convert source spelling)."""
+    body = lib.client.get(f"/library/jellyfin/shows/{show_id}?lang={lang}").json()
+    return [(s["season"], e["number"], e["convert_source"])
+            for s in body["seasons"] for e in s["episodes"]]
+
+
+def test_a_movie_on_the_library_page_names_its_convert_source(library):
+    """Arrival's only Chinese subtitle is spelled `.zho.srt`, which the badge rule does not
+    accept, so the card still badges missing - and now names `zho` as the subtitle a convert
+    job would read. Elsewhere has no Chinese sidecar at all and names none, which is the
+    distinction an operator facing a page of missing titles could not make before."""
+    a_chinese_sidecar(library, "zho", SIMPLIFIED_CUES)
+
+    assert library_marks(library)["Arrival"] == "zho"
+    assert library_marks(library)["Elsewhere"] is None
+    assert statuses(library)["Arrival"][0] == "missing"
+
+
+def test_a_show_card_counts_its_convertible_episodes_beside_its_done_count(library):
+    """The library page has no entry per episode - a show collapses into one card - so the card
+    carries how many of its episodes a convert job could help. One Severance episode has a
+    `.cht.srt` beside it and the other nothing, so the card still counts 0 of 2 done and
+    counts 1 convertible."""
+    a_chinese_sidecar(library, "cht", TRADITIONAL_CUES, item_id="e1")
+
+    assert library_marks(library)["Severance"] == 1
+    assert library_marks(library)["Arrival"] is None     # an episode's sidecar marks no movie
+    assert statuses(library)["Severance"] == ("missing", 0, 2)
+
+
+def test_each_episode_on_a_show_page_names_its_own_convert_source(library):
+    """The show page does list episodes, so each one carries its own mark and the operator can
+    convert part of a series without opening every episode: S01E01's `.zho.srt`, S01E02's
+    `.zh-CN.srt`, and nothing for the season 2 episode that has no file."""
+    a_chinese_sidecar(library, "zho", SIMPLIFIED_CUES, item_id="e1")
+    a_chinese_sidecar(library, "zh-CN", SIMPLIFIED_CUES, item_id="e2")
+
+    assert episode_marks(library) == [(1, 1, "zho"), (1, 2, "zh-CN"), (2, 1, None)]
+
+
+def test_the_convertible_mark_is_empty_for_every_other_target_language(library):
+    """A Chinese sidecar says nothing about whether a Japanese subtitle is wanted, so a page
+    asked for `ja` marks nothing convertible - on the movie, on the show card and on every
+    episode - even though the same Chinese files are listed beside them."""
+    a_chinese_sidecar(library, "zho", SIMPLIFIED_CUES)
+    a_chinese_sidecar(library, "cht", TRADITIONAL_CUES, item_id="e1")
+
+    assert library_marks(library, "ja") == {"Arrival": None, "Elsewhere": None, "Severance": None}
+    assert episode_marks(library, lang="ja") == [(1, 1, None), (1, 2, None), (2, 1, None)]
+    assert library_marks(library) == {"Arrival": "zho", "Elsewhere": None, "Severance": 1}
+
+
+def test_the_convertible_mark_asks_the_media_server_nothing_and_opens_no_file(library):
+    """The mark comes out of the sidecars already in the listing the badges are answered from,
+    in the same pass, so a library page keeps answering with no media-server call and no file
+    system access: both sources are deleted from the media folder and both pages still name
+    them, and the only call either page makes is the show page's own episode listing."""
+    source = a_chinese_sidecar(library, "zho", SIMPLIFIED_CUES)
+    episode_source = a_chinese_sidecar(library, "zho", SIMPLIFIED_CUES, item_id="e1")
+
+    assert library_marks(library)["Arrival"] == "zho"        # this load fills the library cache
+    lookups = jellyfin_title_lookups(library)
+    source.unlink()
+    episode_source.unlink()
+    calls = len(library.http.calls)
+
+    assert library_marks(library) == {"Arrival": "zho", "Elsewhere": None, "Severance": 1}
+    assert len(library.http.calls) == calls
+
+    assert episode_marks(library)[0] == (1, 1, "zho")
+    assert [c["path"] for c in library.http.calls[calls:]] == ["/Shows/s1/Episodes"]
+    assert jellyfin_title_lookups(library) == lookups
+
+
+def test_a_chinese_track_inside_the_video_marks_no_title_convertible(library):
+    """A subtitle inside the video file is no listed sidecar: there is no file to convert, and
+    a stream title reading "Traditional" is exactly the free-text guesswork this service
+    refuses. So Arrival badges missing and is marked convertible nowhere - not on its own card,
+    and not in its show's count when the same track sits inside an episode."""
+    titles_with_streams(library.http, "m1",
+                        jellyfin_subtitle_stream(None, lang="chi", external=False, codec="subrip",
+                                                 title="Traditional"))
+    episodes_with_streams(library.http, "e1",
+                          jellyfin_subtitle_stream(None, lang="zho", external=False, codec="subrip",
+                                                   title="Traditional"))
+
+    assert library_marks(library) == {"Arrival": None, "Elsewhere": None, "Severance": 0}
+    assert episode_marks(library) == [(1, 1, None), (1, 2, None), (2, 1, None)]
+    assert statuses(library)["Arrival"][0] == "missing"
+
+
+def test_the_marked_source_is_the_file_the_convert_job_then_reads(library):
+    """The mark has to agree with what a job would pick, or it sends the operator at a title
+    that fails. Arrival has a `.zh-CN.srt` and an ambiguous `.zho.srt` beside it, the card names
+    the one a job prefers, and the job that follows reads exactly that file and turns the title
+    done."""
+    a_chinese_sidecar(library, "zho", SIMPLIFIED_CUES)
+    a_chinese_sidecar(library, "zh-CN", SIMPLIFIED_CUES)
+
+    assert library_marks(library)["Arrival"] == "zh-CN"
+
+    convert(library)
+
+    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt from Arrival.zh-CN.srt with OpenCC s2twp")
+    assert statuses(library)["Arrival"][0] == "done"
+
+
+def test_a_title_whose_chinese_sidecar_is_the_one_the_badge_wanted_is_not_marked(library):
+    """The `zh-TW.srt` a convert job writes is never its own source, so the title it makes done
+    is marked convertible nowhere: a mark on it would send the operator at a title whose job can
+    only skip."""
+    a_chinese_sidecar(library, "zh-TW", TRADITIONAL_CUES)
+    a_chinese_sidecar(library, "zh-TW", TRADITIONAL_CUES, item_id="e1")
+
+    assert library_marks(library) == {"Arrival": None, "Elsewhere": None, "Severance": 0}
+    assert episode_marks(library) == [(1, 1, None), (1, 2, None), (2, 1, None)]
+    assert statuses(library)["Arrival"][0] == "done"
