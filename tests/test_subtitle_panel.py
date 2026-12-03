@@ -9,6 +9,10 @@ Every entry here is a listed sidecar (GLOSSARY) - a subtitle the fake reported i
 media streams with a path the fixture's path map reaches. No test writes a file under the
 fixture's media folder for the panel to find: the listing is the whole evidence, the same
 evidence the badge and the convertible mark were answered from.
+
+What the panel draws from these entries - each filename with its path on hover, and its line that
+it lists more than the badge counts - has no automated seam in this repo and is covered by QA, as
+#80's Seams say. The panel itself is #79's card click, and these rows drop into it.
 """
 import os
 

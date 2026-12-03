@@ -29,9 +29,9 @@ from subtitle_fetch import OpenSubtitlesClient, OpenSubtitlesError
 from translate_gemma import (TEMPERATURE, TRANSLATE_GEMMA_MODEL, TranslateGemmaClient, list_models,
                              models_url as llama_swap_models_url, uses_translategemma_prompt)
 from subtitle_files import (DEFAULT_TARGET_LANG, LANGUAGES, SOURCE_LANG, canonical_lang, convert_source,
-                            is_source_subtitle, is_video_file, output_subtitle_path, partial_subtitle_path,
-                            sidecar_langs, sidecar_named, sidecar_spelling, sidecar_subtitle_path,
-                            strip_source_suffix, subtitle_suffix)
+                            is_source_subtitle, is_video_file, naming_status, output_subtitle_path,
+                            partial_subtitle_path, sidecar_langs, sidecar_named, sidecar_spelling,
+                            sidecar_subtitle_path, strip_source_suffix, subtitle_suffix)
 
 try:
     from google import genai
@@ -1985,21 +1985,6 @@ def _convertible_rollup(spellings, lang) -> int | None:
     return len([spelling for spelling in spellings if spelling])
 
 
-def _naming_reading(spelling: str | None) -> tuple[str, list[str]]:
-    """What one naming says about the language its file is written in: the three words the
-    Benchmark tab already uses for a pair's sides, and the LANGUAGES codes it can name.
-
-    `matched` when the naming says one language, `ambiguous` when it says Chinese without saying
-    which script - `zh`, `chi` and `zho` - and `unrecognised` when no alias knows it at all. A
-    naming that resolves to nothing is reported, never dropped: a title whose only Chinese file
-    is spelled `.zho.srt` badges missing whatever this says about it.
-    """
-    langs = list(sidecar_langs(spelling))
-    if not langs:
-        return "unrecognised", []
-    return ("matched" if len(langs) == 1 else "ambiguous"), langs
-
-
 def _sidecar_entry(video_path: str | None, path: str) -> dict:
     """One listed sidecar (GLOSSARY), as a title's panel lists it.
 
@@ -2009,12 +1994,16 @@ def _sidecar_entry(video_path: str | None, path: str) -> dict:
     a `Subs/` folder - a `<video>.srt`, which is named after the video and names no language, and
     an item whose video path no path map reaches, which has no video name to read a naming off.
     Such an entry is still listed, by its filename alone.
+
+    status and langs are the Benchmark tab's own reading of the naming (subtitle_files.naming_status
+    and its alias table), so a `.zho.srt` says the same thing in both tabs. A naming that resolves
+    to nothing is reported, never dropped: a title whose only Chinese file is spelled `.zho.srt`
+    badges missing whatever that reading says about it.
     """
     naming = sidecar_spelling(video_path, path) if video_path else None
-    status, langs = _naming_reading(naming)
     return {"filename": os.path.basename(path), "path": path,
             "naming": subtitle_suffix(naming) if naming else None,
-            "status": status, "langs": langs}
+            "status": naming_status(naming), "langs": list(sidecar_langs(naming))}
 
 
 def _subtitle_entries(item) -> list:

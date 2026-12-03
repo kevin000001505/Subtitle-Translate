@@ -372,6 +372,10 @@ function unmappedHint(name, serverPath) {
 // A file Jellyfin listed that carries no naming of this title is still listed, by its filename:
 // an `.ass` beside the video, a subtitle under `Subs/`, and `Arrival.srt` - the video's own name
 // with no language in it. Leaving any of them out would read as a title that has no such file.
+//
+// No call site yet, and that is deliberate: the panel these rows drop into is #79's card click,
+// and #77 says a movie's subtitle list sits in that panel, not on a grid card. Wiring them is the
+// merge's remaining line, with the panel's own sentence that it lists more than the badge counts.
 const NO_NAMING_OF_THIS_TITLE = 'no naming of this title';
 
 function subtitleRow(s) {
@@ -391,7 +395,8 @@ function subtitleRow(s) {
 }
 
 function subtitleRows(subtitles) {
-    // The panel's rows, in the order the backend answered them.
+    // The panel's rows, in the order the backend answered them, whatever the toolbar's language:
+    // the list is a fact about the folder, and the badge beside it is not.
     const rows = el('div', { className: 'subtitle-rows' });
     for (const s of subtitles) rows.append(subtitleRow(s));
     return rows;
