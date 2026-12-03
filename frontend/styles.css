@@ -137,6 +137,16 @@ main { padding: 20px 24px; }
 .badge.unmapped { background: #7c2d12; color: #fed7aa; }
 .pill { position: static; display: inline-block; }
 
+/* ── Title subtitle rows ────────────────────────────────── */
+/* The rows a title's panel lists its subtitles in. The naming shows as code, and the two marks a
+   naming can carry reuse the Benchmark tab's own classes, so a `.zho.srt` and a naming no alias
+   knows look the same in both tabs. */
+.subtitle-rows { display: flex; flex-direction: column; }
+.subtitle-row { display: flex; align-items: center; gap: 10px; padding: 6px 4px; font-size: .9rem; }
+.subtitle-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.subtitle-naming { padding: 1px 5px; border-radius: 4px; background: rgba(255, 255, 255, 0.08); }
+.subtitle-langs { font-size: .8rem; color: var(--muted); }
+
 /* ── Show dialog ────────────────────────────────────────── */
 .show-dialog {
     margin: auto; width: min(720px, 94vw); max-height: 86vh; background: var(--panel);

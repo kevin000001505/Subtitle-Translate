@@ -739,6 +739,18 @@ def seasons_of(body) -> list:
             for s in body["seasons"]]
 
 
+def subtitles_of(entry) -> list:
+    """One title's subtitle entries, as its panel lists them: filename, backend path,
+    naming, status, and the languages that naming can name.
+
+    The panel's own list, in the order the backend answers it. Every test that checks what a
+    title's panel holds reads the answer here, so a change to the entry shape lands in one place.
+    naming is None for an entry the backend read no naming of the video from; status is
+    `matched`, `ambiguous` or `unrecognised` - the Benchmark tab's three words for a naming."""
+    return [(s["filename"], s["path"], s["naming"], s["status"], list(s["langs"]))
+            for s in entry["subtitles"]]
+
+
 # ---------- the job record and the title's folder, as a viewer sees them ----------
 
 # The messages a running translate job shows while it looks for its English source (GLOSSARY:
