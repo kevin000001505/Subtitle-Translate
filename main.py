@@ -2007,8 +2007,12 @@ def _sidecar_entry(video_path: str | None, path: str) -> dict:
 
 
 def _subtitle_entries(item) -> list:
-    """The subtitle files the media server reported beside this item's video, in the order a
-    panel lists them: its listed sidecars in path order.
+    """The subtitle files the media server reported beside this item's video, in the order a panel
+    lists them: its listed sidecars in path order.
+
+    The same entries for both kinds of title: a movie's panel reads them off its library card, an
+    episode's off its row in its show's panel (#84). Each one names the file, its backend path, the
+    naming this service reads its language off, and what that naming says about the language.
 
     Answered from the listing the badges and the convertible mark were answered from, so a panel
     asks the media server nothing of its own and opens no file in the media folder. It lists more
@@ -2316,6 +2320,7 @@ async def show_endpoint(server_name: str, show_id: str, lang: LangCode = DEFAULT
         seasons.setdefault(e.season, []).append({
             "id": e.id, "number": e.number, "name": e.name,
             "status": status, "convert_source": spelling,
+            "subtitles": _subtitle_entries(e),
             **({"server_path": e.server_path} if e.unmapped else {}),
         })
     return {"seasons": [{"season": n, "episodes": eps} for n, eps in sorted(seasons.items())]}

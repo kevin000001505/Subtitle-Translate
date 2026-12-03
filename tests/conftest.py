@@ -751,6 +751,17 @@ def subtitles_of(entry) -> list:
             for s in entry["subtitles"]]
 
 
+def episode_subtitles_of(body) -> list:
+    """A show page's episodes and the subtitle entries each one carries, in the page's own order:
+    (season, episode number, that episode's entries as `subtitles_of` reads them).
+
+    A show page lists episodes, not a title, so each episode's panel is read from here. It reuses
+    `subtitles_of` for the entries themselves, so a movie's entries and an episode's cannot drift
+    into two shapes, and a change to the entry shape lands in one place."""
+    return [(s["season"], e["number"], subtitles_of(e))
+            for s in body["seasons"] for e in s["episodes"]]
+
+
 # ---------- the job record and the title's folder, as a viewer sees them ----------
 
 # The messages a running translate job shows while it looks for its English source (GLOSSARY:
