@@ -524,6 +524,14 @@ def episodes_with_streams(http, item_id, *streams):
     http.episode_items = _listing_with(http.episode_items, JELLYFIN_EPISODES["Items"], item_id, streams)
 
 
+def backend_path(lib, server_path: str) -> str:
+    """The media-folder path this fixture's path map answers this Jellyfin path with.
+
+    Every test that names a listed sidecar (GLOSSARY) by the path the backend holds it at reads it
+    from here, so the fixture's one path-map rule lives in one place."""
+    return server_path.replace("/data/media", str(lib.root))
+
+
 def jellyfin_lists_a_sidecar_for_the_movie_and_one_episode(http):
     """Tell this Jellyfin fake it scanned a zh-TW subtitle next to Arrival and next
     to Severance S01E01. Nothing is written under the test media folder for it:
@@ -538,6 +546,16 @@ def jellyfin_lists_a_sidecar_for_the_movie_and_one_episode(http):
 # from a file under the test media folder. Every stall test that checks a show
 # page's badges compares against this.
 SEVERANCE_SEASONS = [(1, [(1, "done"), (2, "missing")]), (2, [(1, "unavailable")])]
+
+
+# The embedded track (GLOSSARY) each shared item carries inside its video, as `subtitles_of` reads
+# it. ARRIVAL_STREAMS and SEVERANCE_EPISODE_STREAMS are where these streams are declared: Jellyfin
+# numbered each one 2 and probed it as subrip, tags Arrival's as `chi` - Chinese, and no script -
+# and tags Severance's as `eng`. Every panel test names the track its own item lists, so a panel
+# that left a track out shows up as a failing test.
+ARRIVAL_EMBEDDED_TRACK = ("embedded", "Stream #2 (subrip)", None, "chi", "ambiguous",
+                          ["zh-TW", "zh-CN"])
+SEVERANCE_EMBEDDED_TRACK = ("embedded", "Stream #2 (subrip)", None, "eng", "matched", ["en"])
 
 
 def with_requested_fields(body, params):
@@ -755,6 +773,39 @@ def seasons_of(body) -> list:
     badges reads the answer here."""
     return [(s["season"], [(e["number"], e["status"]) for e in s["episodes"]])
             for s in body["seasons"]]
+
+
+def subtitles_of(entry) -> list:
+    """One title's subtitle entries, as its panel lists them: which kind it is, its name, its path,
+    its naming, its status, and the languages that naming can name.
+
+    The panel's own list, in the order the backend answers it, and one shape for both kinds of
+    entry. A `sidecar` is a listed sidecar (GLOSSARY): a file next to the video, named by its
+    filename and carrying its full backend path. An `embedded` entry is an embedded track (GLOSSARY):
+    a track inside the video, named by the label the server's stream index and codec give it and
+    carrying no path at all.
+
+    naming is None for a sidecar the backend read no naming of the video from, and the language tag
+    the server reported for a track; status is `matched`, `ambiguous` or `unrecognised` - the
+    Benchmark tab's three words for a naming.
+
+    Every test that checks what a title's panel holds reads the answer here, so a change to the
+    entry shape lands in one place, and no test can name one kind of entry by accident."""
+    return [("embedded" if s["embedded"] else "sidecar",
+             s["label"] if s["embedded"] else s["filename"],
+             s["path"], s["naming"], s["status"], list(s["langs"]))
+            for s in entry["subtitles"]]
+
+
+def episode_subtitles_of(body) -> list:
+    """A show page's episodes and the subtitle entries each one carries, in the page's own order:
+    (season, episode number, that episode's entries as `subtitles_of` reads them).
+
+    A show page lists episodes, not a title, so each episode's panel is read from here. It reuses
+    `subtitles_of` for the entries themselves, so a movie's entries and an episode's cannot drift
+    into two shapes, and a change to the entry shape lands in one place."""
+    return [(s["season"], e["number"], subtitles_of(e))
+            for s in body["seasons"] for e in s["episodes"]]
 
 
 # ---------- the job record and the title's folder, as a viewer sees them ----------

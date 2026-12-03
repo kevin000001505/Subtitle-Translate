@@ -14,8 +14,8 @@ from pathlib import Path
 import pysubs2
 from sacrebleu.metrics import CHRF
 
-from subtitle_files import (language_name, naming_status, sidecar_langs, sidecar_named, sidecar_spelling,
-                            subtitle_suffix)
+from subtitle_files import (language_name, naming_status, sidecar_langs, sidecar_named,
+                            sidecar_spelling, subtitle_suffix)
 
 
 def candidates(titles, episodes_by_show, source_lang: str, target_lang: str) -> list[dict]:
@@ -70,7 +70,7 @@ def _side(spellings: list[str], lang: str) -> dict | None:
         return None
     # A spelling that names one language is read ahead of one that names two, so a
     # library part way through a rename is reported by the naming a run would read.
-    spelling = min(matches)[1]
+    _, spelling = min(matches)
     return {"naming": subtitle_suffix(spelling), "status": naming_status(spelling)}
 
 

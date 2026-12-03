@@ -141,6 +141,16 @@ main { padding: 20px 24px; }
 .badge.unmapped { background: #7c2d12; color: #fed7aa; }
 .pill { position: static; display: inline-block; }
 
+/* ── Title subtitle rows ────────────────────────────────── */
+/* The rows a title's panel lists its subtitles in. The naming shows as code, and the two marks a
+   naming can carry reuse the Benchmark tab's own classes, so a `.zho.srt` and a naming no alias
+   knows look the same in both tabs. */
+.subtitle-rows { display: flex; flex-direction: column; }
+.subtitle-row { display: flex; align-items: center; gap: 10px; padding: 6px 4px; font-size: .9rem; }
+.subtitle-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.subtitle-naming { padding: 1px 5px; border-radius: 4px; background: rgba(255, 255, 255, 0.08); }
+.subtitle-langs { font-size: .8rem; color: var(--muted); }
+
 /* ── Dialogs: the title panel and a benchmark run share this shell ─── */
 .sheet {
     margin: auto; width: min(720px, 94vw); max-height: 86vh; background: var(--panel);
@@ -159,6 +169,18 @@ main { padding: 20px 24px; }
 .episode { display: flex; align-items: center; gap: 10px; padding: 6px 4px; font-size: .9rem; }
 .episode.unavailable { color: var(--muted); }
 .episode .ep-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* An episode row's parts (#84): everything that is not a control sits inside the label, so the row
+   keeps the whole select area it had before these marks existed - the episode subtitle mark is text
+   on one line, so a sixty-episode list still reads. Only the expand control sits outside the label:
+   it is a real button, so a keyboard reaches it, focus is visible, and it never selects on the way. */
+.ep-select { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; }
+.ep-mark { font-size: .76rem; color: var(--muted); white-space: nowrap; }
+.ep-expand { font: inherit; font-size: .75rem; padding: 3px 8px; background: none; color: var(--muted);
+    border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+.ep-expand:hover { color: var(--text); border-color: var(--muted); }
+.ep-expand:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* The rows an expanded episode drops in, indented under the row they belong to. */
+.episode-subtitles { padding-left: 26px; }
 .sheet-foot { padding: 12px 18px; border-top: 1px solid var(--line); text-align: right; }
 
 /* ── Jobs panel ─────────────────────────────────────────── */

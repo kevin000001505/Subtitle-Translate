@@ -66,6 +66,24 @@ _Avoid_: conversion job, OpenCC job, convert translation, transcode
 What a library page or a show page says beside a title's **badge** about the conversion it could have: the spelling of the **listed sidecar** a **convert job** would read, or nothing when the title has none; a show card carries a count of its convertible episodes instead, because the library page lists no episode of its own to carry one each. This is what tells a title whose Chinese subtitle is spelled `.zho.srt` from a title with no Chinese subtitle at all, since both badge `missing`. It is read from the same **listed sidecars** the badges were answered from, so it asks the media server nothing of its own and opens no file in the **media folder**, and it is empty for every target language but `zh-TW`, because a Chinese sidecar says nothing about whether a Japanese or Korean subtitle is wanted. It is not a **badge** value: the badge vocabulary is unchanged by it.
 _Avoid_: convertible badge, convertible status, convert flag
 
+**Subtitle entries**:
+The subtitles one title or one episode has, as a page answers them: every **listed sidecar** the media
+server reported beside that item's video, each with the naming read off its own name, what that naming
+says about the language, and the languages it can name. A file that names no language is still one of
+these, named by its filename alone. They answer from the listings and never from a file check, and they
+do not depend on the page's chosen language: what a title has and what its **badge** says for the
+language on the toolbar are different claims, and can disagree in the same row.
+_Avoid_: subtitle list, subtitle files, sidecar list (the API's field for these is `subtitles`)
+
+**Episode subtitle mark**:
+What an episode's row on a show page says about what that episode holds: how many of its **subtitle
+entries** it has, and the languages their namings can name. It is not a **badge**: a badge names the
+page's chosen language and this names the files, so one row can read `missing` and still name two
+Chinese languages. A row whose badge is `unmapped` carries no mark at all: no path map rule reaches
+that episode's folder, so nothing the page read says what it holds, and the badge already names the
+path this app cannot reach.
+_Avoid_: compact mark, subtitle count, subtitle badge
+
 **Paragraph**:
 A run of subtitle cues with no pause longer than `PARAGRAPH_GAP_MS` between them: one exchange of dialogue. A translate job sends one request per paragraph, so a conversation is translated whole. Only a paragraph longer than `PARAGRAPH_MAX_CHARS` is cut, at its longest pause; the code calls each request's cues a chunk.
 _Avoid_: batch, block

@@ -78,6 +78,7 @@ class Episode:
     path: str | None          # backend path, None when missing or not mapped
     server_path: str | None = None
     subtitle_paths: frozenset[str] = frozenset()   # listed sidecars (GLOSSARY): backend paths
+    embedded_tracks: tuple[EmbeddedTrack, ...] = ()   # tracks inside the video: no path to open
 
     @property
     def unmapped(self) -> bool:
@@ -238,6 +239,7 @@ class Jellyfin:
             path=self.path_map.to_local(server_path),
             server_path=server_path,
             subtitle_paths=self._subtitle_paths(item),
+            embedded_tracks=self._embedded_tracks(item),
         )
 
     def _libraries_by_kind(self) -> dict[str, list[str]]:

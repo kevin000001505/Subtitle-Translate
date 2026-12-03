@@ -136,13 +136,13 @@ def sidecar_langs(spelling: str | None) -> tuple[str, ...]:
 
 
 # The three words every listing shows beside a naming: the Benchmark tab's sides of a
-# pair, and the subtitle list in a title's panel. One definition, so the two cannot
-# drift into two vocabularies for the same naming.
+# pair, and the subtitle entries in a title's panel. One definition, so the two tabs
+# cannot drift into two vocabularies for the same naming.
 def naming_status(naming: str | None) -> str:
     """What this naming says about the language its subtitle is written in: `matched`
     when it names one language, `ambiguous` when it names Chinese without saying
     which script - `zh`, `chi` and `zho` - and `unrecognised` when no alias knows it
-    at all, which is also what a naming that carries nothing reads as.
+    at all, a naming that carries nothing beside the video's name included.
 
     A naming is never read past what it says: scoring Traditional output against a
     Simplified reference looks exactly like a bad model, so an ambiguous naming is

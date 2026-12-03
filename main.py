@@ -1988,15 +1988,21 @@ def _convertible_rollup(spellings, lang) -> int | None:
 def _sidecar_entry(video_path: str | None, path: str) -> dict:
     """One listed sidecar (GLOSSARY) - a subtitle file next to the video - as a title's panel lists it.
 
+    It is marked as no embedded track, because there is a file behind it: the panel has to say which
+    of its rows this service could overwrite and which live inside the video.
+
     filename is what the row shows and path is the full backend path behind it, for the row that needs
     to show where a mount or a path map went wrong. naming is None where there is no naming to show: a
     file that is not a naming of this video at all - an `.ass` beside it, a subtitle in a `Subs/` folder
-    - and an item whose video path no path map reaches, which has no video name to read a naming off.
-    Such an entry is still listed, by its filename alone.
+    - a `<video>.srt`, which is named after the video and names no language, and an item whose video
+    path no path map reaches, which has no video name to read a naming off. Such an entry is still
+    listed, by its filename alone.
 
-    status and langs are the Benchmark tab's own reading of the naming (subtitle_files.naming_status and
-    its alias table), so a `.zho.srt` says the same thing in both tabs. A naming that resolves to
-    nothing is reported, never dropped."""
+    status and langs are the Benchmark tab's own reading of the naming (subtitle_files.naming_status
+    and its alias table), so a `.zho.srt` says the same thing in both tabs. A naming that resolves to
+    nothing is reported, never dropped: a title whose only Chinese file is spelled `.zho.srt` badges
+    missing whatever that reading says about it.
+    """
     naming = sidecar_spelling(video_path, path) if video_path else None
     return {"embedded": False, "filename": os.path.basename(path), "path": path,
             "naming": subtitle_suffix(naming) if naming else None,
@@ -2037,18 +2043,23 @@ def _embedded_track_entry(track) -> dict:
 
 
 def _subtitle_entries(item) -> list:
-    """The subtitles this item has, in the order its panel lists them: its listed sidecars by path,
-    then the tracks inside its video in the order the server listed them.
+    """The subtitle entries (GLOSSARY) this item has, in the order a panel lists them: its listed
+    sidecars by path, then its embedded tracks (GLOSSARY) in the order the server listed them.
+
+    The same entries for both kinds of title: a movie's panel reads them off its library card, an
+    episode's off its row in its show's panel. Each one names the file or the track, its backend path
+    where it has one, the naming this service reads its language off, and what that naming says about
+    the language.
 
     Answered out of the listing the badges and the convertible mark were answered from, so a panel
     asks the media server nothing of its own and opens no file in the media folder. It lists more than
-    a badge counts: a badge counts the one `<lang>.srt` this service writes, and every subtitle inside
-    the video is no file at all.
+    a badge counts: a badge counts the one `<lang>.srt` this service writes, and a subtitle inside the
+    video is no file at all.
 
-    The server reports streams in whatever order it scanned them and keeps the sidecars in a set, whose
-    order is a hash value that changes between processes. The sidecars are listed by path, so a panel
-    reads the same way on every request; the tracks keep the server's order, which is the only order a
-    track has."""
+    The server reports a title's streams in whatever order it scanned them and keeps the sidecars in a
+    set, whose order is a hash value that changes between processes. The sidecars are listed by path,
+    so a panel reads the same way on every request; the tracks keep the server's order, which is the
+    only order a track has."""
     return ([_sidecar_entry(item.path, path) for path in sorted(item.subtitle_paths)]
             + [_embedded_track_entry(track) for track in item.embedded_tracks])
 
@@ -2347,6 +2358,7 @@ async def show_endpoint(server_name: str, show_id: str, lang: LangCode = DEFAULT
         seasons.setdefault(e.season, []).append({
             "id": e.id, "number": e.number, "name": e.name,
             "status": status, "convert_source": spelling,
+            "subtitles": _subtitle_entries(e),
             **({"server_path": e.server_path} if e.unmapped else {}),
         })
     return {"seasons": [{"season": n, "episodes": eps} for n, eps in sorted(seasons.items())]}
