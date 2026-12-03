@@ -1,7 +1,7 @@
 """The sidecar a finished job wrote, before the media server has listed it.
 
 Seam (#83): `GET /library/{server}` through the `library` fixture's TestClient against the Jellyfin
-HTTP fake, read through `subtitles_of` and `awaiting_scan_of`, with the job queue driven as
+HTTP fake, read through `panel` and `awaiting_scan_of`, with the job queue driven as
 tests/test_badge_ops.py drives it. A test names the entries a panel holds and the mark they carry,
 never a function's return value.
 
@@ -10,16 +10,20 @@ The panel's evidence is the job queue's own record - the same `translated` set a
 the server has not rescanned. No test writes a file under the fixture's media folder: the queue's
 record and the server's listing are the whole evidence, as they are for a badge.
 
-What the panel draws - the row that says a file is waiting for the scan, and an open panel that
-redraws when a job for its title finishes - has no automated seam in this repo and is covered by
-QA, as #83's Seams say.
-"""
-import jobs
-import main
+A movie's panel is the panel that lists subtitles (#80), so every test here reads a movie card. A
+show's panel lists its episodes instead, and each episode row answers its badge from the same
+queue record, which is where the mark already shows up for a title with no list of its own.
 
-from conftest import ARRIVAL, awaiting_scan_of, subtitles_of
+What the panel draws - the row that carries the awaiting scan mark, and an open panel that redraws
+when a job for its title finishes - has no automated seam in this repo and is covered by QA, as
+#83's Seams say.
+"""
+import os
+
+from conftest import ARRIVAL, awaiting_scan_of, entry_of
+from test_badge_ops import add_job
 from test_library import statuses
-from test_subtitle_panel import backend_path, server_lists
+from test_subtitle_panel import backend_path, library_page, panel, server_lists
 
 
 def finished_job(lib, op, *, lang="zh-TW", status="done", item_id="m1", video=None, title="Arrival"):
@@ -28,32 +32,13 @@ def finished_job(lib, op, *, lang="zh-TW", status="done", item_id="m1", video=No
     status is what the queue answers for it: `done` for a job that wrote its sidecar, `skipped`
     when it found one already there, `failed` when it wrote nothing. Nothing runs: the panel reads
     the queue's record, not a job's output, exactly as a badge does."""
-    video = str(video or lib.movie / "Arrival.mkv")
-    job, _ = jobs.add(main.DB_FILE, op=op, video_path=video, target_lang=lang, title=title,
-                      server="jellyfin", item_id=item_id)
-    jobs.update(main.DB_FILE, job["id"], status=status)
-    return job
-
-
-def page(lib, lang="zh-TW") -> dict:
-    """One library page's answer, with the job queue as it is now."""
-    return lib.client.get(f"/library/jellyfin?lang={lang}").json()
-
-
-def entry_of(body, name="Arrival") -> dict:
-    """One card's entry out of a library page's answer."""
-    return next(t for t in body["titles"] if t["name"] == name)
-
-
-def panel(lib, name="Arrival", lang="zh-TW") -> list:
-    """One movie card's subtitle list, as its panel lists it: (filename, path, naming, status,
-    languages)."""
-    return subtitles_of(entry_of(page(lib, lang), name))
+    return add_job(lib, op, video or lib.movie / "Arrival.mkv", item_id, title, lang=lang,
+                   status=status)
 
 
 def awaiting(lib, name="Arrival", lang="zh-TW") -> list:
-    """The filenames of that card's entries marked as awaiting the media server's scan."""
-    return awaiting_scan_of(entry_of(page(lib, lang), name))
+    """The filenames of that card's entries that carry an awaiting scan mark."""
+    return awaiting_scan_of(entry_of(library_page(lib, lang), name))
 
 
 def test_a_finished_translate_jobs_sidecar_awaits_the_scan(library):
@@ -107,6 +92,26 @@ def test_a_sidecar_the_server_has_listed_carries_no_awaiting_mark(library):
     assert awaiting(library) == []
 
 
+def test_a_sidecar_the_server_listed_somewhere_else_is_not_the_file_the_job_wrote(library):
+    """Criterion 3 read against the badge's own rule: Jellyfin listed `Subs/Arrival.zh-TW.srt`,
+    which is not the `<video>.zh-TW.srt` a job writes. The badge answers done from the queue for
+    that one file and nothing else, so the panel holds the same two facts: the file under `Subs/`
+    is listed with no naming of the video, and the file the job wrote carries the mark. Two rows
+    of one name, because they are two files, and the row's title says which is which."""
+    server_lists(library, f"{os.path.dirname(ARRIVAL)}/Subs/Arrival.zh-TW.srt")
+    finished_job(library, "translate")
+
+    assert panel(library) == [
+        ("Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt", "matched", ["en"]),
+        ("Arrival.zh-TW.srt", backend_path(library, f"{ARRIVAL}.zh-TW.srt"), ".zh-TW.srt", "matched",
+         ["zh-TW"]),
+        ("Arrival.zh-TW.srt", backend_path(library, f"{os.path.dirname(ARRIVAL)}/Subs/Arrival.zh-TW.srt"),
+         None, "unrecognised", []),
+    ]
+    assert awaiting(library) == ["Arrival.zh-TW.srt"]
+    assert statuses(library)["Arrival"][0] == "done"
+
+
 def test_clearing_finished_jobs_drops_the_awaiting_entry(library):
     """Criterion 4: the operator clears the finished jobs (DELETE /jobs/finished), and the queue
     holds no record of a job that wrote this title's sidecar. The entry goes with that record, and
@@ -139,6 +144,23 @@ def test_a_job_that_wrote_nothing_names_no_file(library):
     assert statuses(library)["Arrival"][0] == "missing"
 
 
+def test_a_job_that_found_the_sidecar_already_there_still_marks_it(library):
+    """Criterion 5's other side: a translate job that `skipped` wrote nothing, because the sidecar
+    was already there. The queue still holds it as the record a badge answers `done` from
+    (jobs._TRANSLATED_STATUSES), and the panel reads that same record, so it names the file and
+    carries the mark for the same reason the badge answers done: the media server has not listed
+    the file, whatever put it there."""
+    finished_job(library, "translate", status="skipped")
+
+    assert awaiting(library) == ["Arrival.zh-TW.srt"]
+    assert panel(library) == [
+        ("Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt", "matched", ["en"]),
+        ("Arrival.zh-TW.srt", backend_path(library, f"{ARRIVAL}.zh-TW.srt"), ".zh-TW.srt", "matched",
+         ["zh-TW"]),
+    ]
+    assert statuses(library)["Arrival"][0] == "done"
+
+
 def test_a_finished_sync_job_names_no_file(library):
     """Criterion 5: a sync job rewrites the sidecar that was already there, so it produced no file
     for the panel to name - the same rule that keeps such a job's badge from answering done. The
@@ -156,15 +178,27 @@ def test_a_job_that_has_not_finished_names_no_file_yet(library):
     """The panel names a file a job wrote, not a file a job means to write: this job is running,
     so nothing sits waiting for the scan. The badge answers running, as it always has, and the
     panel holds only the sidecar the server listed."""
-    job, _ = jobs.add(main.DB_FILE, op="translate", video_path=str(library.movie / "Arrival.mkv"),
-                      target_lang="zh-TW", title="Arrival", server="jellyfin", item_id="m1")
-    jobs.update(main.DB_FILE, job["id"], status="running")
+    add_job(library, "translate", library.movie / "Arrival.mkv", "m1", "Arrival", status="running")
 
     assert panel(library) == [
         ("Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt", "matched", ["en"]),
     ]
     assert awaiting(library) == []
     assert statuses(library)["Arrival"][0] == "running"
+
+
+def test_a_job_queued_again_keeps_the_mark_of_the_one_that_finished(library):
+    """A badge answers `running` for this title and language, and the panel still names the file the
+    finished job wrote. Both are true at once, and each is read the way the badge reads it: a queued
+    job outranks a finished one in the badge rule, and the finished job's record is still the
+    evidence that a file sits there unlisted. Nothing asks a re-queued job to deny what the finished
+    one wrote, and the two marks say different things: the badge about the work, the row about the
+    file."""
+    finished_job(library, "translate")
+    add_job(library, "translate", library.movie / "Arrival.mkv", "m1", "Arrival")   # queued again
+
+    assert statuses(library)["Arrival"][0] == "running"
+    assert awaiting(library) == ["Arrival.zh-TW.srt"]
 
 
 def test_the_awaiting_entry_names_the_language_the_job_ran_for(library):
@@ -183,3 +217,19 @@ def test_the_awaiting_entry_names_the_language_the_job_ran_for(library):
         ("Arrival.ja.srt", backend_path(library, f"{ARRIVAL}.ja.srt"), ".ja.srt", "matched", ["ja"]),
     ]
     assert awaiting(library, lang="ja") == ["Arrival.ja.srt"]
+
+
+def test_a_title_whose_video_no_path_map_reaches_lists_what_the_server_named_and_carries_no_mark(library):
+    """`Elsewhere` is the title the path map cannot reach: the badge says `unmapped` and names the
+    server path. Jellyfin still reported a subtitle file for it, and that file is one this service
+    can open, so the panel lists it - with no naming, because there is no video name here to read a
+    naming off. It carries no mark: a job writes a sidecar beside the video, and this backend has no
+    path to that video, so no job of its own wrote this title's file."""
+    server_lists(library, "/data/media/Elsewhere (2020)/Elsewhere.en.srt", item_id="m2")
+
+    assert panel(library, name="Elsewhere") == [
+        ("Elsewhere.en.srt", backend_path(library, "/data/media/Elsewhere (2020)/Elsewhere.en.srt"),
+         None, "unrecognised", []),
+    ]
+    assert awaiting(library, name="Elsewhere") == []
+    assert statuses(library)["Elsewhere"][0] == "unmapped"

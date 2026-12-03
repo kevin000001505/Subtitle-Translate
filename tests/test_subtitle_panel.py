@@ -18,7 +18,7 @@ import os
 
 import main
 
-from conftest import (ARRIVAL, SEVERANCE_S01E01, asgi_client, episodes_with_streams,
+from conftest import (ARRIVAL, SEVERANCE_S01E01, asgi_client, entry_of, episodes_with_streams,
                       jellyfin_subtitle_stream, request_within, run_scenario, subtitles_of,
                       titles_with_streams)
 from test_convert import library_marks
@@ -30,15 +30,20 @@ def backend_path(lib, server_path: str) -> str:
     return server_path.replace("/data/media", str(lib.root))
 
 
+def library_page(lib, lang="zh-TW") -> dict:
+    """One library page's answer, with the job queue as it is now."""
+    return lib.client.get(f"/library/jellyfin?lang={lang}").json()
+
+
 def panel_of(body, name="Arrival") -> list:
     """One card's subtitle list, read out of a library page's answer."""
-    return subtitles_of(next(t for t in body["titles"] if t["name"] == name))
+    return subtitles_of(entry_of(body, name))
 
 
 def panel(lib, name="Arrival", lang="zh-TW") -> list:
-    """One movie card's subtitle list, as the panel lists it: (filename, path, naming, status,
-    languages)."""
-    return panel_of(lib.client.get(f"/library/jellyfin?lang={lang}").json(), name)
+    """One movie card's subtitle list, as the panel lists it: (filename, path, naming,
+    naming status, languages)."""
+    return panel_of(library_page(lib, lang), name)
 
 
 def server_lists(lib, *server_paths, item_id="m1"):
@@ -149,7 +154,12 @@ def test_the_list_answers_whatever_target_language_the_page_asks_for(library):
     in the toolbar. Asked for `ja`, the panel still lists the `.en.srt` a translate job would read
     and the `.cht.srt` a convert job would read, exactly as asked for `zh-TW` - and the badge that
     language decides still follows only that language's `<lang>.srt`, so `ja` and `zh-TW` stay
-    missing while English reads done because its sidecar really is there."""
+    missing while English reads done because its sidecar really is there.
+
+    No job is queued here, and that is the whole of what this test can say: the one part of the
+    list that is not a fact about the folder is the entry for the file a finished job wrote (#83),
+    which belongs to that job's language and no other. tests/test_awaiting_scan.py answers that
+    half, because it needs the job queue to hold the job."""
     server_lists(library, f"{ARRIVAL}.cht.srt")
     entries = panel(library)
 
