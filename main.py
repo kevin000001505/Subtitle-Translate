@@ -1934,9 +1934,15 @@ class Marks:
 
     They travel together because a page answers both for one title in one call. Nothing carries
     them as two lists the page walks in step, so a card cannot be paired with another title's
-    answer - which is what makes a further mark for the same title safe to add beside these."""
+    answer - which is what makes a further mark for the same title safe to add beside these.
+
+    `server_path` belongs to the badge: it names the file no path map rule reaches, and only when
+    that badge is `unmapped`. Every page takes that path from here instead of from the item, so a
+    card needs nothing but its own marks - which is what lets a show card name one unmapped
+    episode's path without reading the episode list beside the answers."""
     status: str
     convert_source: str | None
+    server_path: str | None
 
 
 def _marks_for(item, lang, targets) -> Marks:
@@ -1948,12 +1954,13 @@ def _marks_for(item, lang, targets) -> Marks:
     no file and asks the media server nothing of its own. A path the server named outside the
     path map never reached the item's set of sidecars, so it cannot make the item done.
 
-    The badge rule (_subtitle_status) and the convert source are read off the one item, so the
-    spelling named here is the file a convert job queued for that title reads, and no answer can
-    land on another title's card."""
+    The badge rule (_subtitle_status), the convert source and the unmapped path are read off the
+    one item, so the spelling named here is the file a convert job queued for that title reads,
+    and no answer can land on another title's card."""
     sidecars = item.subtitle_paths
     return Marks(_subtitle_status(item, lang, targets, sidecars),
-                 _convert_source_spelling(item, lang, sidecars))
+                 _convert_source_spelling(item, lang, sidecars),
+                 item.server_path if item.unmapped else None)
 
 
 def _convert_source_spelling(item, lang, sidecars) -> str | None:
@@ -1991,15 +1998,19 @@ def _convertible_rollup(episode_marks, lang) -> int | None:
     return len([marks for marks in episode_marks if marks.convert_source])
 
 
-def _show_rollup(episodes, episode_marks) -> dict:
-    """A show card's own fields, rolled up from the badges in its own episodes' marks: the
+def _show_rollup(episode_marks) -> dict:
+    """A show card's own fields, rolled up from the marks its own episodes carry: the
     done / available count, then the badge.
 
     A running episode wins. A show with no available episode — no episode with a
     file a job could use — is unmapped, naming one such episode's server path, or
     unavailable. Otherwise the count decides: done when every available episode is
     translated, partial when some are, missing when none are. An episode with no
-    file, and an episode with a file outside the path map, is not available."""
+    file, and an episode with a file outside the path map, is not available.
+
+    These marks are the whole evidence: a `unmapped` show names the path its own unmapped
+    episode already named, so no episode list travels beside the answers to be read out of
+    step with them."""
     statuses = [marks.status for marks in episode_marks]
     available = [status for status in statuses if status not in ("unavailable", "unmapped")]
     done = statuses.count("done")
@@ -2008,7 +2019,8 @@ def _show_rollup(episodes, episode_marks) -> dict:
         rollup["status"] = "running"
     elif not available and "unmapped" in statuses:
         rollup["status"] = "unmapped"
-        rollup["server_path"] = next(e.server_path for e in episodes if e.unmapped)
+        rollup["server_path"] = next(marks.server_path for marks in episode_marks
+                                     if marks.status == "unmapped")
     elif not available:
         rollup["status"] = "unavailable"
     elif done == len(available):
@@ -2247,13 +2259,14 @@ async def library_endpoint(server_name: str, lang: LangCode = DEFAULT_TARGET_LAN
             entry["status"] = marks.status
             entry["convert_source"] = marks.convert_source
             if marks.status == "unmapped":
-                entry["server_path"] = title.server_path
+                entry["server_path"] = marks.server_path
         else:
             # A show's card answers from its own episodes and nothing else: each episode's marks
-            # come from that episode, so the rollup cannot read another show's episode.
+            # come from that episode, and the rollup reads only those marks, so it can neither
+            # read another show's episode nor count one answer against another's.
             episodes = episodes_by_show.get(title.id, [])
             episode_marks = [_marks_for(e, lang, targets) for e in episodes]
-            entry.update(_show_rollup(episodes, episode_marks))
+            entry.update(_show_rollup(episode_marks))
             entry["convertible"] = _convertible_rollup(episode_marks, lang)
         result.append(entry)
     return {"server": server_name, "lang": lang, "titles": result}
@@ -2273,7 +2286,7 @@ async def show_endpoint(server_name: str, show_id: str, lang: LangCode = DEFAULT
         seasons.setdefault(e.season, []).append({
             "id": e.id, "number": e.number, "name": e.name,
             "status": marks.status, "convert_source": marks.convert_source,
-            **({"server_path": e.server_path} if e.unmapped else {}),
+            **({"server_path": marks.server_path} if marks.status == "unmapped" else {}),
         })
     return {"seasons": [{"season": n, "episodes": eps} for n, eps in sorted(seasons.items())]}
 
