@@ -1927,77 +1927,72 @@ def _sidecar_subtitle_for(item, lang) -> str | None:
     return sidecar_subtitle_path(item.path, lang) if item.path else None
 
 
-def _badge_statuses(items, lang, targets, known_sidecars) -> list[str]:
-    """The badge of every item, in the given order, each item from its own known
-    sidecar subtitles.
+@dataclass(frozen=True)
+class Marks:
+    """The marks one title carries on a page: its badge (GLOSSARY), and the spelling of the
+    sidecar a convert job could read (GLOSSARY: Convertible mark).
 
-    One set per item, at the same position as the item. No file system access:
-    the caller collected the evidence."""
-    return [_subtitle_status(item, lang, targets, sidecars)
-            for item, sidecars in zip(items, known_sidecars, strict=True)]
-
-
-def _badge_statuses_from_server_listings(items, lang, targets) -> list[str]:
-    """Each item's badge, in the given order, from the sidecar subtitles the media
-    server listed with that item.
-
-    This is where both library pages take their evidence: the library page out of
-    the listing the library cache holds, and a show page out of the one-show listing
-    it just asked for. It opens no file. A path the server named outside the path map
-    never reached the set, so it cannot make an item done."""
-    return _badge_statuses(items, lang, targets, [item.subtitle_paths for item in items])
+    They travel together because a page answers both for one title in one call. Nothing carries
+    them as two lists the page walks in step, so a card cannot be paired with another title's
+    answer - which is what makes a further mark for the same title safe to add beside these."""
+    status: str
+    convert_source: str | None
 
 
-def _convert_source_spellings(items, lang) -> list[str | None]:
-    """The spelling of each item's convert source (GLOSSARY: Convert job), in the given order,
-    or None for an item that has none.
+def _marks_for(item, lang, targets) -> Marks:
+    """One title's marks, from the sidecar subtitles (GLOSSARY: Listed sidecar) the media server
+    listed with that very item.
+
+    This is where both library pages take their evidence: the library page out of the listing the
+    library cache holds, and a show page out of the one-show listing it just asked for. It opens
+    no file and asks the media server nothing of its own. A path the server named outside the
+    path map never reached the item's set of sidecars, so it cannot make the item done.
+
+    The badge rule (_subtitle_status) and the convert source are read off the one item, so the
+    spelling named here is the file a convert job queued for that title reads, and no answer can
+    land on another title's card."""
+    sidecars = item.subtitle_paths
+    return Marks(_subtitle_status(item, lang, targets, sidecars),
+                 _convert_source_spelling(item, lang, sidecars))
+
+
+def _convert_source_spelling(item, lang, sidecars) -> str | None:
+    """The spelling of this title's convert source (GLOSSARY: Convert job), or None when it has
+    none.
 
     This is what tells a title whose Chinese subtitle is spelled `.zho.srt` from a title with no
     Chinese subtitle at all: both badge missing, because only a `<lang>.srt` answers done, and
     only this says which of them a conversion can help.
 
-    The evidence is the same evidence the badges were answered from - the sidecars the media
-    server listed with the item - so both pages compute this beside their badges, with no media
-    server call of their own and no file opened. The source is chosen by the same rule a convert
-    job chooses its own, so a spelling named here is the file that job will read.
+    The evidence is the same evidence its badge was answered from - the sidecars the media server
+    listed with the item - so the mark costs no media server call of its own and opens no file.
+    The source is chosen by the same rule a convert job chooses its own, so the spelling named
+    here is the file that job will read.
 
     None for every target language but zh-TW: a Chinese sidecar says nothing about whether a
-    Japanese or Korean subtitle is wanted. None too for an item with no file to convert
-    anything beside.
+    Japanese or Korean subtitle is wanted. None too for a title with no file to convert anything
+    beside.
     """
-    if lang != DEFAULT_TARGET_LANG:
-        return [None] * len(items)
-    sources = [convert_source(item.path, item.subtitle_paths, lang) if item.path else None
-               for item in items]
-    return [source.spelling if source else None for source in sources]
+    if lang != DEFAULT_TARGET_LANG or not item.path:
+        return None
+    source = convert_source(item.path, sidecars, lang)
+    return source.spelling if source else None
 
 
-def _convertible_rollup(spellings, lang) -> int | None:
-    """How many of a show's episodes a convert job could help, out of the spellings its episodes
-    answered - the show card's own form of the convertible mark, because the library page has no
-    entry per episode to carry one each.
+def _convertible_rollup(episode_marks, lang) -> int | None:
+    """How many of a show's episodes a convert job could help, out of the convertible marks its
+    own episodes answered - the show card's own form of the convertible mark, because the library
+    page has no entry per episode to carry one each.
 
     None, not 0, for a language convert does not write: 0 would say none of these episodes has a
     Chinese subtitle, where what is true is that nobody asked."""
     if lang != DEFAULT_TARGET_LANG:
         return None
-    return len([spelling for spelling in spellings if spelling])
+    return len([marks for marks in episode_marks if marks.convert_source])
 
 
-def _badge_order(titles, episodes_by_show) -> list:
-    """The items a library page needs badges for, in listing order: each movie,
-    then the episodes of each show. The badge answers come back in this order."""
-    order = []
-    for title in titles:
-        if title.kind == "movie":
-            order.append(title)
-        else:
-            order.extend(episodes_by_show.get(title.id, []))
-    return order
-
-
-def _show_rollup(episodes, statuses) -> dict:
-    """A show card's own fields, rolled up from its episodes' statuses: the
+def _show_rollup(episodes, episode_marks) -> dict:
+    """A show card's own fields, rolled up from the badges in its own episodes' marks: the
     done / available count, then the badge.
 
     A running episode wins. A show with no available episode — no episode with a
@@ -2005,6 +2000,7 @@ def _show_rollup(episodes, statuses) -> dict:
     unavailable. Otherwise the count decides: done when every available episode is
     translated, partial when some are, missing when none are. An episode with no
     file, and an episode with a file outside the path map, is not available."""
+    statuses = [marks.status for marks in episode_marks]
     available = [status for status in statuses if status not in ("unavailable", "unmapped")]
     done = statuses.count("done")
     rollup = {"done": done, "total": len(available)}
@@ -2242,22 +2238,23 @@ def remove_benchmark_run(run_id: int):
 async def library_endpoint(server_name: str, lang: LangCode = DEFAULT_TARGET_LANG, refresh: bool = False):
     titles, episodes_by_show = await _library(server_name, refresh)   # _library answers 404 for an unknown server
     targets = jobs.badge_targets(DB_FILE)   # per request, after the cache, so a job that finished since still answers
-    order = _badge_order(titles, episodes_by_show)
-    badges = iter(_badge_statuses_from_server_listings(order, lang, targets))
-    spellings = iter(_convert_source_spellings(order, lang))
     result = []
     for title in titles:
         entry = {"id": title.id, "kind": title.kind, "name": title.name, "year": title.year,
                  "poster": f"/poster/{server_name}/{title.id}"}
         if title.kind == "movie":
-            entry["status"] = next(badges)
-            entry["convert_source"] = next(spellings)
-            if entry["status"] == "unmapped":
+            marks = _marks_for(title, lang, targets)
+            entry["status"] = marks.status
+            entry["convert_source"] = marks.convert_source
+            if marks.status == "unmapped":
                 entry["server_path"] = title.server_path
         else:
+            # A show's card answers from its own episodes and nothing else: each episode's marks
+            # come from that episode, so the rollup cannot read another show's episode.
             episodes = episodes_by_show.get(title.id, [])
-            entry.update(_show_rollup(episodes, [next(badges) for _ in episodes]))
-            entry["convertible"] = _convertible_rollup([next(spellings) for _ in episodes], lang)
+            episode_marks = [_marks_for(e, lang, targets) for e in episodes]
+            entry.update(_show_rollup(episodes, episode_marks))
+            entry["convertible"] = _convertible_rollup(episode_marks, lang)
         result.append(entry)
     return {"server": server_name, "lang": lang, "titles": result}
 
@@ -2270,13 +2267,12 @@ async def show_endpoint(server_name: str, show_id: str, lang: LangCode = DEFAULT
     except MediaServerError as e:
         raise HTTPException(502, str(e))
     targets = jobs.badge_targets(DB_FILE)   # per request, so a job that finished since still answers
-    statuses = _badge_statuses_from_server_listings(episodes, lang, targets)
-    spellings = _convert_source_spellings(episodes, lang)
     seasons: dict[int, list] = {}
-    for e, status, spelling in zip(episodes, statuses, spellings, strict=True):
+    for e in episodes:
+        marks = _marks_for(e, lang, targets)   # this episode's own marks, from this episode's listing
         seasons.setdefault(e.season, []).append({
             "id": e.id, "number": e.number, "name": e.name,
-            "status": status, "convert_source": spelling,
+            "status": marks.status, "convert_source": marks.convert_source,
             **({"server_path": e.server_path} if e.unmapped else {}),
         })
     return {"seasons": [{"season": n, "episodes": eps} for n, eps in sorted(seasons.items())]}
