@@ -135,6 +135,36 @@ def sidecar_langs(spelling: str | None) -> tuple[str, ...]:
     return SIDECAR_LANG_ALIASES.get((spelling or "").lower(), ())
 
 
+# The three words every listing shows beside a naming: the Benchmark tab's sides of a pair, one
+# listed sidecar's subtitle reading (GLOSSARY), and the subtitle entries in a title's panel. One
+# definition, so no two of these can drift into two vocabularies for the same naming.
+NAMING_MATCHED = "matched"
+NAMING_AMBIGUOUS = "ambiguous"
+NAMING_UNRECOGNISED = "unrecognised"
+
+
+def _status_of(langs: tuple[str, ...]) -> str:
+    """matched for one language, ambiguous for the two Chinese codes a spelling cannot tell apart.
+
+    Takes the codes a lookup already answered, so it is never called with none."""
+    return NAMING_MATCHED if len(langs) == 1 else NAMING_AMBIGUOUS
+
+
+def naming_status(naming: str | None) -> str:
+    """What this naming says about the language its subtitle is written in: `matched`
+    when it names one language, `ambiguous` when it names Chinese without saying
+    which script - `zh`, `chi` and `zho` - and `unrecognised` when no alias knows it
+    at all, a naming that carries nothing beside the video's name included.
+
+    A naming is never read past what it says: scoring Traditional output against a
+    Simplified reference looks exactly like a bad model, so an ambiguous naming is
+    shown as ambiguous and left to the operator."""
+    langs = sidecar_langs(naming)
+    if not langs:
+        return NAMING_UNRECOGNISED
+    return _status_of(langs)
+
+
 # Which Chinese script each of this table's Chinese codes is written in. A convert job
 # (GLOSSARY) needs the script and not the language, because the script is what decides the
 # conversion: a Simplified source has its vocabulary rewritten where a Traditional one is only
@@ -154,13 +184,6 @@ def sidecar_script(spelling: str | None) -> str | None:
         return None
     return SIDECAR_SCRIPTS.get(langs[0])
 
-
-# What a subtitle's name can say, for a page that only shows it (GLOSSARY: Subtitle reading). The
-# Benchmark tab's pair sides report these same three words out of these same constants, so an
-# operator reads one language in one vocabulary.
-NAMING_MATCHED = "matched"
-NAMING_AMBIGUOUS = "ambiguous"
-NAMING_UNRECOGNISED = "unrecognised"
 
 # The mark a translate job puts in the name of the subtitle it wrote: `Movie(AI).zh-TW.srt` when
 # the subtitle it translated named no language, `Movie.cht(AI).ja.srt` when it named one. It sits
@@ -182,7 +205,8 @@ class SubtitleReading:
     """What a listed sidecar's (GLOSSARY) name says, read for display only.
 
     naming is the naming as this file spells it, `.cht.srt`, or None when the path is not a
-    naming of this video at all.
+    naming of this video at all, or carries nothing between the video's name and `.srt` -
+    `Movie.srt`, the video's own name with no language in it.
     status is one of NAMING_MATCHED / NAMING_AMBIGUOUS / NAMING_UNRECOGNISED; a page names this
     field `naming_status`, because `status` names the badge.
     langs holds one code when the name says which language it is, two when it can only say
@@ -200,13 +224,6 @@ class SubtitleReading:
     langs: tuple[str, ...]
     marker: str | None
     ai: bool
-
-
-def _status_of(langs: tuple[str, ...]) -> str:
-    """matched for one language, ambiguous for the two Chinese codes a spelling cannot tell apart.
-
-    Takes the codes a lookup already answered, so it is never called with none."""
-    return NAMING_MATCHED if len(langs) == 1 else NAMING_AMBIGUOUS
 
 
 def _naming_parts(video_path: str, sidecar_path: str,
@@ -249,7 +266,7 @@ def _without_ai_mark(part: str) -> str:
     return part[:-len(SUBTITLE_AI_MARK)] if part.lower().endswith(_AI_MARK_LOWER) else part
 
 
-def sidecar_reading(video_path: str, sidecar_path: str) -> SubtitleReading:
+def sidecar_reading(video_path: str | None, sidecar_path: str) -> SubtitleReading:
     """What this listed sidecar's (GLOSSARY) name says, for a page that only shows it.
 
     This is the display-only reading. The alias lookup every job reads - `sidecar_langs`,
@@ -257,9 +274,17 @@ def sidecar_reading(video_path: str, sidecar_path: str) -> SubtitleReading:
     more recognised to a benchmark run looking for a reference subtitle or to a convert job
     looking for its source than it was before. Nothing here opens a file or reads a stream's
     language tag: only the name is read.
+
+    A video_path of None is a title no path map rule reaches: there is no video name here to read a
+    naming off, so the reading says nothing about the name and the panel still lists the file by its
+    filename alone.
     """
+    if video_path is None:
+        return SubtitleReading(None, NAMING_UNRECOGNISED, (), None, False)
     spelling = sidecar_spelling(video_path, sidecar_path)
-    naming = subtitle_suffix(spelling) if spelling is not None else None
+    # `Movie.srt` carries an empty spelling: the video's own name, and nothing between it and `.srt`.
+    # Showing `..srt` would name a naming this file does not have, so this shows none.
+    naming = subtitle_suffix(spelling) if spelling else None
     parts, marked = _naming_parts(video_path, sidecar_path, spelling)
 
     # Each part of the naming on its own, through the ordinary alias table: the lookup a job

@@ -47,8 +47,12 @@ A library that the media server indexes: a Jellyfin virtual folder. Only a libra
 _Avoid_: collection, shelf
 
 **Listed sidecar**:
-A subtitle file a media server reported next to an item's video file, in that item's media streams: a Subtitle stream outside the video, with a path a path map rule translates. A **badge** counts these and counts no subtitle inside the video file. The backend never reads a stream's Language: Jellyfin normalises language tags (`zh-TW` can come back as `chi` or `zho`), so only the path says which subtitle a stream is.
+A subtitle file a media server reported next to an item's video file, in that item's media streams: a Subtitle stream outside the video, with a path a path map rule translates. A **badge** counts these and counts no subtitle inside the video file. Nothing that decides a job reads a listed sidecar's Language: Jellyfin normalises language tags (`zh-TW` can come back as `chi` or `zho`), so only the path says which subtitle a stream is. An **embedded track** is the one thing whose language tag this backend reads, and only to show it.
 _Avoid_: media-side subtitle (for the file itself), Jellyfin subtitle, embedded subtitle
+
+**Embedded track**:
+A subtitle track inside an item's video file: a Subtitle stream the media server reports in that item's media streams and does not report as a file next to the video. It has no path, so no path map rule is ever asked about it and there is nothing to open, overwrite or write. No **badge** counts one, no **convertible mark** names one, no **convert job** reads one as its source and no **benchmark run**'s candidate list pairs one as either side. The list of subtitles a title carries in the API (`subtitles`) does list these, after that title's **listed sidecars**: marked as embedded, with no path, and named by the stream index and codec the media server probed it at. Their language tags are read through the same alias table a listed sidecar's naming is read through, which is why a `chi` or `zho` track reads as Chinese without saying which script. A track the media server classifies as a picture rather than text — PGS, VobSub — is listed and marked as an image subtitle, because an operator looking for the titles whose only English subtitle needs OCR has to see them rather than read them as titles with no English subtitle. A track's Title is the free text whoever made the file typed and names no language.
+_Avoid_: embedded subtitle, internal subtitle, soft subtitle, subtitle stream
 
 **Badge**:
 The one mark a title carries on a library page or a show page; the API names this field `status`. `done` when a **listed sidecar** for the chosen language exists, or when the **job queue** holds a translate job or a **convert job** that finished for that title and language — the media server has not listed the sidecar that job wrote yet. `running` when the **job queue** holds a queued or running translate, sync or convert job for that title and language, `missing` when the title has a reachable file and neither is true, `unmapped` when the media server reports a file no path map rule reaches, and `unavailable` when the title has no file at all. Only a job that produced that language's sidecar answers done — a translate job or a **convert job**: a finished sync job changed a subtitle that was already there, and a failed job saved nothing. Only a job that works on a title's subtitles answers running: a queued or running job for any other operation leaves the badge exactly as it was, so a **benchmark run** cannot make a title look as though it is being translated. The library pages and a show page answer their badges from the media server's listings and the job queue, and open no file in the **media folder**. A show carries its own badge, rolled up from its episodes': `running` when any episode is running, otherwise `done` when every available episode is done, `partial` when some are, `missing` when none are, and `unmapped` or `unavailable` when no episode is available. An episode is available when it has a file a job could use.
@@ -62,8 +66,43 @@ _Avoid_: conversion job, OpenCC job, convert translation, transcode
 What a library page or a show page says beside a title's **badge** about the conversion it could have: the spelling of the **listed sidecar** a **convert job** would read, or nothing when the title has none; a show card carries a count of its convertible episodes instead, because the library page lists no episode of its own to carry one each. This is what tells a title whose Chinese subtitle is spelled `.zho.srt` from a title with no Chinese subtitle at all, since both badge `missing`. It is read from the same **listed sidecars** the badges were answered from, so it asks the media server nothing of its own and opens no file in the **media folder**, and it is empty for every target language but `zh-TW`, because a Chinese sidecar says nothing about whether a Japanese or Korean subtitle is wanted. It is not a **badge** value: the badge vocabulary is unchanged by it.
 _Avoid_: convertible badge, convertible status, convert flag
 
+**Subtitle entries**:
+The subtitles one title or one episode has, as a page answers them: every **listed sidecar** the media
+server reported beside that item's video, then every **embedded track** inside that video, each with
+the naming this service reads its language off — a listed sidecar's own name, or the language tag the
+media server reported for a track — what that naming says about the language, and the languages it can
+name. A file that names no language is still one of these, named by its filename alone. They answer
+from the listings and never from a file check, and they do not depend on the page's chosen language:
+what a title has and what its **badge** says for the
+language on the toolbar are different claims, and can disagree in the same row. Each entry that is a
+**listed sidecar** carries that file's **subtitle reading**; an **embedded track** carries the same
+three status words for the tag the media server reported, and carries no **naming marker** and no
+**AI mark**, because it has no name to read. The API names an entry's own status `naming_status`,
+because `status` names the **badge**, and one row carries both.
+_Avoid_: subtitle list, subtitle files, sidecar list (the API's field for these is `subtitles`)
+
+**Episode subtitle mark**:
+What an episode's row on a show page says about what that episode holds: how many of its **subtitle
+entries** it has, and the languages their namings can name. It is not a **badge**: a badge names the
+page's chosen language and this names the files, so one row can read `missing` and still name two
+Chinese languages. A row whose badge is `unmapped` carries no mark: no path map rule reaches that
+episode's file, so nothing the page read says what that file holds. Its **title panel** names the path
+and the setting instead, and lists whatever **subtitle entries** the media server did report for that
+episode — an **embedded track** needs no path map rule, so a row with no mark can still hold tracks.
+_Avoid_: compact mark, subtitle count, subtitle badge
+
+**Title panel**:
+What one click on one library card opens: that title's **badge**, its **subtitle entries** — every
+**listed sidecar** first, then every **embedded track** — and, for a title this service cannot reach,
+why: the path the media server reported, or that it reported no path at all, and the path map variable a
+rule would have to cover. The panel is where an operator reads those words and copies the path out of
+them; a toast flashes for four seconds and cannot be copied from, so it explains no title. Reading a
+reason is not selecting a title: an unreachable title's panel explains it with every checkbox in it
+disabled.
+_Avoid_: modal, subtitle dialog, details view
+
 **Subtitle reading**:
-What a library page says about one **listed sidecar**'s name: the naming it read, whether that naming resolves to one language (`matched`), to two Chinese codes it cannot tell apart (`ambiguous`), or to no language at all (`unrecognised`), the **naming marker** it carries beside its language, and whether the name is one this service writes for its own translation — its **AI mark**. The API names the reading's own status `naming_status`, because `status` names the **badge**. It is read out of the name alone, from the same **listed sidecars** the **badge** was answered from, so it asks the media server nothing of its own and opens no file in the **media folder**. It is display only: no **badge**, **convertible mark**, **benchmark run** candidate or **convert job** source reads it, and the alias lookup those jobs read is unchanged by it. A show card carries no readings, because the media server named no video beside it to name a subtitle after.
+What a page says about one **listed sidecar**'s name, in that file's entry of its title's **subtitle entries**: the naming it read, whether that naming resolves to one language (`matched`), to two Chinese codes it cannot tell apart (`ambiguous`), or to no language at all (`unrecognised`), the **naming marker** it carries beside its language, and whether the name is one this service writes for its own translation — its **AI mark**. The API names the reading's own status `naming_status`, because `status` names the **badge**. It is read out of the name alone, from the same **listed sidecars** the **badge** was answered from, so it asks the media server nothing of its own and opens no file in the **media folder**. It is display only: no **badge**, **convertible mark**, **benchmark run** candidate or **convert job** source reads it, and the alias lookup those jobs read is unchanged by it. A show card carries no readings, because the media server named no video beside it to name a subtitle after; each of its episodes carries its own.
 _Avoid_: subtitle status, subtitle language, language guess
 
 **AI mark**:
@@ -71,7 +110,7 @@ What a **subtitle reading** carries when a **listed sidecar**'s name is one this
 _Avoid_: machine translation flag, bot badge, AI badge
 
 **Naming marker**:
-What a naming carries beside its language, shown as the free text it is and never resolved to a language: what Bazarr writes (`forced`, `hi`, `sdh`), and the subtitle format sitting before the language in `Movie.ass.ja.srt`. A **subtitle reading** shows one only where exactly one part of the naming names a language, and shows none where the reading recognises no language at all.
+What a naming carries beside its language, shown as the free text it is and never resolved to a language: what Bazarr writes (`forced`, `hi`, `sdh`), and the subtitle format sitting before the language in `Movie.ass.ja.srt`. A **subtitle reading** shows one only where exactly one part of the naming names a language, and shows none where the reading recognises no language at all. An **embedded track** carries none: its naming is a tag the media server reported, not a name.
 _Avoid_: tag, flag, note; always "naming marker", never "marker" where a **badge** could be meant
 
 **Paragraph**:
@@ -165,3 +204,5 @@ _Avoid_: library cache, Jellyfin cache, snapshot
 - A **convert job** reads one of a title's **listed sidecars** and writes the one sidecar a **badge** answers `done` for
 - A **convertible mark** names the **listed sidecar** a **convert job** would read, for a title whose **badge** still says `missing`
 - A **subtitle reading** says what one **listed sidecar**'s name says, and moves no **badge**, **convertible mark**, **benchmark run** candidate or **convert job** source
+- A **title panel** lists its title's **subtitle entries**, and each entry that is a **listed sidecar** carries that file's **subtitle reading**
+- An **episode subtitle mark** counts one episode's **subtitle entries** and the languages their namings name
