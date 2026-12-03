@@ -6,6 +6,7 @@
      3. Preferences (localStorage)
      4. Pickers (server, language, model, operation)
      5. Library grid
+     5a. Title subtitle rows
      5b. Benchmark candidates
      5c. Benchmark runs
      6. Selection
@@ -374,6 +375,36 @@ function unreachable(t) { return t.status === 'unavailable' || t.status === 'unm
 function unmappedHint(name, serverPath) {
     const variable = `${state.server.toUpperCase()}_PATH_MAP`;
     return `${name}: ${serverPath} is outside ${variable} in .env, so this app can't reach the file`;
+}
+
+// 5a. Title subtitle rows ───────────────────────────────────
+// What one subtitle of a title says in its panel: the file, the naming this service read its
+// language off, and what that naming says about the language. The words are the Benchmark tab's
+// own (NAMING_NOTE), so a `.zho.srt` reads the same in both tabs. A file Jellyfin listed beside
+// the video that is no naming of it at all is still listed, by its filename alone.
+const NO_NAMING_OF_THIS_TITLE = 'not named after this title';
+
+function subtitleRow(s) {
+    // The backend path is the row's title, not its text: a panel wants the file name, and the
+    // full path only when a mount or a path map looks wrong.
+    const row = el('div', { className: `subtitle-row ${s.status}`, title: s.path });
+    row.append(el('span', { className: 'subtitle-name', textContent: s.filename }));
+    if (!s.naming) {
+        row.append(el('span', { className: 'chip-warn unrecognised', textContent: NO_NAMING_OF_THIS_TITLE }));
+        return row;
+    }
+    row.append(el('code', { className: 'subtitle-naming', textContent: s.naming }));
+    if (s.langs.length) row.append(el('span', { className: 'subtitle-langs', textContent: s.langs.join(' / ') }));
+    const note = NAMING_NOTE[s.status];
+    if (note) row.append(el('span', { className: `chip-warn ${s.status}`, textContent: note }));
+    return row;
+}
+
+function subtitleRows(subtitles) {
+    // The panel's rows, in the order the backend answered them.
+    const rows = el('div', { className: 'subtitle-rows' });
+    for (const s of subtitles) rows.append(subtitleRow(s));
+    return rows;
 }
 
 // 5b. Benchmark candidates ────────────────────────────────────
