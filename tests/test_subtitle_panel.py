@@ -1,4 +1,4 @@
-"""The subtitle panel: what a title's panel lists beside a badge.
+"""What a title's panel lists beside its badge: that title's subtitle entries (GLOSSARY).
 
 Seam (#80): `GET /library/{server}` through the `library` fixture's TestClient against the
 Jellyfin HTTP fake, read through `subtitles_of`. A test names the entries a panel holds and the
@@ -12,31 +12,27 @@ evidence the badge and the convertible mark were answered from.
 
 What the panel draws from these entries - each filename with its path on hover, and its line that
 it lists more than the badge counts - has no automated seam in this repo and is covered by QA, as
-#80's Seams say. The panel itself is #79's card click, and these rows drop into it.
+#80's Seams say. The panel itself is #79's card click; drawing these entries in a movie's panel is
+the wiring #77 still owes, and no test here reaches for it.
 """
 import os
 
 import main
 
-from conftest import (ARRIVAL, SEVERANCE_S01E01, asgi_client, episodes_with_streams,
+from conftest import (ARRIVAL, SEVERANCE_S01E01, asgi_client, backend_path, episodes_with_streams,
                       jellyfin_subtitle_stream, request_within, run_scenario, subtitles_of,
                       titles_with_streams)
 from test_convert import library_marks
 from test_library import jellyfin_title_lookups, statuses
 
 
-def backend_path(lib, server_path: str) -> str:
-    """The media-folder path this fixture's path map answers this Jellyfin path with."""
-    return server_path.replace("/data/media", str(lib.root))
-
-
 def panel_of(body, name="Arrival") -> list:
-    """One card's subtitle list, read out of a library page's answer."""
+    """One card's subtitle entries, read out of a library page's answer."""
     return subtitles_of(next(t for t in body["titles"] if t["name"] == name))
 
 
 def panel(lib, name="Arrival", lang="zh-TW") -> list:
-    """One movie card's subtitle list, as the panel lists it: (filename, path, naming, status,
+    """One movie card's subtitle entries, as the panel lists them: (filename, path, naming, status,
     languages)."""
     return panel_of(lib.client.get(f"/library/jellyfin?lang={lang}").json(), name)
 

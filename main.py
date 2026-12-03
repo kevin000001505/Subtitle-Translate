@@ -2007,8 +2007,8 @@ def _sidecar_entry(video_path: str | None, path: str) -> dict:
 
 
 def _subtitle_entries(item) -> list:
-    """The subtitle files the media server reported beside this item's video, in the order a panel
-    lists them: its listed sidecars in path order.
+    """The subtitle entries (GLOSSARY) this item has: the listed sidecars the media server reported
+    beside its video, in the order a panel lists them - by path.
 
     The same entries for both kinds of title: a movie's panel reads them off its library card, an
     episode's off its row in its show's panel (#84). Each one names the file, its backend path, the

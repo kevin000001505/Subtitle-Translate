@@ -506,6 +506,14 @@ def episodes_with_streams(http, item_id, *streams):
     http.episode_items = _listing_with(http.episode_items, JELLYFIN_EPISODES["Items"], item_id, streams)
 
 
+def backend_path(lib, server_path: str) -> str:
+    """The media-folder path this fixture's path map answers this Jellyfin path with.
+
+    Every test that names a listed sidecar (GLOSSARY) by the path the backend holds it at reads it
+    from here, so the fixture's one path-map rule lives in one place."""
+    return server_path.replace("/data/media", str(lib.root))
+
+
 def jellyfin_lists_a_sidecar_for_the_movie_and_one_episode(http):
     """Tell this Jellyfin fake it scanned a zh-TW subtitle next to Arrival and next
     to Severance S01E01. Nothing is written under the test media folder for it:

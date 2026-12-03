@@ -136,7 +136,7 @@ def sidecar_langs(spelling: str | None) -> tuple[str, ...]:
 
 
 # The three words every tab shows beside a naming: the Benchmark tab's sides of a
-# pair, and the subtitle list in a title's panel. One definition, so the two tabs
+# pair, and the subtitle entries in a title's panel. One definition, so the two tabs
 # cannot drift into two vocabularies for the same file.
 def naming_status(spelling: str | None) -> str:
     """What this naming says about the language its file is written in: `matched`

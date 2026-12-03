@@ -10,13 +10,14 @@ status and languages, read the same way off the same listing. The show page alre
 for its episodes' media streams to answer their badges, so these entries cost no call of their own
 and open no file in the media folder (GLOSSARY).
 
-What the page draws from them - the compact mark on each episode row, and the rows an expanded
-episode shows - has no automated seam in this repo and is covered by QA, as #84's Seams say.
+What the page draws from them - each row's episode subtitle mark (GLOSSARY), and the rows an
+expanded episode shows - has no automated seam in this repo and is covered by QA, as #84's Seams
+say.
 """
 import os
 
 from conftest import (SEVERANCE_S01E01, SEVERANCE_S01E02, SEVERANCE_SEASONS, asgi_client,
-                      a_request_stuck_on_the_media_folder, episode_subtitles_of,
+                      a_request_stuck_on_the_media_folder, backend_path, episode_subtitles_of,
                       episodes_with_streams, jellyfin_subtitle_stream,
                       jellyfin_lists_a_sidecar_for_the_movie_and_one_episode, release_and_finish,
                       request_within, run_scenario)
@@ -27,11 +28,6 @@ from test_library import show_page, statuses
 # file answer `missing`, and the season 2 special has no file at all. `SEVERANCE_SEASONS` is the
 # same page with a zh-TW sidecar listed next to S01E01, which is what the shared fixtures do not do.
 SEVERANCE_WITHOUT_A_TARGET_SIDECAR = [(1, [(1, "missing"), (2, "missing")]), (2, [(1, "unavailable")])]
-
-
-def backend_path(lib, server_path: str) -> str:
-    """The media-folder path this fixture's path map answers this Jellyfin path with."""
-    return server_path.replace("/data/media", str(lib.root))
 
 
 def show_body(lib, show_id="s1", lang="zh-TW") -> dict:
@@ -54,7 +50,7 @@ def server_lists(lib, *server_paths, item_id="e1"):
 
 def test_a_show_page_carries_each_episode_subtitle_entries(library):
     """Criterion 1: the show page already lists each episode's media streams to answer its badge,
-    so the same answer can name each episode's subtitle files. Severance S01E01 and S01E02 each
+    so the same answer can name each episode's subtitle entries. Severance S01E01 and S01E02 each
     carry the `.en.srt` Jellyfin listed beside them, and the season 2 special has no file at all,
     so it carries no entries."""
     assert panels_of(library) == [
