@@ -9,7 +9,7 @@
      5b. Benchmark candidates
      5c. Benchmark runs
      6. Selection
-     7. Show dialog
+     7. Title panel
      8. Running jobs
      9. Jobs panel
     10. Utilities
@@ -78,7 +78,7 @@ const state = {
     selection: new Map(),       // key -> { kind, id, show_id?, label }
     cases: new Map(),           // benchmark only: case id -> title, the cases a run would take
     benchmarkModels: new Map(), // benchmark only: "backend|model" -> { backend, model }
-    show: null,                 // the show open in the dialog
+    panel: null,                // the title open in the panel
     activeJobs: 0,
 };
 
@@ -319,39 +319,52 @@ function renderGrid() {
     status.textContent = state.titles.length ? 'No titles match.' : 'This library is empty.';
     grid.innerHTML = '';
     for (const t of titles) grid.append(card(t));
+    paintSelection();
 }
 
 function card(t) {
     const key = selectionKey(t.kind, t.id);
-    const node = el('article', {
-        className: `card ${unreachable(t) ? 'unavailable' : ''} ${state.selection.has(key) ? 'selected' : ''}`,
-    });
+    const node = el('article', { className: `card ${unreachable(t) ? 'unavailable' : ''}` });
     node.dataset.key = key;
+    node.dataset.name = t.name;
+    // Why this card has nothing to select, in the badge's own words. Empty when it has a live tick box.
+    node.dataset.reason = unreachable(t) ? (STATUS_LABEL[t.status] || t.status) : '';
 
     const wrap = el('div', { className: 'poster-wrap' });
     const img = el('img', { className: 'poster', loading: 'lazy', alt: '', src: `${API_BASE}${t.poster}` });
     img.onerror = () => { img.remove(); wrap.prepend(el('div', { className: 'poster-fallback', textContent: t.name })); };
+    // The tick box is the card's only select target, and an unreachable title has nothing to select.
+    const tick = el('button', { type: 'button', className: 'select-box', title: 'Select', disabled: unreachable(t) });
     wrap.append(
         img,
         el('span', { className: `badge ${t.status}`, textContent: badgeText(t) }),
-        el('span', { className: 'select-box', title: 'Select' }),
+        tick,
         el('span', { className: 'kind-tag', textContent: t.kind === 'show' ? 'Series' : 'Movie' }),
     );
-    if (t.kind === 'show') {
-        const open = el('button', { className: 'open-show', textContent: 'Episodes' });
-        open.onclick = e => { e.stopPropagation(); openShow(t); };
-        wrap.append(open);
-    }
     node.append(wrap, el('div', { className: 'card-body' },
         el('div', { className: 'card-title', textContent: t.name, title: t.name }),
         el('div', { className: 'card-meta', textContent: [t.year, t.kind === 'show' && t.total ? `${t.total} episode${t.total === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ') }),
     ));
 
-    node.onclick = () => {
+    tick.onclick = (e) => {
+        e.stopPropagation();          // ticking selects; it never opens the panel
+        toggleSelection({ kind: t.kind, id: t.id, label: t.name });
+    };
+    // Clicking the card itself opens the title's panel, so a click cannot queue work by accident.
+    const openOrHint = () => {
         if (t.status === 'unmapped') return toast(unmappedHint(t.name, t.server_path));
         if (t.status === 'unavailable') return toast(`${t.name} has no file on the server`);
-        toggleSelection({ kind: t.kind, id: t.id, label: t.name });
-        node.classList.toggle('selected', state.selection.has(key));
+        openPanel(t);
+    };
+    node.onclick = openOrHint;
+    // Opening a panel was once a button a keyboard user could reach; the card's click is now the
+    // only way in, so the card carries that gesture too. The tick box stays a control of its own.
+    node.tabIndex = 0;
+    node.onkeydown = (e) => {
+        if (e.target !== node) return;                    // the tick box answers its own Enter and Space
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();                               // Space must not scroll the grid away
+        openOrHint();
     };
     return node;
 }
@@ -742,11 +755,46 @@ function renderCandidates(candidates) {
 // 6. Selection ─────────────────────────────────────────────────
 function selectionKey(kind, id) { return `${kind}:${id}`; }
 
-function toggleSelection(item, on) {
+function setSelection(item, on) {
     const key = selectionKey(item.kind, item.id);
-    const select = on ?? !state.selection.has(key);
-    if (select) state.selection.set(key, item); else state.selection.delete(key);
+    if (on) state.selection.set(key, item); else state.selection.delete(key);
+}
+
+function toggleSelection(item, on) {
+    setSelection(item, on ?? !state.selection.has(selectionKey(item.kind, item.id)));
+    paintSelection();
     updateRunButton();
+}
+
+// One control that stands for many titles: a season checkbox changes every reachable episode of
+// its season. They are set together, so the grid and the toolbar answer once, not once each.
+function selectMany(items, on) {
+    for (const item of items) setSelection(item, on);
+    paintSelection();
+    updateRunButton();
+}
+
+// Every card's selected border and tick box state, read back from the selection. A show card is
+// marked when the show itself is selected or any one episode of it is. The tick box's own words
+// come from the same pass, so it never offers a gesture the card does not have.
+function paintSelection() {
+    const episodeShows = new Set([...state.selection.values()]
+        .filter(i => i.kind === 'episode').map(i => selectionKey('show', i.show_id)));
+    for (const node of document.querySelectorAll('.card')) {
+        const key = node.dataset.key;
+        const on = state.selection.has(key) || episodeShows.has(key);
+        const reason = node.dataset.reason;
+        const tick = node.querySelector('.select-box');
+        node.classList.toggle('selected', on);
+        tick.setAttribute('aria-pressed', on ? 'true' : 'false');
+        if (reason) {
+            tick.setAttribute('aria-label', `${node.dataset.name}: ${reason}`);
+            tick.title = `${reason}: nothing to select`;
+            continue;
+        }
+        tick.setAttribute('aria-label', `${on ? 'Deselect' : 'Select'} ${node.dataset.name}`);
+        tick.title = on ? 'Deselect' : 'Select';
+    }
 }
 
 function updateRunButton() {
@@ -770,46 +818,85 @@ function updateRunButton() {
 
 function clearSelection() {
     state.selection.clear();
-    for (const c of document.querySelectorAll('.card.selected')) c.classList.remove('selected');
+    paintSelection();
     updateRunButton();
 }
 
-// 7. Show dialog ───────────────────────────────────────────────
-async function openShow(t) {
-    state.show = t;
+// 7. Title panel ───────────────────────────────────────────────
+// One panel for both kinds of title: clicking a card opens it. A show's panel is today's episodes
+// dialog; a movie's panel says only what the grid already knows, because its subtitle list is
+// ticket #80. Opening a movie's panel asks the media server nothing.
+async function openPanel(t) {
+    state.panel = t;
+    renderPanelHead(t);
+    const whole = $('panel-all');
+    const panelBody = $('panel-body');
+    $('panel-all-row').hidden = t.kind !== 'show';
+    if (t.kind !== 'show') {
+        whole.checked = false;
+        whole.disabled = true;                 // a movie is selected from its card's tick box
+        panelBody.innerHTML = '';
+        panelBody.hidden = true;
+        $('panel-dialog').showModal();
+        return;
+    }
     t.seasons = null;                          // never redraw rows from an earlier load
-    $('show-title').textContent = t.year ? `${t.name} (${t.year})` : t.name;
-    $('show-poster').src = `${API_BASE}${t.poster}`;
-    $('show-summary').textContent = `${state.lang} subtitles: ${t.done ?? 0} of ${t.total ?? 0} episodes`;
-    $('show-seasons').innerHTML = '<p class="muted">Loading episodes…</p>';
-    const whole = $('show-all');
+    panelBody.hidden = false;
+    panelBody.innerHTML = '<p class="muted">Loading episodes…</p>';
     whole.checked = state.selection.has(selectionKey('show', t.id));
     whole.disabled = true;                     // until the episodes say whether any is reachable
     whole.onchange = () => {
         toggleSelection({ kind: 'show', id: t.id, label: t.name }, whole.checked);
         if (whole.checked) clearEpisodesOf(t.id);
-        if (state.show.seasons) renderSeasons(state.show.seasons);   // keep the load error visible
-        syncCard(t);
+        if (t.seasons) renderSeasons(t.seasons);   // keep the load error visible
     };
-    $('show-dialog').showModal();
+    $('panel-dialog').showModal();
     try {
         const body = await api(`/library/${state.server}/shows/${encodeURIComponent(t.id)}?lang=${encodeURIComponent(state.lang)}`);
-        if (state.show !== t) return;            // another show was opened meanwhile
-        state.show.seasons = body.seasons;
-        renderSeasons(body.seasons);
+        if (state.panel !== t) return;           // another title was opened meanwhile
+        t.seasons = body.seasons;
+        renderSeasons(t.seasons);
     } catch (e) {
-        if (state.show !== t) return;
+        if (state.panel !== t) return;
         whole.disabled = !whole.checked;         // still lets a ticked show be unticked
-        $('show-seasons').innerHTML = '';
-        $('show-seasons').append(el('p', { className: 'muted', textContent: `Could not load episodes: ${e.message}` }));
+        panelBody.innerHTML = '';
+        panelBody.append(el('p', { className: 'muted', textContent: `Could not load episodes: ${e.message}` }));
     }
 }
 
-async function reloadShowEpisodes() {
-    const show = state.show;
+function renderPanelHead(t) {
+    $('panel-title').textContent = t.year ? `${t.name} (${t.year})` : t.name;
+    $('panel-poster').src = `${API_BASE}${t.poster}`;
+    const summary = $('panel-summary');
+    summary.innerHTML = '';
+    if (t.kind === 'show') {
+        summary.textContent = `${state.lang} subtitles: ${t.done ?? 0} of ${t.total ?? 0} episodes`;
+        return;
+    }
+    // A movie's panel names the title with its badge and, when it has one, its convertible mark.
+    summary.append(el('span', { className: `badge pill ${t.status}`, textContent: STATUS_LABEL[t.status] || t.status }));
+    if (t.convert_source) {
+        summary.append(' · a ', el('code', { textContent: `.${t.convert_source}.srt` }), ' subtitle sits beside it');
+    }
+}
+
+// A finished job changes the badge and the convertible mark a panel names, so an open panel
+// cannot keep the answer it read before the job. It re-reads them from the entry the grid just
+// reloaded, and a show re-reads its rows as it did before.
+function refreshOpenPanel() {
+    const opened = state.panel;
+    if (!opened || !$('panel-dialog').open) return;
+    const fresh = state.titles.find(t => t.kind === opened.kind && t.id === opened.id);
+    if (!fresh) return;                            // the title left the grid: keep what was read
+    renderPanelHead(fresh);
+    if (opened.kind === 'show') reloadPanelEpisodes();
+}
+
+async function reloadPanelEpisodes() {
+    const show = state.panel;
     try {
         const body = await api(`/library/${state.server}/shows/${encodeURIComponent(show.id)}?lang=${encodeURIComponent(state.lang)}`);
-        if (state.show !== show) return;         // the dialog moved on to another show
+        if (state.panel !== show) return;        // the panel moved on to another title
         show.seasons = body.seasons;
         renderSeasons(body.seasons);
     } catch { /* keep the old rows */ }
@@ -820,11 +907,11 @@ function clearEpisodesOf(showId) {
 }
 
 function renderSeasons(seasons) {
-    const box = $('show-seasons');
-    const show = state.show;
+    const box = $('panel-body');
+    const show = state.panel;
     const wholeShow = state.selection.has(selectionKey('show', show.id));
     const anyReachable = seasons.some(s => s.episodes.some(e => !unreachable(e)));
-    $('show-all').disabled = !anyReachable;
+    $('panel-all').disabled = !anyReachable;
     box.innerHTML = '';
     for (const s of seasons) {
         const available = s.episodes.filter(e => !unreachable(e));
@@ -833,7 +920,7 @@ function renderSeasons(seasons) {
         seasonBox.checked = available.length > 0 && picked.length === available.length;
         seasonBox.indeterminate = picked.length > 0 && picked.length < available.length;
         seasonBox.onchange = () => {
-            for (const e of available) toggleSelection(episodeItem(show, s, e), seasonBox.checked);
+            selectMany(available.map(e => episodeItem(show, s, e)), seasonBox.checked);
             renderSeasons(seasons);
         };
         const section = el('section', { className: 'season' },
@@ -854,18 +941,11 @@ function renderSeasons(seasons) {
         }
         box.append(section);
     }
-    syncCard(show);
 }
 
 function episodeItem(show, season, e) {
     return { kind: 'episode', id: e.id, show_id: show.id,
              label: `${show.name} S${String(season.season).padStart(2, '0')}E${String(e.number).padStart(2, '0')}` };
-}
-
-function syncCard(t) {
-    const node = document.querySelector(`.card[data-key="${CSS.escape(selectionKey('show', t.id))}"]`);
-    const anyEpisode = [...state.selection.values()].some(i => i.kind === 'episode' && i.show_id === t.id);
-    if (node) node.classList.toggle('selected', state.selection.has(selectionKey('show', t.id)) || anyEpisode);
 }
 
 // 8. Running jobs ──────────────────────────────────────────────
@@ -909,8 +989,7 @@ async function refreshJobs() {
         if (state.op === 'benchmark') {
             loadRuns();                                      // ... with paragraphs to read
         } else {
-            loadLibrary();                                   // ... so badges changed
-            if ($('show-dialog').open && state.show) reloadShowEpisodes();
+            loadLibrary().then(refreshOpenPanel);   // ... so badges changed, and an open panel says the same
         }
     }
     state.activeJobs = active;
@@ -994,7 +1073,7 @@ async function init() {
     $('run').onclick = runSelected;
     $('clear-selection').onclick = clearSelection;
     $('reload').onclick = () => loadLibrary(true);
-    $('show-apply').onclick = () => $('show-dialog').close();
+    $('panel-apply').onclick = () => $('panel-dialog').close();
     $('check-references').onclick = checkReferences;
     $('run-benchmark').onclick = runBenchmark;
     $('run-done').onclick = () => $('run-dialog').close();
