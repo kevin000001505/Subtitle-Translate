@@ -367,9 +367,12 @@ function unmappedHint(name, serverPath) {
 // 5a. Title subtitle rows ───────────────────────────────────
 // What one subtitle of a title says in its panel: the file, the naming this service read its
 // language off, and what that naming says about the language. The words are the Benchmark tab's
-// own (NAMING_NOTE), so a `.zho.srt` reads the same in both tabs. A file Jellyfin listed beside
-// the video that is no naming of it at all is still listed, by its filename alone.
-const NO_NAMING_OF_THIS_TITLE = 'not named after this title';
+// own (NAMING_NOTE), so a `.zho.srt` reads the same in both tabs.
+//
+// A file Jellyfin listed that carries no naming of this title is still listed, by its filename:
+// an `.ass` beside the video, a subtitle under `Subs/`, and `Arrival.srt` - the video's own name
+// with no language in it. Leaving any of them out would read as a title that has no such file.
+const NO_NAMING_OF_THIS_TITLE = 'no naming of this title';
 
 function subtitleRow(s) {
     // The backend path is the row's title, not its text: a panel wants the file name, and the

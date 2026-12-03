@@ -2004,10 +2004,11 @@ def _sidecar_entry(video_path: str | None, path: str) -> dict:
     """One listed sidecar (GLOSSARY), as a title's panel lists it.
 
     filename is what the row shows and path is the full backend path behind it, for the row that
-    needs to show where a mount or a path map went wrong. naming is None for a file that is not a
-    naming of this video at all - an `.ass` beside it, a file in a `Subs/` folder - and for an item
-    whose video path no path map reaches, which has no video name to read a naming off. Such an
-    entry is still listed, by its filename alone.
+    needs to show where a mount or a path map went wrong. naming is None where there is no naming
+    to show: a file that is not a naming of this video at all - an `.ass` beside it, a subtitle in
+    a `Subs/` folder - a `<video>.srt`, which is named after the video and names no language, and
+    an item whose video path no path map reaches, which has no video name to read a naming off.
+    Such an entry is still listed, by its filename alone.
     """
     naming = sidecar_spelling(video_path, path) if video_path else None
     status, langs = _naming_reading(naming)
