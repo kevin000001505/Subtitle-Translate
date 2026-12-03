@@ -1148,7 +1148,9 @@ async function init() {
     $('run-benchmark').onclick = runBenchmark;
     $('run-done').onclick = () => $('run-dialog').close();
     $('jobs-toggle').onclick = () => $('jobs-panel').classList.toggle('collapsed');
-    $('jobs-clear').onclick = async () => { await api('/jobs/finished', { method: 'DELETE' }); refreshJobs(); };
+    // Clearing the finished jobs drops the evidence an open panel marked a file on (#83), so the
+    // panel re-reads it the way it does when a job finishes.
+    $('jobs-clear').onclick = async () => { await api('/jobs/finished', { method: 'DELETE' }); refreshJobs(); loadLibrary().then(refreshOpenPanel); };
     setOp('translate');
 
     loadModels();
