@@ -327,6 +327,8 @@ function card(t) {
     const node = el('article', { className: `card ${unreachable(t) ? 'unavailable' : ''}` });
     node.dataset.key = key;
     node.dataset.name = t.name;
+    // Why this card has nothing to select, in the badge's own words. Empty when it has a live tick box.
+    node.dataset.reason = unreachable(t) ? (STATUS_LABEL[t.status] || t.status) : '';
 
     const wrap = el('div', { className: 'poster-wrap' });
     const img = el('img', { className: 'poster', loading: 'lazy', alt: '', src: `${API_BASE}${t.poster}` });
@@ -349,10 +351,20 @@ function card(t) {
         toggleSelection({ kind: t.kind, id: t.id, label: t.name });
     };
     // Clicking the card itself opens the title's panel, so a click cannot queue work by accident.
-    node.onclick = () => {
+    const openOrHint = () => {
         if (t.status === 'unmapped') return toast(unmappedHint(t.name, t.server_path));
         if (t.status === 'unavailable') return toast(`${t.name} has no file on the server`);
         openPanel(t);
+    };
+    node.onclick = openOrHint;
+    // Opening a panel was once a button a keyboard user could reach; the card's click is now the
+    // only way in, so the card carries that gesture too. The tick box stays a control of its own.
+    node.tabIndex = 0;
+    node.onkeydown = (e) => {
+        if (e.target !== node) return;                    // the tick box answers its own Enter and Space
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();                               // Space must not scroll the grid away
+        openOrHint();
     };
     return node;
 }
@@ -743,25 +755,45 @@ function renderCandidates(candidates) {
 // 6. Selection ─────────────────────────────────────────────────
 function selectionKey(kind, id) { return `${kind}:${id}`; }
 
-function toggleSelection(item, on) {
+function setSelection(item, on) {
     const key = selectionKey(item.kind, item.id);
-    const select = on ?? !state.selection.has(key);
-    if (select) state.selection.set(key, item); else state.selection.delete(key);
+    if (on) state.selection.set(key, item); else state.selection.delete(key);
+}
+
+function toggleSelection(item, on) {
+    setSelection(item, on ?? !state.selection.has(selectionKey(item.kind, item.id)));
+    paintSelection();
+    updateRunButton();
+}
+
+// One control that stands for many titles: a season checkbox changes every reachable episode of
+// its season. They are set together, so the grid and the toolbar answer once, not once each.
+function selectMany(items, on) {
+    for (const item of items) setSelection(item, on);
     paintSelection();
     updateRunButton();
 }
 
 // Every card's selected border and tick box state, read back from the selection. A show card is
-// marked when the show itself is selected or any one episode of it is.
+// marked when the show itself is selected or any one episode of it is. The tick box's own words
+// come from the same pass, so it never offers a gesture the card does not have.
 function paintSelection() {
-    const episodeShows = new Set([...state.selection.values()].filter(i => i.kind === 'episode').map(i => selectionKey('show', i.show_id)));
+    const episodeShows = new Set([...state.selection.values()]
+        .filter(i => i.kind === 'episode').map(i => selectionKey('show', i.show_id)));
     for (const node of document.querySelectorAll('.card')) {
         const key = node.dataset.key;
         const on = state.selection.has(key) || episodeShows.has(key);
+        const reason = node.dataset.reason;
         const tick = node.querySelector('.select-box');
         node.classList.toggle('selected', on);
         tick.setAttribute('aria-pressed', on ? 'true' : 'false');
+        if (reason) {
+            tick.setAttribute('aria-label', `${node.dataset.name}: ${reason}`);
+            tick.title = `${reason}: nothing to select`;
+            continue;
+        }
         tick.setAttribute('aria-label', `${on ? 'Deselect' : 'Select'} ${node.dataset.name}`);
+        tick.title = on ? 'Deselect' : 'Select';
     }
 }
 
@@ -848,6 +880,18 @@ function renderPanelHead(t) {
     }
 }
 
+// A finished job changes the badge and the convertible mark a panel names, so an open panel
+// cannot keep the answer it read before the job. It re-reads them from the entry the grid just
+// reloaded, and a show re-reads its rows as it did before.
+function refreshOpenPanel() {
+    const opened = state.panel;
+    if (!opened || !$('panel-dialog').open) return;
+    const fresh = state.titles.find(t => t.kind === opened.kind && t.id === opened.id);
+    if (!fresh) return;                            // the title left the grid: keep what was read
+    renderPanelHead(fresh);
+    if (opened.kind === 'show') reloadPanelEpisodes();
+}
+
 async function reloadPanelEpisodes() {
     const show = state.panel;
     try {
@@ -876,7 +920,7 @@ function renderSeasons(seasons) {
         seasonBox.checked = available.length > 0 && picked.length === available.length;
         seasonBox.indeterminate = picked.length > 0 && picked.length < available.length;
         seasonBox.onchange = () => {
-            for (const e of available) toggleSelection(episodeItem(show, s, e), seasonBox.checked);
+            selectMany(available.map(e => episodeItem(show, s, e)), seasonBox.checked);
             renderSeasons(seasons);
         };
         const section = el('section', { className: 'season' },
@@ -945,8 +989,7 @@ async function refreshJobs() {
         if (state.op === 'benchmark') {
             loadRuns();                                      // ... with paragraphs to read
         } else {
-            loadLibrary();                                   // ... so badges changed
-            if ($('panel-dialog').open && state.panel?.kind === 'show') reloadPanelEpisodes();
+            loadLibrary().then(refreshOpenPanel);   // ... so badges changed, and an open panel says the same
         }
     }
     state.activeJobs = active;
