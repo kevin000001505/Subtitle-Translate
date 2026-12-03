@@ -386,24 +386,32 @@ function unmappedHint(name, serverPath) {
 // an `.ass` beside the video, a subtitle under `Subs/`, and `Arrival.srt` - the video's own name
 // with no language in it. Leaving any of them out would read as a title that has no such file.
 //
-// No call site yet, and that is deliberate: the panel these rows drop into is #79's card click,
-// and #77 says a movie's subtitle list sits in that panel, not on a grid card. Wiring them is the
-// merge's remaining line, with the panel's own sentence that it lists more than the badge counts.
+// The rows drop into a movie's panel (openPanel → renderMovieSubtitles), and that panel redraws
+// them from the grid's own entries when a job for the title finishes (refreshOpenPanel), so an open
+// panel never keeps a list the grid has already replaced. A movie's panel asks the media server
+// nothing: the library page already carried these entries.
+//
+// One row can be a file the backend marked as awaiting the media server's scan (#83): the sidecar
+// a finished translate or convert job wrote, which Jellyfin has not listed yet. The naming and the
+// language read exactly as any other row's - it is the same file - and this mark is the only
+// difference, so a panel and the badge beside it cannot disagree about the file.
 const NO_NAMING_OF_THIS_TITLE = 'no naming of this title';
+const AWAITING_SCAN_NOTE = 'waiting for the media server to scan it';
 
 function subtitleRow(s) {
     // The backend path is the row's title, not its text: a panel wants the file name, and the
     // full path only when a mount or a path map looks wrong.
     const row = el('div', { className: `subtitle-row ${s.status}`, title: s.path });
     row.append(el('span', { className: 'subtitle-name', textContent: s.filename }));
-    if (!s.naming) {
+    if (s.naming) {
+        row.append(el('code', { className: 'subtitle-naming', textContent: s.naming }));
+        if (s.langs.length) row.append(el('span', { className: 'subtitle-langs', textContent: s.langs.join(' / ') }));
+        const note = NAMING_NOTE[s.status];
+        if (note) row.append(el('span', { className: `chip-warn ${s.status}`, textContent: note }));
+    } else {
         row.append(el('span', { className: 'chip-warn unrecognised', textContent: NO_NAMING_OF_THIS_TITLE }));
-        return row;
     }
-    row.append(el('code', { className: 'subtitle-naming', textContent: s.naming }));
-    if (s.langs.length) row.append(el('span', { className: 'subtitle-langs', textContent: s.langs.join(' / ') }));
-    const note = NAMING_NOTE[s.status];
-    if (note) row.append(el('span', { className: `chip-warn ${s.status}`, textContent: note }));
+    if (s.awaiting_scan) row.append(el('span', { className: 'chip-warn awaiting', textContent: AWAITING_SCAN_NOTE }));
     return row;
 }
 
@@ -863,8 +871,8 @@ function clearSelection() {
 
 // 7. Title panel ───────────────────────────────────────────────
 // One panel for both kinds of title: clicking a card opens it. A show's panel is today's episodes
-// dialog; a movie's panel says only what the grid already knows, because its subtitle list is
-// ticket #80. Opening a movie's panel asks the media server nothing.
+// dialog; a movie's panel lists the subtitle files its library entry already carries. Opening a
+// movie's panel asks the media server nothing.
 async function openPanel(t) {
     state.panel = t;
     renderPanelHead(t);
@@ -874,8 +882,7 @@ async function openPanel(t) {
     if (t.kind !== 'show') {
         whole.checked = false;
         whole.disabled = true;                 // a movie is selected from its card's tick box
-        panelBody.innerHTML = '';
-        panelBody.hidden = true;
+        renderMovieSubtitles(t);
         $('panel-dialog').showModal();
         return;
     }
@@ -919,9 +926,25 @@ function renderPanelHead(t) {
     }
 }
 
-// A finished job changes the badge and the convertible mark a panel names, so an open panel
-// cannot keep the answer it read before the job. It re-reads them from the entry the grid just
-// reloaded, and a show re-reads its rows as it did before.
+// A movie's panel body: its subtitle rows, and the sentence that says what the list holds. The
+// entries are already on the grid card, so this draws what the library page answered and sends no
+// request of its own.
+function renderMovieSubtitles(t) {
+    const box = $('panel-body');
+    box.hidden = false;
+    box.innerHTML = '';
+    box.append(el('p', { className: 'muted', textContent: subtitlePanelNote() }));
+    const subtitles = t.subtitles || [];
+    if (!subtitles.length) {
+        box.append(el('p', { className: 'muted', textContent: 'The media server listed no subtitle file beside it.' }));
+        return;
+    }
+    box.append(subtitleRows(subtitles));
+}
+
+// A finished job changes the badge, the convertible mark and the subtitle list a panel names, so an
+// open panel cannot keep the answer it read before the job. It re-reads them from the entry the
+// grid just reloaded, and a show re-reads its rows as it did before.
 function refreshOpenPanel() {
     const opened = state.panel;
     if (!opened || !$('panel-dialog').open) return;
@@ -929,6 +952,14 @@ function refreshOpenPanel() {
     if (!fresh) return;                            // the title left the grid: keep what was read
     renderPanelHead(fresh);
     if (opened.kind === 'show') reloadPanelEpisodes();
+    else renderMovieSubtitles(fresh);              // the awaiting entry appears here, without a reload
+}
+
+// What the panel says its list is, because a title whose only Chinese file has a naming no alias
+// knows still badges missing: the list is every subtitle the server reported, and the badge counts
+// only the one file this service writes for the language the toolbar names.
+function subtitlePanelNote() {
+    return `Every subtitle the media server listed beside this title - the badge counts only its .${state.lang}.srt`;
 }
 
 async function reloadPanelEpisodes() {

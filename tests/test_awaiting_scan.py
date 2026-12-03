@@ -105,3 +105,81 @@ def test_a_sidecar_the_server_has_listed_carries_no_awaiting_mark(library):
          ["zh-TW"]),
     ]
     assert awaiting(library) == []
+
+
+def test_clearing_finished_jobs_drops_the_awaiting_entry(library):
+    """Criterion 4: the operator clears the finished jobs (DELETE /jobs/finished), and the queue
+    holds no record of a job that wrote this title's sidecar. The entry goes with that record, and
+    the badge goes with it: the panel and the card both fall back to the server's own listing, and
+    Jellyfin has listed no `Arrival.zh-TW.srt`. The file reappears in the panel when the server
+    lists it, and not before."""
+    finished_job(library, "translate")
+
+    library.client.delete("/jobs/finished")
+
+    assert panel(library) == [
+        ("Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt", "matched", ["en"]),
+    ]
+    assert awaiting(library) == []
+    assert statuses(library)["Arrival"][0] == "missing"
+
+
+def test_a_job_that_wrote_nothing_names_no_file(library):
+    """Criterion 5: a translate job that failed saved no sidecar, and a convert job that failed
+    wrote nothing either - a job that merely left the active set is no evidence of a file. The
+    panel names only the sidecar the server listed, carries no mark, and the badge stays missing,
+    so a queue full of failures never leaves a title looking translated."""
+    finished_job(library, "translate", status="failed")
+    finished_job(library, "convert", status="failed")
+
+    assert panel(library) == [
+        ("Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt", "matched", ["en"]),
+    ]
+    assert awaiting(library) == []
+    assert statuses(library)["Arrival"][0] == "missing"
+
+
+def test_a_finished_sync_job_names_no_file(library):
+    """Criterion 5: a sync job rewrites the sidecar that was already there, so it produced no file
+    for the panel to name - the same rule that keeps such a job's badge from answering done. The
+    queue holds the finished job, and the panel still lists only what the server listed."""
+    finished_job(library, "sync")
+
+    assert panel(library) == [
+        ("Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt", "matched", ["en"]),
+    ]
+    assert awaiting(library) == []
+    assert statuses(library)["Arrival"][0] == "missing"
+
+
+def test_a_job_that_has_not_finished_names_no_file_yet(library):
+    """The panel names a file a job wrote, not a file a job means to write: this job is running,
+    so nothing sits waiting for the scan. The badge answers running, as it always has, and the
+    panel holds only the sidecar the server listed."""
+    job, _ = jobs.add(main.DB_FILE, op="translate", video_path=str(library.movie / "Arrival.mkv"),
+                      target_lang="zh-TW", title="Arrival", server="jellyfin", item_id="m1")
+    jobs.update(main.DB_FILE, job["id"], status="running")
+
+    assert panel(library) == [
+        ("Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt", "matched", ["en"]),
+    ]
+    assert awaiting(library) == []
+    assert statuses(library)["Arrival"][0] == "running"
+
+
+def test_the_awaiting_entry_names_the_language_the_job_ran_for(library):
+    """Criterion 6: this job ran for `ja`, so the file it wrote is `Arrival.ja.srt`, and only the
+    page that asked for `ja` names it - matched for ja, and marked as awaiting the scan. The
+    `zh-TW` page lists no such file, because no job wrote one: an entry is a fact about the job's
+    language, while the rest of the list is a fact about the folder."""
+    finished_job(library, "translate", lang="ja")
+
+    assert panel(library) == [
+        ("Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt", "matched", ["en"]),
+    ]
+    assert awaiting(library) == []
+    assert panel(library, lang="ja") == [
+        ("Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt", "matched", ["en"]),
+        ("Arrival.ja.srt", backend_path(library, f"{ARRIVAL}.ja.srt"), ".ja.srt", "matched", ["ja"]),
+    ]
+    assert awaiting(library, lang="ja") == ["Arrival.ja.srt"]

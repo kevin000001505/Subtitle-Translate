@@ -1985,7 +1985,7 @@ def _convertible_rollup(spellings, lang) -> int | None:
     return len([spelling for spelling in spellings if spelling])
 
 
-def _sidecar_entry(video_path: str | None, path: str, awaiting_scan: bool = False) -> dict:
+def _sidecar_entry(video_path: str | None, path: str, *, awaiting_scan: bool) -> dict:
     """One subtitle file (GLOSSARY: Listed sidecar), as a title's panel lists it.
 
     filename is what the row shows and path is the full backend path behind it, for the row that

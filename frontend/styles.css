@@ -144,7 +144,8 @@ main { padding: 20px 24px; }
 /* ── Title subtitle rows ────────────────────────────────── */
 /* The rows a title's panel lists its subtitles in. The naming shows as code, and the two marks a
    naming can carry reuse the Benchmark tab's own classes, so a `.zho.srt` and a naming no alias
-   knows look the same in both tabs. */
+   knows look the same in both tabs. A third mark, down with the chips, is the panel's own: the
+   file a finished job wrote that the media server has not listed yet. */
 .subtitle-rows { display: flex; flex-direction: column; }
 .subtitle-row { display: flex; align-items: center; gap: 10px; padding: 6px 4px; font-size: .9rem; }
 .subtitle-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -262,6 +263,14 @@ main { padding: 20px 24px; }
 .chip-warn.unrecognised {
     background: rgba(239, 68, 68, 0.16);
     color: var(--failed);
+}
+
+/* The panel's mark on the sidecar a finished job wrote and the media server has not listed yet
+   (#83). Its own colour, because it says what no naming mark can: the file is there, and the
+   server has not scanned it. */
+.chip-warn.awaiting {
+    background: rgba(56, 189, 248, 0.16);
+    color: var(--running);
 }
 
 /* The Benchmark tab's own run control, under the test cases, and the list of runs
