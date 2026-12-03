@@ -2330,9 +2330,10 @@ async def library_endpoint(server_name: str, lang: LangCode = DEFAULT_TARGET_LAN
         if title.kind == "movie":
             entry["status"] = next(badges)
             entry["convert_source"] = next(spellings)
-            # Only a movie's entry carries the list its panel draws. A show's panel lists episodes,
-            # not subtitles, and each episode row answers its badge from the same job queue record
-            # the awaiting scan mark reads, so an episode has no list to mark. (#83)
+            # Only a movie's entry carries the list its panel draws. A show's panel lists its
+            # episodes, and each episode row answers its badge from the same job queue record the
+            # awaiting scan mark reads; the ticket that gives an episode its own subtitle list is
+            # the one that marks it. (#83, #84)
             entry["subtitles"] = _subtitle_entries(title, lang, targets)
             if entry["status"] == "unmapped":
                 entry["server_path"] = title.server_path

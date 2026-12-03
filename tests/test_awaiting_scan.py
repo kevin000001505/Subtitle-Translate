@@ -11,8 +11,9 @@ the server has not rescanned. No test writes a file under the fixture's media fo
 record and the server's listing are the whole evidence, as they are for a badge.
 
 A movie's panel is the panel that lists subtitles (#80), so every test here reads a movie card. A
-show's panel lists its episodes instead, and each episode row answers its badge from the same
-queue record, which is where the mark already shows up for a title with no list of its own.
+show's panel lists its episodes instead, and each episode row already answers its badge from that
+same queue record; the ticket that gives an episode its own subtitle list is the one that marks it
+(#84).
 
 What the panel draws - the row that carries the awaiting scan mark, and an open panel that redraws
 when a job for its title finishes - has no automated seam in this repo and is covered by QA, as
