@@ -79,10 +79,21 @@ _Avoid_: subtitle list, subtitle files, sidecar list (the API's field for these 
 What an episode's row on a show page says about what that episode holds: how many of its **subtitle
 entries** it has, and the languages their namings can name. It is not a **badge**: a badge names the
 page's chosen language and this names the files, so one row can read `missing` and still name two
-Chinese languages. A row whose badge is `unmapped` carries no mark at all: no path map rule reaches
-that episode's folder, so nothing the page read says what it holds, and the badge already names the
-path this app cannot reach.
+Chinese languages. A row whose badge is `unmapped` carries no mark: no path map rule reaches that
+episode's file, so nothing the page read says what that file holds. Its **title panel** names the path
+and the setting instead, and lists whatever **subtitle entries** the media server did report for that
+episode — an **embedded track** needs no path map rule, so a row with no mark can still hold tracks.
 _Avoid_: compact mark, subtitle count, subtitle badge
+
+**Title panel**:
+What one click on one library card opens: that title's **badge**, its **subtitle entries** — every
+**listed sidecar** first, then every **embedded track** — and, for a title this service cannot reach,
+why: the path the media server reported, or that it reported no path at all, and the path map variable a
+rule would have to cover. The panel is where an operator reads those words and copies the path out of
+them; a toast flashes for four seconds and cannot be copied from, so it explains no title. Reading a
+reason is not selecting a title: an unreachable title's panel explains it with every checkbox in it
+disabled.
+_Avoid_: modal, subtitle dialog, details view
 
 **Paragraph**:
 A run of subtitle cues with no pause longer than `PARAGRAPH_GAP_MS` between them: one exchange of dialogue. A translate job sends one request per paragraph, so a conversation is translated whole. Only a paragraph longer than `PARAGRAPH_MAX_CHARS` is cut, at its longest pause; the code calls each request's cues a chunk.

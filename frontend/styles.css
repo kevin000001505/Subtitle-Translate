@@ -150,6 +150,21 @@ main { padding: 20px 24px; }
 .subtitle-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .subtitle-naming { padding: 1px 5px; border-radius: 4px; background: rgba(255, 255, 255, 0.08); }
 .subtitle-langs { font-size: .8rem; color: var(--muted); }
+/* Which of the two kinds a row is (#81, #85): only a file beside the video is something this app can
+   overwrite, so a panel that lists both has to say which row is which. */
+.subtitle-kind { font-size: .74rem; color: var(--muted); white-space: nowrap; }
+.subtitle-row.embedded .subtitle-name { font-style: italic; }
+.subtitle-track-title { font-size: .74rem; color: var(--muted); }   /* text whoever made the file typed; it names no language */
+
+/* A panel's own explanation of a title this app cannot reach (#85). Where the card used to flash a
+   toast - gone in four seconds, and impossible to copy out of - the panel holds the same words as
+   ordinary text: it stays until the operator closes it, and the path sits in its own element, so an
+   operator can select the path alone and paste it into .env. */
+.panel-why p { margin: 6px 0; font-size: .9rem; }
+.panel-path code { display: block; padding: 6px 8px; border-radius: 6px; background: var(--panel-2);
+    font-size: .85rem; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
+.panel-subtitle-count { margin: 12px 0 2px; font-size: .85rem; color: var(--muted); }
+.panel-note { margin: 10px 0 0; font-size: .8rem; color: var(--muted); }
 
 /* ── Dialogs: the title panel and a benchmark run share this shell ─── */
 .sheet {
