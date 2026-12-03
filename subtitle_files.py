@@ -155,23 +155,26 @@ def sidecar_script(spelling: str | None) -> str | None:
     return SIDECAR_SCRIPTS.get(langs[0])
 
 
-# What a subtitle's name can say, for a page that only shows it. The Benchmark tab's pair sides
-# already carry these same three words, so an operator reads one language in one vocabulary.
+# What a subtitle's name can say, for a page that only shows it (GLOSSARY: Subtitle reading). The
+# Benchmark tab's pair sides report these same three words out of these same constants, so an
+# operator reads one language in one vocabulary.
 NAMING_MATCHED = "matched"
 NAMING_AMBIGUOUS = "ambiguous"
 NAMING_UNRECOGNISED = "unrecognised"
 
-# The mark a translate job puts in the name of the subtitle it wrote, when the subtitle it
-# translated named no language of its own: `Movie(AI).zh-TW.srt`.
+# The mark a translate job puts in the name of the subtitle it wrote: `Movie(AI).zh-TW.srt` when
+# the subtitle it translated named no language, `Movie.cht(AI).ja.srt` when it named one. It sits
+# between the video's name and the language the job wrote, so a name carries it either as its own
+# part or glued onto the end of the part before that language.
 SUBTITLE_AI_MARK = "(AI)"
+_AI_MARK_LOWER = SUBTITLE_AI_MARK.lower()      # a name spells the mark any way
 
-# The subtitle formats a translate job reads a source subtitle from, as their files spell them.
-# A naming that puts one of these before its language is the name this service writes for the
-# translation of that file - `Movie.ass.ja.srt` is the Japanese of `Movie.ass` - so the part
-# before the language says which format the translation was made from, which is what an AI mark
-# claims. `forced`, `hi` and `sdh`, which Bazarr writes beside a language, name no format at all
-# and stay markers.
-SUBTITLE_SOURCE_FORMATS = frozenset(("ass", "ssa", "vtt"))
+# The one subtitle format a naming can put where this service writes `<source>.<lang>.srt`: the
+# name it writes for the translation of a subtitle held in that format, so `Movie.ass.ja.srt` is
+# the Japanese of `Movie.ass` and the part before the language says what the translation was made
+# from. `forced`, `hi` and `sdh`, which Bazarr writes beside a language, name no format at all and
+# stay a naming marker.
+SUBTITLE_SOURCE_FORMATS = frozenset(("ass",))
 
 
 @dataclass(frozen=True)
@@ -180,12 +183,15 @@ class SubtitleReading:
 
     naming is the naming as this file spells it, `.cht.srt`, or None when the path is not a
     naming of this video at all.
-    status is one of NAMING_MATCHED / NAMING_AMBIGUOUS / NAMING_UNRECOGNISED.
+    status is one of NAMING_MATCHED / NAMING_AMBIGUOUS / NAMING_UNRECOGNISED; a page names this
+    field `naming_status`, because `status` names the badge.
     langs holds one code when the name says which language it is, two when it can only say
     "Chinese", and none when nothing here recognises it.
-    marker is whatever the name carries beside its language - Bazarr writes `forced`, `hi` and
-    `sdh` - shown as free text and never resolved to a language.
-    ai is true when the name is one of the shapes this service writes for its own translation.
+    marker is what the naming carries beside its language - Bazarr writes `forced`, `hi` and
+    `sdh`, and a format this service translates out of - shown as the free text it is and never
+    resolved to a language.
+    ai is true when the name is one of the shapes this service writes for its own translation:
+    it carries the AI mark, or it is `<format>.<lang>.srt`.
     A hand-made file named the same way carries it too: the reading is the shape, and the page
     claims no more than the name says.
     """
@@ -203,35 +209,44 @@ def _status_of(langs: tuple[str, ...]) -> str:
     return NAMING_MATCHED if len(langs) == 1 else NAMING_AMBIGUOUS
 
 
-def _written_translation_lang(video_path: str, sidecar_path: str, spelling: str | None) -> str | None:
-    """The part of this name that says which language the file is, when the name is one this
-    service writes for a translation of its own:
+def _naming_parts(video_path: str, sidecar_path: str,
+                  spelling: str | None) -> tuple[tuple[str, ...], bool]:
+    """This sidecar's naming as its parts, and whether the name carries this service's own AI mark.
 
-    - `Movie(AI).zh-TW.srt`, written when the subtitle it translated named no language. That name
-      does not begin with the video's name followed by a dot, so it carries no naming of the video
-      and only the file's own name identifies it.
-    - `Movie.ass.ja.srt`, written when the subtitle it translated was in another format, whose
-      spelling is `ass.ja`: the format it read, then the language it wrote.
+    A naming is what the file's name puts between the video's name and `.srt`, spelled as the file
+    spells it: `Movie.cht.srt` is the one part `cht`, and `Movie.forced.zh-TW.srt` the parts
+    `forced` and `zh-TW`. `sidecar_spelling` reads it, and names none for a file that does not
+    begin with the video's name followed by a dot - which is exactly where this service's own mark
+    sits: `Movie(AI).zh-TW.srt` and `Movie(AI).ja.forced.srt` carry no naming of the video, so
+    their parts come from the file's own name, which is the only thing that identifies them.
 
-    The name is read and nothing else, so a hand-made file carrying the same shape reads the same
-    way. None when the name is neither shape - which includes `Movie.forced.zh-TW.srt`, where
-    what sits before the language names no format a job could have translated from.
+    Where there is a naming, the mark is glued onto the part before the language the job wrote:
+    `Movie.cht(AI).ja.srt` is the parts `cht(AI)` and `ja`. A part that carries the mark keeps it
+    here, so it is never looked up as a language of its own: the mark says which part this service
+    wrote, and the file's own language is the part the mark did not touch.
+
+    The name is read only as far as it begins with this video's own name. A sidecar a media server
+    listed from another title's folder is not this title's file, however much its name looks like
+    one this service wrote.
     """
     if spelling is not None:
-        parts = spelling.split(".")
-        if len(parts) == 2 and parts[0].lower() in SUBTITLE_SOURCE_FORMATS:
-            return parts[1]
-        return None
+        parts = tuple(spelling.split("."))
+        return parts, any(part.lower().endswith(_AI_MARK_LOWER) for part in parts)
 
     stem = os.path.splitext(video_path)[0]
+    if not sidecar_path.startswith(stem):
+        return (), False
     tail = sidecar_path[len(stem):]
     head = f"{SUBTITLE_AI_MARK}."
     if not tail.lower().startswith(head.lower()) or not tail.lower().endswith(".srt"):
-        return None
-    parts = tail[len(head):-len(".srt")].split(".")
-    if len(parts) != 1:
-        return None
-    return parts[0]
+        return (), False
+    return tuple(tail[len(head):-len(".srt")].split(".")), True
+
+
+def _without_ai_mark(part: str) -> str:
+    """This naming part with this service's own AI mark taken off its end, for a marker the page
+    shows: `ai` already says the mark is there, so the naming shows `cht` and not `cht(AI)`."""
+    return part[:-len(SUBTITLE_AI_MARK)] if part.lower().endswith(_AI_MARK_LOWER) else part
 
 
 def sidecar_reading(video_path: str, sidecar_path: str) -> SubtitleReading:
@@ -245,32 +260,34 @@ def sidecar_reading(video_path: str, sidecar_path: str) -> SubtitleReading:
     """
     spelling = sidecar_spelling(video_path, sidecar_path)
     naming = subtitle_suffix(spelling) if spelling is not None else None
+    parts, marked = _naming_parts(video_path, sidecar_path, spelling)
 
-    # The whole naming, through the ordinary alias table: what a job already reads.
-    langs = sidecar_langs(spelling)
-    if langs:
-        return SubtitleReading(naming, _status_of(langs), langs, None, False)
+    # Each part of the naming on its own, through the ordinary alias table: the lookup a job
+    # already reads. Bazarr writes `forced`, `hi` and `sdh` on either side of the language, so one
+    # part naming a language is what the file is, and every other part of it is shown beside it.
+    named = [sidecar_langs(part) for part in parts]
+    resolving = [langs for langs in named if langs]
 
-    # A name this service wrote, read from the file's own name because the shape that carries no
-    # naming of the video can only be read that way.
-    written = _written_translation_lang(video_path, sidecar_path, spelling)
-    if written is not None and (langs := sidecar_langs(written)):
-        return SubtitleReading(naming, _status_of(langs), langs, None, True)
+    # Where two parts each name a language, nothing is guessed: `Movie.ja.cht.srt` names Japanese
+    # and Chinese in one name, and `Movie.ass.ja.cht.srt` puts those two beside a format, so
+    # reading the format first would claim a language as well as this service's own hand. Where no
+    # part names a language - `Movie.ass.srt`, `Movie.forced.srt`, or a path that is no naming of
+    # this video at all - this says nothing either.
+    if len(resolving) != 1:
+        return SubtitleReading(naming, NAMING_UNRECOGNISED, (), None, False)
 
-    # A naming that carries something beside its language: Bazarr writes `forced`, `hi` and `sdh`
-    # on either side of it. When exactly one part of the naming names a language, that is what the
-    # file is, and the rest of it is shown as the free text it is. Where none or more than one
-    # part names a language, this says nothing: `zh.cht` is refused rather than guessed at.
-    if spelling is not None:
-        parts = spelling.split(".")
-        named = [sidecar_langs(part) for part in parts]
-        resolving = [langs for langs in named if langs]
-        if len(resolving) == 1:
-            marker = ".".join(part for part, langs in zip(parts, named, strict=True) if not langs)
-            return SubtitleReading(naming, _status_of(resolving[0]), resolving[0], marker or None,
-                                   False)
+    langs = resolving[0]
+    aside = [_without_ai_mark(part) for part, part_langs in zip(parts, named, strict=True)
+             if not part_langs]
+    marker = ".".join(word for word in aside if word) or None
 
-    return SubtitleReading(naming, NAMING_UNRECOGNISED, (), None, False)
+    # The name is one this service wrote, or one it writes for a subtitle held in another format:
+    # it carries the AI mark, or it is `<format>.<lang>.srt` - the format read, then the language
+    # written. Nothing else here claims it: `Movie.forced.zh-TW.srt` names no format a job could
+    # have translated from, and `Movie.ja.ass.srt` puts its format after the language, where no
+    # name this service writes puts one.
+    ai = marked or (len(parts) == 2 and parts[0].lower() in SUBTITLE_SOURCE_FORMATS)
+    return SubtitleReading(naming, _status_of(langs), langs, marker, ai)
 
 
 @dataclass(frozen=True)

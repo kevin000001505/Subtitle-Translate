@@ -55,11 +55,14 @@ def test_a_sidecar_this_service_wrote_reads_as_its_language_with_an_ai_mark(libr
     own, so a machine translation is not a wall of unrecognised rows.
 
     It carries no naming at all: the file does not begin with the video's name followed by a dot,
-    so nothing here could name it, and the filename is what identifies it."""
+    so nothing here could name it, and the filename is what identifies it.
+
+    The page's own status is `naming_status`, not `status`: this response names `status` the
+    badge (GLOSSARY: Badge), and a card carries both."""
     arrival_is_listed_with(library, "(AI).zh-TW")
 
     entry = the_reading_of(library, "Arrival(AI).zh-TW.srt")
-    assert (entry["naming"], entry["status"], entry["langs"], entry["ai"]) == (
+    assert (entry["naming"], entry["naming_status"], entry["langs"], entry["ai"]) == (
         None, "matched", ["zh-TW"], True)
 
 
@@ -68,12 +71,13 @@ def test_the_translation_of_a_subtitle_in_another_format_reads_as_its_language_w
     `.ass`: the ending says which language the file is, and the part before it says which format
     it was translated from.
 
-    Unlike `(AI)`, this file is a naming of the video, so the page shows the naming it read."""
+    Unlike `(AI)`, this file is a naming of the video, so the page shows the naming it read, and
+    shows `.ass` as the marker beside the language."""
     arrival_is_listed_with(library, ".ass.ja")
 
     entry = the_reading_of(library, "Arrival.ass.ja.srt")
-    assert (entry["naming"], entry["status"], entry["langs"], entry["ai"]) == (
-        ".ass.ja.srt", "matched", ["ja"], True)
+    assert (entry["naming"], entry["naming_status"], entry["langs"], entry["marker"], entry["ai"]) == (
+        ".ass.ja.srt", "matched", ["ja"], "ass", True)
 
 
 def test_a_naming_that_carries_a_language_beside_a_format_this_service_writes_reads_as_that_language(
@@ -83,8 +87,68 @@ def test_a_naming_that_carries_a_language_beside_a_format_this_service_writes_re
     arrival_is_listed_with(library, ".ass.zh-TW")
 
     entry = the_reading_of(library, "Arrival.ass.zh-TW.srt")
-    assert (entry["naming"], entry["status"], entry["langs"], entry["ai"]) == (
+    assert (entry["naming"], entry["naming_status"], entry["langs"], entry["ai"]) == (
         ".ass.zh-TW.srt", "matched", ["zh-TW"], True)
+
+
+@pytest.mark.parametrize("tail, langs, marker", [
+    # `Arrival.cht(AI).ja.srt` is the name a translate job writes for the translation of a
+    # subtitle that did name its language: the mark is glued onto the source's own part, so the
+    # part the mark left alone is the language the file is in.
+    (".cht(AI).ja", ["ja"], "cht"),
+    (".cht(ai).ja", ["ja"], "cht"),            # the mark spelled any way says the same thing
+    (".forced(AI).zh-TW", ["zh-TW"], "forced"),
+])
+def test_a_naming_carrying_the_ai_mark_inside_it_reads_as_its_language_with_that_mark(library,
+                                                                                      tail, langs,
+                                                                                      marker):
+    """Criterion: subtitles this service wrote itself stop reading as unidentifiable files.
+
+    The `(AI)` mark is not always its own part of the naming. A translate job writes the name
+    `<source>(AI).<lang>.srt`, so `Arrival.cht(AI).ja.srt` - this service's Japanese of its own
+    Traditional Chinese file - carries the mark on the end of the source's part. Read that part as
+    a language and the naming names two, which this page refuses; read the mark instead, and the
+    naming says one language and where it came from."""
+    arrival_is_listed_with(library, tail)
+
+    entry = the_reading_of(library, f"Arrival{tail}.srt")
+    assert (entry["naming"], entry["naming_status"], entry["langs"], entry["marker"], entry["ai"]) == (
+        f"{tail}.srt", "matched", langs, marker, True)
+
+
+def test_an_ai_named_sidecar_that_also_carries_a_marker_reads_as_both(library):
+    """The two things a naming can carry beside its language, in one name.
+
+    `Arrival(AI).ja.forced.srt` is this service's own file, later marked as covering only foreign
+    dialogue. Both are said: the AI mark, and `forced` as the marker the page shows."""
+    arrival_is_listed_with(library, "(AI).ja.forced")
+
+    entry = the_reading_of(library, "Arrival(AI).ja.forced.srt")
+    assert (entry["naming"], entry["naming_status"], entry["langs"], entry["marker"], entry["ai"]) == (
+        None, "matched", ["ja"], "forced", True)
+
+
+@pytest.mark.parametrize("tail, langs, marker, ai", [
+    # An `.ass` is the only format this service writes a translation out of, so a naming built on
+    # another format word is not its own: `Arrival.vtt.en.srt` reads as English and no more.
+    (".vtt.en", ["en"], "vtt", False),
+    # ...and the format has to sit where this service writes it, before the language it wrote:
+    # `Arrival.ja.ass.srt` puts it after, so it says Japanese with an `.ass` beside it.
+    (".ja.ass", ["ja"], "ass", False),
+])
+def test_a_naming_built_on_a_format_word_this_service_never_writes_from_claims_no_ai_mark(
+        library, tail, langs, marker, ai):
+    """Criterion: the panel claims no more than the name says.
+
+    A format word is only a claim about this service's own hand where this service puts one: in
+    `<format>.<lang>.srt`, the name it writes when it translates a subtitle held in that format.
+    Every other naming that happens to carry a format word is shown as what it is, and nothing is
+    claimed about who wrote the file."""
+    arrival_is_listed_with(library, tail)
+
+    entry = the_reading_of(library, f"Arrival{tail}.srt")
+    assert (entry["naming"], entry["naming_status"], entry["langs"], entry["marker"], entry["ai"]) == (
+        f"{tail}.srt", "matched", langs, marker, ai)
 
 
 @pytest.mark.parametrize("tail, status, langs, marker", [
@@ -111,7 +175,7 @@ def test_a_naming_that_carries_a_marker_beside_its_language_reads_as_that_langua
     arrival_is_listed_with(library, tail)
 
     entry = the_reading_of(library, f"Arrival{tail}.srt")
-    assert (entry["naming"], entry["status"], entry["langs"], entry["marker"], entry["ai"]) == (
+    assert (entry["naming"], entry["naming_status"], entry["langs"], entry["marker"], entry["ai"]) == (
         f"{tail}.srt", status, langs, marker, False)
 
 
@@ -126,7 +190,7 @@ def test_a_naming_where_two_parts_each_resolve_to_a_language_stays_unrecognised(
     arrival_is_listed_with(library, tail)
 
     entry = the_reading_of(library, f"Arrival{tail}.srt")
-    assert (entry["naming"], entry["status"], entry["langs"], entry["marker"], entry["ai"]) == (
+    assert (entry["naming"], entry["naming_status"], entry["langs"], entry["marker"], entry["ai"]) == (
         f"{tail}.srt", "unrecognised", [], None, False)
 
 
@@ -149,7 +213,7 @@ def test_the_spellings_a_library_already_holds_read_as_they_do_today(library, ta
     arrival_sidecars(library, *(tail[1:].split(".")))
 
     entry = the_reading_of(library, f"Arrival{tail}.srt")
-    assert (entry["naming"], entry["status"], entry["langs"], entry["marker"], entry["ai"]) == (
+    assert (entry["naming"], entry["naming_status"], entry["langs"], entry["marker"], entry["ai"]) == (
         f"{tail}.srt", status, langs, None, False)
 
 
@@ -163,7 +227,7 @@ def test_a_sidecar_named_after_the_folder_it_is_in_stays_unrecognised(library):
     arrival_subtitles(library, f"{ARRIVAL} (2016).srt",
                       "/data/media/Movies/Arrival (2016)/Subs/Arrival.zh-TW.srt")
 
-    assert [(entry["filename"], entry["naming"], entry["status"], entry["langs"], entry["ai"])
+    assert [(entry["filename"], entry["naming"], entry["naming_status"], entry["langs"], entry["ai"])
             for entry in sidecar_entries(library)] == [
                 ("Arrival (2016).srt", None, "unrecognised", [], False),
                 ("Arrival.zh-TW.srt", None, "unrecognised", [], False)]

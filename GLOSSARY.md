@@ -62,6 +62,18 @@ _Avoid_: conversion job, OpenCC job, convert translation, transcode
 What a library page or a show page says beside a title's **badge** about the conversion it could have: the spelling of the **listed sidecar** a **convert job** would read, or nothing when the title has none; a show card carries a count of its convertible episodes instead, because the library page lists no episode of its own to carry one each. This is what tells a title whose Chinese subtitle is spelled `.zho.srt` from a title with no Chinese subtitle at all, since both badge `missing`. It is read from the same **listed sidecars** the badges were answered from, so it asks the media server nothing of its own and opens no file in the **media folder**, and it is empty for every target language but `zh-TW`, because a Chinese sidecar says nothing about whether a Japanese or Korean subtitle is wanted. It is not a **badge** value: the badge vocabulary is unchanged by it.
 _Avoid_: convertible badge, convertible status, convert flag
 
+**Subtitle reading**:
+What a library page says about one **listed sidecar**'s name: the naming it read, whether that naming resolves to one language (`matched`), to two Chinese codes it cannot tell apart (`ambiguous`), or to no language at all (`unrecognised`), the **naming marker** it carries beside its language, and whether the name is one this service writes for its own translation — its **AI mark**. The API names the reading's own status `naming_status`, because `status` names the **badge**. It is read out of the name alone, from the same **listed sidecars** the **badge** was answered from, so it asks the media server nothing of its own and opens no file in the **media folder**. It is display only: no **badge**, **convertible mark**, **benchmark run** candidate or **convert job** source reads it, and the alias lookup those jobs read is unchanged by it. A show card carries no readings, because the media server named no video beside it to name a subtitle after.
+_Avoid_: subtitle status, subtitle language, language guess
+
+**AI mark**:
+What a **subtitle reading** carries when a **listed sidecar**'s name is one this service writes for a translation of its own: the name holds `(AI)` — `Movie(AI).zh-TW.srt`, `Movie.cht(AI).ja.srt` — or puts the subtitle format it was translated out of before the language it wrote, `Movie.ass.ja.srt`. It is read out of the name alone, so a hand-made file named the same way carries it too: the reading claims no more than the name says, and never a file the service knows it wrote.
+_Avoid_: machine translation flag, bot badge, AI badge
+
+**Naming marker**:
+What a naming carries beside its language, shown as the free text it is and never resolved to a language: what Bazarr writes (`forced`, `hi`, `sdh`), and the subtitle format sitting before the language in `Movie.ass.ja.srt`. A **subtitle reading** shows one only where exactly one part of the naming names a language, and shows none where the reading recognises no language at all.
+_Avoid_: tag, flag, note; always "naming marker", never "marker" where a **badge** could be meant
+
 **Paragraph**:
 A run of subtitle cues with no pause longer than `PARAGRAPH_GAP_MS` between them: one exchange of dialogue. A translate job sends one request per paragraph, so a conversation is translated whole. Only a paragraph longer than `PARAGRAPH_MAX_CHARS` is cut, at its longest pause; the code calls each request's cues a chunk.
 _Avoid_: batch, block
@@ -152,3 +164,4 @@ _Avoid_: library cache, Jellyfin cache, snapshot
 - A **benchmark run** writes no subtitle file, so it never produces a **listed sidecar**
 - A **convert job** reads one of a title's **listed sidecars** and writes the one sidecar a **badge** answers `done` for
 - A **convertible mark** names the **listed sidecar** a **convert job** would read, for a title whose **badge** still says `missing`
+- A **subtitle reading** says what one **listed sidecar**'s name says, and moves no **badge**, **convertible mark**, **benchmark run** candidate or **convert job** source

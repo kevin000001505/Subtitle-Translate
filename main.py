@@ -1993,19 +1993,23 @@ def _subtitle_entries(item) -> list[dict]:
     or a benchmark run does. Built from the item the page is already answering, out of the same
     sidecars the badge was answered from: no media-server call, no file opened.
 
+    The naming's own status is `naming_status`, because `status` names the badge (GLOSSARY: Badge)
+    in this response, and a card now carries both.
+
     Ordered by path, because the server reports sidecars as a set and a list that rearranged
     itself between two loads would read as a different library.
 
     Empty for an item with no video: without the video's name there is no naming to read, and
-    what such a title should say is a question of its own.
+    what such a title should say is a question of its own. A show card carries no list at all, for
+    the same reason it carries no badge of its own: the media server named no video beside it.
     """
     if not item.path:
         return []
     entries = []
     for path in sorted(item.subtitle_paths):
         reading = sidecar_reading(item.path, path)
-        entries.append({"kind": "sidecar", "filename": os.path.basename(path), "path": path,
-                        "naming": reading.naming, "status": reading.status,
+        entries.append({"filename": os.path.basename(path), "path": path,
+                        "naming": reading.naming, "naming_status": reading.status,
                         "langs": list(reading.langs), "marker": reading.marker,
                         "ai": reading.ai})
     return entries

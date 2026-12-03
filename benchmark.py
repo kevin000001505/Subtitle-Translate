@@ -14,8 +14,8 @@ from pathlib import Path
 import pysubs2
 from sacrebleu.metrics import CHRF
 
-from subtitle_files import (language_name, sidecar_langs, sidecar_named, sidecar_spelling,
-                            subtitle_suffix)
+from subtitle_files import (NAMING_AMBIGUOUS, NAMING_MATCHED, NAMING_UNRECOGNISED, language_name,
+                            sidecar_langs, sidecar_named, sidecar_spelling, subtitle_suffix)
 
 
 def candidates(titles, episodes_by_show, source_lang: str, target_lang: str) -> list[dict]:
@@ -61,7 +61,9 @@ def _side(spellings: list[str], lang: str) -> dict | None:
     language, or None when none of these sidecars can be that language.
 
     The naming is read back out of the spelling that matched, never assumed from
-    the language asked for, because that is the whole point of reporting it."""
+    the language asked for, because that is the whole point of reporting it. The
+    status words are the ones a subtitle reading (GLOSSARY) reports, shared from
+    `subtitle_files` so the tab and the library page say one thing about one name."""
     matches = [(len(sidecar_langs(spelling)), spelling) for spelling in spellings
                if lang in sidecar_langs(spelling)]
     if not matches:
@@ -69,7 +71,8 @@ def _side(spellings: list[str], lang: str) -> dict | None:
     # A spelling that names one language is read ahead of one that names two, so a
     # library part way through a rename is reported by the naming a run would read.
     count, spelling = min(matches)
-    return {"naming": subtitle_suffix(spelling), "status": "matched" if count == 1 else "ambiguous"}
+    return {"naming": subtitle_suffix(spelling),
+            "status": NAMING_MATCHED if count == 1 else NAMING_AMBIGUOUS}
 
 
 def _unrecognised(spellings: list[str]) -> dict | None:
@@ -82,7 +85,7 @@ def _unrecognised(spellings: list[str]) -> dict | None:
     unknown = [spelling for spelling in spellings if not sidecar_langs(spelling)]
     if not unknown:
         return None
-    return {"naming": subtitle_suffix(unknown[0]), "status": "unrecognised"}
+    return {"naming": subtitle_suffix(unknown[0]), "status": NAMING_UNRECOGNISED}
 
 
 DEFAULT_SAMPLE_SIZE = 30
