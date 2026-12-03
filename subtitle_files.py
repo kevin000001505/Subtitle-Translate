@@ -155,6 +155,124 @@ def sidecar_script(spelling: str | None) -> str | None:
     return SIDECAR_SCRIPTS.get(langs[0])
 
 
+# What a subtitle's name can say, for a page that only shows it. The Benchmark tab's pair sides
+# already carry these same three words, so an operator reads one language in one vocabulary.
+NAMING_MATCHED = "matched"
+NAMING_AMBIGUOUS = "ambiguous"
+NAMING_UNRECOGNISED = "unrecognised"
+
+# The mark a translate job puts in the name of the subtitle it wrote, when the subtitle it
+# translated named no language of its own: `Movie(AI).zh-TW.srt`.
+SUBTITLE_AI_MARK = "(AI)"
+
+# The subtitle formats a translate job reads a source subtitle from, as their files spell them.
+# A naming that puts one of these before its language is the name this service writes for the
+# translation of that file - `Movie.ass.ja.srt` is the Japanese of `Movie.ass` - so the part
+# before the language says which format the translation was made from, which is what an AI mark
+# claims. `forced`, `hi` and `sdh`, which Bazarr writes beside a language, name no format at all
+# and stay markers.
+SUBTITLE_SOURCE_FORMATS = frozenset(("ass", "ssa", "vtt"))
+
+
+@dataclass(frozen=True)
+class SubtitleReading:
+    """What a listed sidecar's (GLOSSARY) name says, read for display only.
+
+    naming is the naming as this file spells it, `.cht.srt`, or None when the path is not a
+    naming of this video at all.
+    status is one of NAMING_MATCHED / NAMING_AMBIGUOUS / NAMING_UNRECOGNISED.
+    langs holds one code when the name says which language it is, two when it can only say
+    "Chinese", and none when nothing here recognises it.
+    marker is whatever the name carries beside its language - Bazarr writes `forced`, `hi` and
+    `sdh` - shown as free text and never resolved to a language.
+    ai is true when the name is one of the shapes this service writes for its own translation.
+    A hand-made file named the same way carries it too: the reading is the shape, and the page
+    claims no more than the name says.
+    """
+    naming: str | None
+    status: str
+    langs: tuple[str, ...]
+    marker: str | None
+    ai: bool
+
+
+def _status_of(langs: tuple[str, ...]) -> str:
+    """matched for one language, ambiguous for the two Chinese codes a spelling cannot tell apart.
+
+    Takes the codes a lookup already answered, so it is never called with none."""
+    return NAMING_MATCHED if len(langs) == 1 else NAMING_AMBIGUOUS
+
+
+def _written_translation_lang(video_path: str, sidecar_path: str, spelling: str | None) -> str | None:
+    """The part of this name that says which language the file is, when the name is one this
+    service writes for a translation of its own:
+
+    - `Movie(AI).zh-TW.srt`, written when the subtitle it translated named no language. That name
+      does not begin with the video's name followed by a dot, so it carries no naming of the video
+      and only the file's own name identifies it.
+    - `Movie.ass.ja.srt`, written when the subtitle it translated was in another format, whose
+      spelling is `ass.ja`: the format it read, then the language it wrote.
+
+    The name is read and nothing else, so a hand-made file carrying the same shape reads the same
+    way. None when the name is neither shape - which includes `Movie.forced.zh-TW.srt`, where
+    what sits before the language names no format a job could have translated from.
+    """
+    if spelling is not None:
+        parts = spelling.split(".")
+        if len(parts) == 2 and parts[0].lower() in SUBTITLE_SOURCE_FORMATS:
+            return parts[1]
+        return None
+
+    stem = os.path.splitext(video_path)[0]
+    tail = sidecar_path[len(stem):]
+    head = f"{SUBTITLE_AI_MARK}."
+    if not tail.lower().startswith(head.lower()) or not tail.lower().endswith(".srt"):
+        return None
+    parts = tail[len(head):-len(".srt")].split(".")
+    if len(parts) != 1:
+        return None
+    return parts[0]
+
+
+def sidecar_reading(video_path: str, sidecar_path: str) -> SubtitleReading:
+    """What this listed sidecar's (GLOSSARY) name says, for a page that only shows it.
+
+    This is the display-only reading. The alias lookup every job reads - `sidecar_langs`,
+    `sidecar_script` and `convert_source` - is untouched by it, so a name recognised here is no
+    more recognised to a benchmark run looking for a reference subtitle or to a convert job
+    looking for its source than it was before. Nothing here opens a file or reads a stream's
+    language tag: only the name is read.
+    """
+    spelling = sidecar_spelling(video_path, sidecar_path)
+    naming = subtitle_suffix(spelling) if spelling is not None else None
+
+    # The whole naming, through the ordinary alias table: what a job already reads.
+    langs = sidecar_langs(spelling)
+    if langs:
+        return SubtitleReading(naming, _status_of(langs), langs, None, False)
+
+    # A name this service wrote, read from the file's own name because the shape that carries no
+    # naming of the video can only be read that way.
+    written = _written_translation_lang(video_path, sidecar_path, spelling)
+    if written is not None and (langs := sidecar_langs(written)):
+        return SubtitleReading(naming, _status_of(langs), langs, None, True)
+
+    # A naming that carries something beside its language: Bazarr writes `forced`, `hi` and `sdh`
+    # on either side of it. When exactly one part of the naming names a language, that is what the
+    # file is, and the rest of it is shown as the free text it is. Where none or more than one
+    # part names a language, this says nothing: `zh.cht` is refused rather than guessed at.
+    if spelling is not None:
+        parts = spelling.split(".")
+        named = [sidecar_langs(part) for part in parts]
+        resolving = [langs for langs in named if langs]
+        if len(resolving) == 1:
+            marker = ".".join(part for part, langs in zip(parts, named, strict=True) if not langs)
+            return SubtitleReading(naming, _status_of(resolving[0]), resolving[0], marker or None,
+                                   False)
+
+    return SubtitleReading(naming, NAMING_UNRECOGNISED, (), None, False)
+
+
 @dataclass(frozen=True)
 class ConvertSource:
     """The sidecar a convert job reads, as its name alone describes it.

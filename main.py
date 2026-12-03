@@ -30,7 +30,7 @@ from translate_gemma import (TEMPERATURE, TRANSLATE_GEMMA_MODEL, TranslateGemmaC
                              models_url as llama_swap_models_url, uses_translategemma_prompt)
 from subtitle_files import (DEFAULT_TARGET_LANG, LANGUAGES, SOURCE_LANG, canonical_lang, convert_source,
                             is_source_subtitle, is_video_file, output_subtitle_path, partial_subtitle_path,
-                            sidecar_named, sidecar_subtitle_path, strip_source_suffix)
+                            sidecar_named, sidecar_reading, sidecar_subtitle_path, strip_source_suffix)
 
 try:
     from google import genai
@@ -1984,6 +1984,33 @@ def _convertible_rollup(spellings, lang) -> int | None:
     return len([spelling for spelling in spellings if spelling])
 
 
+def _subtitle_entries(item) -> list[dict]:
+    """What a title's subtitle list says: every listed sidecar (GLOSSARY) the media server named
+    for this item, each read from its own name.
+
+    Display only. The badge and the convertible mark are answered the way they were, and a job
+    reads the alias lookup in `subtitle_files`, so recognising a name here changes nothing a job
+    or a benchmark run does. Built from the item the page is already answering, out of the same
+    sidecars the badge was answered from: no media-server call, no file opened.
+
+    Ordered by path, because the server reports sidecars as a set and a list that rearranged
+    itself between two loads would read as a different library.
+
+    Empty for an item with no video: without the video's name there is no naming to read, and
+    what such a title should say is a question of its own.
+    """
+    if not item.path:
+        return []
+    entries = []
+    for path in sorted(item.subtitle_paths):
+        reading = sidecar_reading(item.path, path)
+        entries.append({"kind": "sidecar", "filename": os.path.basename(path), "path": path,
+                        "naming": reading.naming, "status": reading.status,
+                        "langs": list(reading.langs), "marker": reading.marker,
+                        "ai": reading.ai})
+    return entries
+
+
 def _badge_order(titles, episodes_by_show) -> list:
     """The items a library page needs badges for, in listing order: each movie,
     then the episodes of each show. The badge answers come back in this order."""
@@ -2252,6 +2279,7 @@ async def library_endpoint(server_name: str, lang: LangCode = DEFAULT_TARGET_LAN
         if title.kind == "movie":
             entry["status"] = next(badges)
             entry["convert_source"] = next(spellings)
+            entry["subtitles"] = _subtitle_entries(title)
             if entry["status"] == "unmapped":
                 entry["server_path"] = title.server_path
         else:
