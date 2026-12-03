@@ -1985,8 +1985,8 @@ def _convertible_rollup(spellings, lang) -> int | None:
     return len([spelling for spelling in spellings if spelling])
 
 
-def _sidecar_entry(video_path: str | None, path: str) -> dict:
-    """One listed sidecar (GLOSSARY), as a title's panel lists it.
+def _sidecar_entry(video_path: str | None, path: str, awaiting_scan: bool = False) -> dict:
+    """One subtitle file (GLOSSARY: Listed sidecar), as a title's panel lists it.
 
     filename is what the row shows and path is the full backend path behind it, for the row that
     needs to show where a mount or a path map went wrong. naming is None where there is no naming
@@ -1999,27 +1999,65 @@ def _sidecar_entry(video_path: str | None, path: str) -> dict:
     and its alias table), so a `.zho.srt` says the same thing in both tabs. A naming that resolves
     to nothing is reported, never dropped: a title whose only Chinese file is spelled `.zho.srt`
     badges missing whatever that reading says about it.
+
+    awaiting_scan marks the entry as a file this service wrote that the media server has not
+    listed yet (#83). It is the only difference from an ordinary entry: the file, its naming and
+    its language are read the same way, because it is the same file.
     """
     naming = sidecar_spelling(video_path, path) if video_path else None
     return {"filename": os.path.basename(path), "path": path,
             "naming": subtitle_suffix(naming) if naming else None,
-            "status": naming_status(naming), "langs": list(sidecar_langs(naming))}
+            "status": naming_status(naming), "langs": list(sidecar_langs(naming)),
+            "awaiting_scan": awaiting_scan}
 
 
-def _subtitle_entries(item) -> list:
-    """The subtitle files the media server reported beside this item's video, in the order a
-    panel lists them: its listed sidecars in path order.
+def _awaiting_scan_sidecar(item, lang, targets) -> str | None:
+    """The `<lang>.srt` a finished job wrote for this item (#83), or None when the panel has no
+    such file to name.
 
-    Answered from the listing the badges and the convertible mark were answered from, so a panel
-    asks the media server nothing of its own and opens no file in the media folder. It lists more
-    than a badge counts: every sidecar whatever language it names, while a badge counts only the
-    one `<lang>.srt` this service writes.
+    The evidence is the job queue's record - the same `translated` set a badge answers `done` from
+    (jobs.badge_targets) - so a badge and a panel cannot disagree about a title whose file the
+    media server has not rescanned. Clearing finished jobs (DELETE /jobs/finished) drops that
+    evidence, and with it this entry: the queue says nothing about a file no job wrote.
+
+    Only the ops that produced the sidecar answer, and only as this rule already reads them: a
+    translate job and a convert job both wrote this file, a finished sync job changed a subtitle
+    that was already there, and a failed job saved nothing.
+
+    Chosen from the item and the language, so the entry names the file a job for this title and
+    this language writes - `<video>.<lang>.srt` - and no other language's file appears for a page
+    that asked for a language no job ran for.
+
+    None once the media server lists the file itself: the panel's listed sidecars already name it,
+    and a mark on top of that would say the server has not seen a file it has.
+    """
+    sidecar = _sidecar_subtitle_for(item, lang)
+    if sidecar is None or sidecar in item.subtitle_paths:
+        return None
+    return sidecar if (item.path, lang) in targets.translated else None
+
+
+def _subtitle_entries(item, lang, targets) -> list:
+    """The subtitle files a title's panel lists, in the order it lists them: by path.
+
+    The listed sidecars (GLOSSARY) come from the listing the badges and the convertible mark were
+    answered from, so a panel asks the media server nothing of its own and opens no file in the
+    media folder. It lists more than a badge counts: every sidecar whatever language it names,
+    while a badge counts only the one `<lang>.srt` this service writes.
+
+    Beside them sits the sidecar a finished job wrote, when the media server has not listed it
+    yet, and marked as awaiting that scan. It joins the same list rather than a second one, so a
+    panel holds each file once however the page came to know it.
 
     The media server reports a title's streams in whatever order it scanned them, and the item
     keeps them in a set, whose order is a hash value that changes between processes. The list is
     by path, so the panel reads the same way on every request.
     """
-    return [_sidecar_entry(item.path, path) for path in sorted(item.subtitle_paths)]
+    awaiting = _awaiting_scan_sidecar(item, lang, targets)
+    paths = set(item.subtitle_paths)
+    if awaiting:
+        paths.add(awaiting)
+    return [_sidecar_entry(item.path, path, awaiting_scan=path == awaiting) for path in sorted(paths)]
 
 
 def _badge_order(titles, episodes_by_show) -> list:
@@ -2290,7 +2328,7 @@ async def library_endpoint(server_name: str, lang: LangCode = DEFAULT_TARGET_LAN
         if title.kind == "movie":
             entry["status"] = next(badges)
             entry["convert_source"] = next(spellings)
-            entry["subtitles"] = _subtitle_entries(title)
+            entry["subtitles"] = _subtitle_entries(title, lang, targets)
             if entry["status"] == "unmapped":
                 entry["server_path"] = title.server_path
         else:

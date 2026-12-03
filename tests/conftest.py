@@ -751,6 +751,18 @@ def subtitles_of(entry) -> list:
             for s in entry["subtitles"]]
 
 
+def awaiting_scan_of(entry) -> list:
+    """The filenames of this title's panel entries that are marked as awaiting the media server's
+    scan (#83): the file a finished job wrote, which the server has not listed yet.
+
+    The mark apart from the list, because the list itself is the whole truth about the entry - a
+    marked entry is the same file, naming and language as an ordinary one, and only the mark says
+    the server has not seen it yet. Every test that checks whether an entry carries the mark reads
+    it here, so a panel that lists the file and a panel that marks it stay two separate assertions.
+    """
+    return [s["filename"] for s in entry["subtitles"] if s["awaiting_scan"]]
+
+
 # ---------- the job record and the title's folder, as a viewer sees them ----------
 
 # The messages a running translate job shows while it looks for its English source (GLOSSARY:
