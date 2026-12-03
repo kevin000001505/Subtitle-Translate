@@ -140,6 +140,28 @@ def jellyfin_reports_no_text_flag(stream) -> dict:
     return {key: value for key, value in stream.items() if key != "IsTextSubtitleStream"}
 
 
+def jellyfin_says_the_stream_is_no_text(stream) -> dict:
+    """This stream as a media server that did classify it would answer it: the flag present and saying
+    it is no text. The codec stays one this repo's list does not call a picture, so only the server's
+    own reading can mark such a track - nothing here has looked inside the video."""
+    return {**stream, "IsTextSubtitleStream": False}
+
+
+def test_a_track_the_server_said_is_no_text_is_marked_whatever_its_codec(library):
+    """Criterion 4 from the other side: the mark cannot rest on this repo's codec list alone. A track
+    the server itself reports as no text is marked as an image subtitle even when its codec is one this
+    list does not call a picture - the server probed the file and this backend never did - and a track
+    the server called text carries no mark."""
+    title_has(library, jellyfin_says_the_stream_is_no_text(
+                  jellyfin_subtitle_stream(None, lang="eng", external=False, codec="subrip", index=1)),
+              jellyfin_subtitle_stream(None, lang="eng", external=False, codec="ass", index=2))
+
+    assert [(e["label"], e["image"]) for e in panel_entries(library)] == [
+        ("Stream #1 (subrip)", True),
+        ("Stream #2 (ass)", False),
+    ]
+
+
 def test_an_image_subtitle_is_marked_even_when_the_server_named_no_text_flag(library):
     """Criterion 4 again: the mark is what tells an operator why a job cannot read this title's only
     English subtitle, so it cannot rest on one field a listing happens to carry. A PGS track is marked
