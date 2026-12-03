@@ -29,8 +29,9 @@ from subtitle_fetch import OpenSubtitlesClient, OpenSubtitlesError
 from translate_gemma import (TEMPERATURE, TRANSLATE_GEMMA_MODEL, TranslateGemmaClient, list_models,
                              models_url as llama_swap_models_url, uses_translategemma_prompt)
 from subtitle_files import (DEFAULT_TARGET_LANG, LANGUAGES, SOURCE_LANG, canonical_lang, convert_source,
-                            is_source_subtitle, is_video_file, output_subtitle_path, partial_subtitle_path,
-                            sidecar_named, sidecar_subtitle_path, strip_source_suffix)
+                            is_source_subtitle, is_video_file, naming_status, output_subtitle_path,
+                            partial_subtitle_path, sidecar_langs, sidecar_named, sidecar_spelling,
+                            sidecar_subtitle_path, strip_source_suffix, subtitle_suffix)
 
 try:
     from google import genai
@@ -1984,6 +1985,74 @@ def _convertible_rollup(spellings, lang) -> int | None:
     return len([spelling for spelling in spellings if spelling])
 
 
+def _sidecar_entry(video_path: str | None, path: str) -> dict:
+    """One listed sidecar (GLOSSARY) - a subtitle file next to the video - as a title's panel lists it.
+
+    filename is what the row shows and path is the full backend path behind it, for the row that needs
+    to show where a mount or a path map went wrong. naming is None where there is no naming to show: a
+    file that is not a naming of this video at all - an `.ass` beside it, a subtitle in a `Subs/` folder
+    - and an item whose video path no path map reaches, which has no video name to read a naming off.
+    Such an entry is still listed, by its filename alone.
+
+    status and langs are the Benchmark tab's own reading of the naming (subtitle_files.naming_status and
+    its alias table), so a `.zho.srt` says the same thing in both tabs. A naming that resolves to
+    nothing is reported, never dropped."""
+    naming = sidecar_spelling(video_path, path) if video_path else None
+    return {"embedded": False, "filename": os.path.basename(path), "path": path,
+            "naming": subtitle_suffix(naming) if naming else None,
+            "status": naming_status(naming), "langs": list(sidecar_langs(naming))}
+
+
+def _embedded_track_entry(track) -> dict:
+    """One embedded track (GLOSSARY) - a subtitle track inside the video - as a title's panel lists it.
+
+    It carries no path and is marked as embedded, because there is no file behind it: the panel has to
+    say which of its rows this service could overwrite and which live inside the video, or an operator
+    reads a track as a sidecar the next job would replace.
+
+    label is the only name a track has. Jellyfin names it by the index it probed the stream at and by
+    its codec and nothing else, so those are what the row shows. A server that never probed the item
+    reports no index, and the row says `Stream #?` rather than inventing one: two such tracks have to
+    read as two rows.
+
+    naming is the language tag Jellyfin reported for the stream, read through the same alias table and
+    the same three words a sidecar's naming is read through, so an embedded `chi` says exactly what a
+    `.zho.srt` says: Chinese, and not which script. A tag no alias knows - a tag that is absent
+    included - is reported as unrecognised and never guessed at.
+
+    image is Jellyfin's own mark of a track that is a picture rather than text: such a track is a
+    subtitle this service cannot read yet, and an operator looking for the titles whose only English
+    subtitle needs OCR has to see it listed rather than missing.
+
+    title is the stream's own free text ("Traditional", "SDH"), shown as what it is and read as no
+    language: a track titled "Traditional" with no tag is unrecognised, exactly as it was before this
+    row existed."""
+    label = f"Stream #{track.index}" if track.index is not None else "Stream #?"
+    if track.codec:
+        label += f" ({track.codec})"
+    return {"embedded": True, "label": label, "path": None,
+            "naming": track.language, "status": naming_status(track.language),
+            "langs": list(sidecar_langs(track.language)), "image": track.image_based,
+            "title": track.title}
+
+
+def _subtitle_entries(item) -> list:
+    """The subtitles this item has, in the order its panel lists them: its listed sidecars by path,
+    then the tracks inside its video in the order the server listed them.
+
+    Answered out of the listing the badges and the convertible mark were answered from, so a panel
+    asks the media server nothing of its own and opens no file in the media folder. It lists more than
+    a badge counts: a badge counts the one `<lang>.srt` this service writes, and every subtitle inside
+    the video is no file at all.
+
+    The server reports streams in whatever order it scanned them and keeps the sidecars in a set, whose
+    order is a hash value that changes between processes. The sidecars are listed by path, so a panel
+    reads the same way on every request; the tracks keep the server's order, which is the only order a
+    track has."""
+    return ([_sidecar_entry(item.path, path) for path in sorted(item.subtitle_paths)]
+            + [_embedded_track_entry(track) for track in item.embedded_tracks])
+
+
 def _badge_order(titles, episodes_by_show) -> list:
     """The items a library page needs badges for, in listing order: each movie,
     then the episodes of each show. The badge answers come back in this order."""
@@ -2252,6 +2321,7 @@ async def library_endpoint(server_name: str, lang: LangCode = DEFAULT_TARGET_LAN
         if title.kind == "movie":
             entry["status"] = next(badges)
             entry["convert_source"] = next(spellings)
+            entry["subtitles"] = _subtitle_entries(title)
             if entry["status"] == "unmapped":
                 entry["server_path"] = title.server_path
         else:
