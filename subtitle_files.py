@@ -135,6 +135,24 @@ def sidecar_langs(spelling: str | None) -> tuple[str, ...]:
     return SIDECAR_LANG_ALIASES.get((spelling or "").lower(), ())
 
 
+# The three words every listing shows beside a naming: the Benchmark tab's sides of a
+# pair, and the subtitle entries in a title's panel. One definition, so the two tabs
+# cannot drift into two vocabularies for the same naming.
+def naming_status(naming: str | None) -> str:
+    """What this naming says about the language its subtitle is written in: `matched`
+    when it names one language, `ambiguous` when it names Chinese without saying
+    which script - `zh`, `chi` and `zho` - and `unrecognised` when no alias knows it
+    at all, a naming that carries nothing beside the video's name included.
+
+    A naming is never read past what it says: scoring Traditional output against a
+    Simplified reference looks exactly like a bad model, so an ambiguous naming is
+    shown as ambiguous and left to the operator."""
+    langs = sidecar_langs(naming)
+    if not langs:
+        return "unrecognised"
+    return "matched" if len(langs) == 1 else "ambiguous"
+
+
 # Which Chinese script each of this table's Chinese codes is written in. A convert job
 # (GLOSSARY) needs the script and not the language, because the script is what decides the
 # conversion: a Simplified source has its vocabulary rewritten where a Traditional one is only
