@@ -25,7 +25,7 @@ import requests  # noqa: E402
 import subtitle_fetch  # noqa: E402
 import translate_gemma  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
-from media_servers import Jellyfin, PathMap  # noqa: E402
+from media_servers import JELLYFIN_IMAGE_SUBTITLE_CODECS, Jellyfin, PathMap  # noqa: E402
 from subtitle_files import LANGUAGES  # noqa: E402
 
 SAMPLE_SRT = """1
@@ -425,7 +425,11 @@ def make_mkv(tmp_path):
 
 
 
-def jellyfin_subtitle_stream(server_path, lang="eng", external=True, codec="text", title=None):
+# Jellyfin classifies which subtitle codecs are pictures rather than text and answers its streams with
+# that reading. The fake answers with it too, off the same codec list the backend falls back on, so a
+# test can ask for a PGS track the way Jellyfin reports one.
+def jellyfin_subtitle_stream(server_path, lang="eng", external=True, codec="text", title=None,
+                             index=None):
     """One subtitle stream in the shape Jellyfin reports.
 
     Jellyfin names the stream's type, its codec, its language, whether it is a
@@ -437,24 +441,38 @@ def jellyfin_subtitle_stream(server_path, lang="eng", external=True, codec="text
     no path of its own; a test that wants the external flag to be the thing under
     test sets one.
 
+    index is the number Jellyfin probed this stream at. It names a track inside a
+    video by that number and its codec and nothing else, so a test that wants a
+    track labelled the way a title's subtitle list labels it sets one.
+
     title is the stream's free-text Title, which Jellyfin carries only when the file
-    names one ("Traditional", "SDH", "Forced"). No stream carries it unless a test
-    asks for it, because the backend reads no stream's Title: a test that sets one
-    is showing that naming a script there changes nothing."""
+    names one ("Traditional", "SDH", "Forced"). No badge and no convert source reads
+    it: a test that sets one is showing that naming a script there changes nothing,
+    only what a title's subtitle list has to show as free text."""
     stream = {"Codec": codec, "Type": "Subtitle", "Language": lang, "IsExternal": external,
-              "Path": server_path, "IsTextSubtitleStream": True, "SupportsExternalStream": True}
+              "Path": server_path,
+              "IsTextSubtitleStream": (codec or "").lower() not in JELLYFIN_IMAGE_SUBTITLE_CODECS,
+              "SupportsExternalStream": True}
+    if index is not None:
+        stream["Index"] = index
     return stream if title is None else {**stream, "Title": title}
 
-
-def jellyfin_video_stream(server_path, codec="h264"):
+def jellyfin_video_stream(server_path, codec="h264", index=None):
     """The video track itself, as Jellyfin reports it in MediaStreams."""
-    return {"Codec": codec, "Type": "Video", "Height": 1080, "Width": 1920,
-            "IsExternal": False, "Path": server_path}
+    return _with_index({"Codec": codec, "Type": "Video", "Height": 1080, "Width": 1920,
+                        "IsExternal": False, "Path": server_path}, index)
 
 
-def jellyfin_audio_stream(lang="eng", codec="ac3"):
+def jellyfin_audio_stream(lang="eng", codec="ac3", index=None):
     """An audio track inside the video file: Jellyfin gives it no path of its own."""
-    return {"Codec": codec, "Type": "Audio", "Language": lang, "IsExternal": False, "Path": None}
+    return _with_index({"Codec": codec, "Type": "Audio", "Language": lang, "IsExternal": False,
+                        "Path": None}, index)
+
+
+def _with_index(stream, index):
+    """This stream as Jellyfin would answer it after probing the file: numbered in the order it
+    probed them. A test that names no index is asking for a stream the server never numbered."""
+    return stream if index is None else {**stream, "Index": index}
 
 
 def item_with_media_streams(item, *streams):
@@ -473,15 +491,15 @@ SEVERANCE_S01E02 = "/data/media/TV/Severance/S01E02"
 # inside its video files. The `.en.srt` sidecars are the source language this
 # backend translates: Jellyfin lists them like any other sidecar.
 ARRIVAL_STREAMS = [
-    jellyfin_video_stream(f"{ARRIVAL}.mkv"),
-    jellyfin_audio_stream(),
-    jellyfin_subtitle_stream(None, lang="chi", external=False, codec="subrip"),
-    jellyfin_subtitle_stream(f"{ARRIVAL}.en.srt"),
+    jellyfin_video_stream(f"{ARRIVAL}.mkv", index=0),
+    jellyfin_audio_stream(index=1),
+    jellyfin_subtitle_stream(None, lang="chi", external=False, codec="subrip", index=2),
+    jellyfin_subtitle_stream(f"{ARRIVAL}.en.srt", index=3),
 ]
 SEVERANCE_EPISODE_STREAMS = [
-    jellyfin_video_stream(None),
-    jellyfin_audio_stream(),
-    jellyfin_subtitle_stream(None, external=False, codec="subrip"),
+    jellyfin_video_stream(None, index=0),
+    jellyfin_audio_stream(index=1),
+    jellyfin_subtitle_stream(None, external=False, codec="subrip", index=2),
 ]
 
 
