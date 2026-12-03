@@ -977,9 +977,9 @@ function renderSeasons(seasons) {
 }
 
 // One episode's row. Its checkbox, number, name and badge sit under the label that makes clicking
-// the row select it, exactly as they did before these rows existed. Beside them: the compact mark
-// that says what this episode holds without expanding, and the button that expands it into the
-// same subtitle rows a movie's panel shows (#84).
+// the row select it, exactly as they did before these rows existed. Beside them: the episode
+// subtitle mark (GLOSSARY) that says what this episode holds without expanding, and the button that
+// expands it into the same subtitle rows a movie's panel shows (#84).
 function episodeRow(show, season, e, wholeShow, seasons) {
     const unavailable = unreachable(e);
     const box = el('input', { type: 'checkbox', disabled: wholeShow || unavailable });
@@ -1000,7 +1000,7 @@ function episodeRow(show, season, e, wholeShow, seasons) {
     return row;                                  // no entries: the mark already says there are none
 }
 
-// The compact mark on an episode row (#84), readable in a sixty-episode list without expanding.
+// The episode subtitle mark (GLOSSARY), readable in a sixty-episode list without expanding.
 // The count of files leads, because a file no naming resolves is still a file the episode has.
 // Then the languages these namings can name - for a `.zho.srt` both Chinese codes, which is what
 // the expanded rows say too, and what the panel never resolves to one of them.
@@ -1030,8 +1030,8 @@ function episodeExpandControl(season, e, seasons) {
 }
 
 // An expanded episode's rows, or null for a row that is collapsed. The rows a movie's panel shows,
-// indented under the episode row they belong to, built from the same entries the compact mark
-// counted, so the mark and the list cannot disagree.
+// indented under the episode row they belong to, built from the same entries the episode subtitle
+// mark counted, so the mark and the list cannot disagree.
 function expandedSubtitleRows(e) {
     if (!state.expandedEpisodes.has(e.id)) return null;
     return el('div', { className: 'episode-subtitles' }, subtitleRows(e.subtitles ?? []));
