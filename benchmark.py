@@ -14,8 +14,8 @@ from pathlib import Path
 import pysubs2
 from sacrebleu.metrics import CHRF
 
-from subtitle_files import (language_name, naming_status, sidecar_langs, sidecar_named,
-                            sidecar_spelling, subtitle_suffix)
+from subtitle_files import (language_name, naming_status, sidecar_langs, sidecar_named, sidecar_spelling,
+                            subtitle_suffix)
 
 
 def candidates(titles, episodes_by_show, source_lang: str, target_lang: str) -> list[dict]:
@@ -62,8 +62,9 @@ def _side(spellings: list[str], lang: str) -> dict | None:
 
     The naming is read back out of the spelling that matched, never assumed from
     the language asked for, because that is the whole point of reporting it. The
-    status word is `subtitle_files.naming_status`, the same one a title's subtitle
-    entries (GLOSSARY) answer with, so both tabs describe one naming the same way."""
+    status word is `subtitle_files.naming_status` - the same three words a subtitle
+    reading (GLOSSARY) and a title's subtitle entries (GLOSSARY) answer with - so
+    every tab and every panel describe one naming the same way."""
     matches = [(len(sidecar_langs(spelling)), spelling) for spelling in spellings
                if lang in sidecar_langs(spelling)]
     if not matches:

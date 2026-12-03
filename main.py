@@ -30,8 +30,8 @@ from translate_gemma import (TEMPERATURE, TRANSLATE_GEMMA_MODEL, TranslateGemmaC
                              models_url as llama_swap_models_url, uses_translategemma_prompt)
 from subtitle_files import (DEFAULT_TARGET_LANG, LANGUAGES, SOURCE_LANG, canonical_lang, convert_source,
                             is_source_subtitle, is_video_file, naming_status, output_subtitle_path,
-                            partial_subtitle_path, sidecar_langs, sidecar_named, sidecar_spelling,
-                            sidecar_subtitle_path, strip_source_suffix, subtitle_suffix)
+                            partial_subtitle_path, sidecar_langs, sidecar_named, sidecar_reading,
+                            sidecar_subtitle_path, strip_source_suffix)
 
 try:
     from google import genai
@@ -1998,15 +1998,22 @@ def _sidecar_entry(video_path: str | None, path: str) -> dict:
     path no path map reaches, which has no video name to read a naming off. Such an entry is still
     listed, by its filename alone.
 
-    status and langs are the Benchmark tab's own reading of the naming (subtitle_files.naming_status
-    and its alias table), so a `.zho.srt` says the same thing in both tabs. A naming that resolves to
-    nothing is reported, never dropped: a title whose only Chinese file is spelled `.zho.srt` badges
-    missing whatever that reading says about it.
+    naming_status, langs, marker and ai are that file's subtitle reading (GLOSSARY): `sidecar_reading`
+    in `subtitle_files` answers them out of the name alone, and they carry what the name puts beside
+    its language and whether the name is one this service wrote. The three status words are the
+    Benchmark tab's own, so a `.zho.srt` says the same thing in both tabs, and this field is named
+    `naming_status` and not `status` because `status` names the badge (GLOSSARY: Badge) in the same
+    answer.
+
+    A naming that resolves to nothing is reported, never dropped: a title whose only Chinese file is
+    spelled `.zho.srt` badges missing whatever that reading says about it. The reading is display-only:
+    a job reads the alias lookup in `subtitle_files`, so what a row says here moves no badge, no
+    convertible mark and no benchmark pair.
     """
-    naming = sidecar_spelling(video_path, path) if video_path else None
+    reading = sidecar_reading(video_path, path)
     return {"embedded": False, "filename": os.path.basename(path), "path": path,
-            "naming": subtitle_suffix(naming) if naming else None,
-            "status": naming_status(naming), "langs": list(sidecar_langs(naming))}
+            "naming": reading.naming, "naming_status": reading.status,
+            "langs": list(reading.langs), "marker": reading.marker, "ai": reading.ai}
 
 
 def _embedded_track_entry(track) -> dict:
@@ -2032,12 +2039,16 @@ def _embedded_track_entry(track) -> dict:
 
     title is the stream's own free text ("Traditional", "SDH"), shown as what it is and read as no
     language: a track titled "Traditional" with no tag is unrecognised, exactly as it was before this
-    row existed."""
+    row existed.
+
+    It carries no naming marker and no AI mark (GLOSSARY): its naming is a tag the media server
+    reported, not a name this service could have written, and no name here carries `(AI)`.
+    """
     label = f"Stream #{track.index}" if track.index is not None else "Stream #?"
     if track.codec:
         label += f" ({track.codec})"
     return {"embedded": True, "label": label, "path": None,
-            "naming": track.language, "status": naming_status(track.language),
+            "naming": track.language, "naming_status": naming_status(track.language),
             "langs": list(sidecar_langs(track.language)), "image": track.image_based,
             "title": track.title}
 
@@ -2049,12 +2060,22 @@ def _subtitle_entries(item) -> list:
     The same entries for both kinds of title: a movie's panel reads them off its library card, an
     episode's off its row in its show's panel. Each one names the file or the track, its backend path
     where it has one, the naming this service reads its language off, and what that naming says about
-    the language.
+    the language. Each sidecar entry carries that file's subtitle reading (GLOSSARY), read from its own
+    name: a library filled by Bazarr, and one holding this service's own translations, reads as
+    languages rather than as a wall of unrecognised rows.
 
-    Answered out of the listing the badges and the convertible mark were answered from, so a panel
-    asks the media server nothing of its own and opens no file in the media folder. It lists more than
-    a badge counts: a badge counts the one `<lang>.srt` this service writes, and a subtitle inside the
-    video is no file at all.
+    Display only. The badge and the convertible mark are answered the way they were, and a job reads
+    the alias lookup in `subtitle_files`, so what a row says here changes nothing a job or a benchmark
+    run does. The entries come from the item the page is already answering - the same listing the badges
+    and the convertible mark were answered from - so a panel asks the media server nothing of its own
+    and opens no file in the media folder.
+
+    They list more than a badge counts: a badge counts the one `<lang>.srt` this service writes, and a
+    subtitle inside the video is no file at all.
+
+    An item whose video path no path map reaches still lists what the server reported beside it, named
+    by filename alone, and lists its tracks: a track needs no path map rule, and the operator who most
+    needs these words is the one whose file this service cannot open.
 
     The server reports a title's streams in whatever order it scanned them and keeps the sidecars in a
     set, whose order is a hash value that changes between processes. The sidecars are listed by path,

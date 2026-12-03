@@ -448,38 +448,56 @@ function showWhyRows(show) {
 // The rows themselves.
 // What one subtitle of a title says in its panel: the entry the media server reported, the naming
 // this service read its language off, and what that naming says about that language. The words are
-// the Benchmark tab's own (NAMING_NOTE), so a `.zho.srt` reads the same in both tabs.
+// the Benchmark tab's own (NAMING_NOTE), so a `.zho.srt` reads the same in both tabs. The row's own
+// status is `naming_status`, because `status` is its title's badge and one row carries both.
+//
+// A naming can carry a word beside its language, and the row shows it as the free text it is: Bazarr
+// writes `forced`, `hi` and `sdh`, and a name this service writes for the translation of a subtitle
+// held in another format carries that format before the language it wrote. Showing `forced` as a
+// language would say a forced subtitle covers only foreign dialogue in another language. The row also
+// says when the name is one this service writes for a translation of its own - it says what the name
+// is, and not who made the file, because a hand-made file named the same way carries the same mark.
 //
 // A file Jellyfin listed that carries no naming of this title is still listed, by its filename: an
 // `.ass` beside the video, a subtitle under `Subs/`, and `Arrival.srt` - the video's own name with no
-// language in it. Leaving any of them out would read as a title that has no such file.
+// language in it. Leaving any of them out would read as a title that has no such file. A name this
+// service wrote for a subtitle that named no language carries no naming of the video either -
+// `Arrival(AI).zh-TW.srt` begins with `(AI)`, not with `Arrival.` - and its languages are still worth
+// showing, so the row lists them beside the filename.
 //
 // An entry inside the video (#81) has no file to name, so the row names it by the stream the media
 // server probed it at, and says which of the two it is: only a file beside the video is something
 // this app could overwrite. Such an entry names a language through the tag the server reported for
-// it, so a track with no tag has no naming for a different reason than a file with none.
+// it, so a track with no tag has no naming for a different reason than a file with none. It carries
+// no word beside its language and never this app's own mark: a tag is not a name this app wrote.
 const NO_NAMING_OF_THIS_TITLE = 'no naming of this title';
 const NO_LANGUAGE_IN_ITS_TAG = 'no language in its tag';
 const IMAGE_SUBTITLE = 'image subtitle';
+const MARKER_BESIDE_THE_LANGUAGE = 'a word the name puts beside its language; it names no language';
+const OWN_TRANSLATION_NAME = "named like this app's own translation";
 
 function subtitleRow(s) {
     // The backend path is the row's title, not its text: a panel wants the file name, and the full
     // path only when a mount or a path map looks wrong. A track inside the video has no path at all.
-    const row = el('div', { className: `subtitle-row ${s.status}${s.embedded ? ' embedded' : ''}`,
+    const row = el('div', { className: `subtitle-row ${s.naming_status}${s.embedded ? ' embedded' : ''}`,
                             title: s.path || '' });
     row.append(el('span', { className: 'subtitle-kind', textContent: s.embedded ? 'inside the video' : 'file' }));
     row.append(el('span', { className: 'subtitle-name', textContent: s.embedded ? s.label : s.filename }));
     if (s.image) row.append(el('span', { className: 'chip-warn image', textContent: IMAGE_SUBTITLE }));
-    if (!s.naming) {
+    if (s.naming) {
+        row.append(el('code', { className: 'subtitle-naming', textContent: s.naming }));
+        if (s.marker) row.append(el('code', { className: 'subtitle-marker', textContent: s.marker,
+                                             title: MARKER_BESIDE_THE_LANGUAGE }));
+    } else {
         row.append(el('span', { className: 'chip-warn unrecognised',
             textContent: s.embedded ? NO_LANGUAGE_IN_ITS_TAG : NO_NAMING_OF_THIS_TITLE }));
-        if (s.title) row.append(el('span', { className: 'subtitle-track-title', textContent: s.title }));
-        return row;
     }
-    row.append(el('code', { className: 'subtitle-naming', textContent: s.naming }));
     if (s.langs.length) row.append(el('span', { className: 'subtitle-langs', textContent: s.langs.join(' / ') }));
-    const note = NAMING_NOTE[s.status];
-    if (note) row.append(el('span', { className: `chip-warn ${s.status}`, textContent: note }));
+    // The note explains a naming the row could show, and the chip above already explains a row with
+    // no naming to show: one row says each thing once.
+    const note = s.naming ? NAMING_NOTE[s.naming_status] : null;
+    if (note) row.append(el('span', { className: `chip-warn ${s.naming_status}`, textContent: note }));
+    if (s.ai) row.append(el('span', { className: 'subtitle-ai', textContent: OWN_TRANSLATION_NAME }));
     if (s.title) row.append(el('span', { className: 'subtitle-track-title', textContent: s.title }));
     return row;
 }

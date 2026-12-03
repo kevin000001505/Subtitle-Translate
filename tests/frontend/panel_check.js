@@ -201,8 +201,8 @@ const ARRIVAL = {
     status: 'missing', convert_source: null,
     subtitles: [
         { embedded: false, filename: 'Arrival.en.srt', path: '/media/Movies/Arrival (2016)/Arrival.en.srt',
-          naming: '.en.srt', status: 'matched', langs: ['en'] },
-        { embedded: true, label: 'Stream #2 (subrip)', path: null, naming: 'chi', status: 'ambiguous',
+          naming: '.en.srt', naming_status: 'matched', langs: ['en'], marker: null, ai: false },
+        { embedded: true, label: 'Stream #2 (subrip)', path: null, naming: 'chi', naming_status: 'ambiguous',
           langs: ['zh-TW', 'zh-CN'], image: false, title: null },
     ],
 };
@@ -216,7 +216,7 @@ const ELSEWHERE = {
     status: 'unmapped', convert_source: null, server_path: '/data/JellyBridge/Elsewhere.mkv',
     subtitles: [
         { embedded: true, label: 'Stream #1 (hdmv_pgs_subtitle)', path: null, naming: 'eng',
-          status: 'matched', langs: ['en'], image: true, title: null },
+          naming_status: 'matched', langs: ['en'], image: true, title: null },
     ],
 };
 
@@ -235,7 +235,25 @@ const ARRIVAL_AFTER_A_JOB = {
     subtitles: [
         ARRIVAL.subtitles[0],
         { embedded: false, filename: 'Arrival.zh-TW.srt', path: '/media/Movies/Arrival (2016)/Arrival.zh-TW.srt',
-          naming: '.zh-TW.srt', status: 'matched', langs: ['zh-TW'] },
+          naming: '.zh-TW.srt', naming_status: 'matched', langs: ['zh-TW'], marker: null, ai: false },
+        ARRIVAL.subtitles[1],
+    ],
+};
+
+// The same title in a library that Bazarr filled, and that this app's own translate jobs wrote into
+// (#82): a sidecar whose name carries a word Bazarr put beside the language, and a sidecar named
+// `(AI)` because a translate job wrote it and the subtitle it translated named no language. The
+// backend reads both as `zh-TW`, where the alias table alone read neither. (tests/test_subtitle_readings.py)
+const ARRIVAL_WITH_MARKED_NAMES = {
+    ...ARRIVAL,
+    subtitles: [
+        { embedded: false, filename: 'Arrival.forced.zh-TW.srt',
+          path: '/media/Movies/Arrival (2016)/Arrival.forced.zh-TW.srt',
+          naming: '.forced.zh-TW.srt', naming_status: 'matched', langs: ['zh-TW'],
+          marker: 'forced', ai: false },
+        { embedded: false, filename: 'Arrival(AI).zh-TW.srt',
+          path: '/media/Movies/Arrival (2016)/Arrival(AI).zh-TW.srt',
+          naming: null, naming_status: 'matched', langs: ['zh-TW'], marker: null, ai: true },
         ARRIVAL.subtitles[1],
     ],
 };
@@ -246,7 +264,7 @@ const EXpanse_EPISODE = {
     id: 'e4', number: 1, name: 'Dolor', status: 'unmapped', convert_source: null,
     server_path: '/data/JellyBridge/Discover/The Expanse (2015)/S01E01.mkv',
     subtitles: [
-        { embedded: true, label: 'Stream #2 (subrip)', path: null, naming: 'eng', status: 'matched',
+        { embedded: true, label: 'Stream #2 (subrip)', path: null, naming: 'eng', naming_status: 'matched',
           langs: ['en'], image: false, title: null },
     ],
 };
@@ -303,6 +321,7 @@ const SCENARIOS = {
         app.afterAJob(ARRIVAL_AFTER_A_JOB);      // the panel stayed open while the job ran
         return await wordsIn(app);
     },
+    'names-bazarr-and-this-app-wrote': async () => wordsIn(openCard(ARRIVAL_WITH_MARKED_NAMES)),
 };
 
 async function wordsIn(app) {

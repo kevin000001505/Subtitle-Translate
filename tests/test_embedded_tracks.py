@@ -53,7 +53,7 @@ def test_a_movie_lists_the_subtitle_track_inside_its_video(library):
 
     assert panel_entries(library) == [
         {"embedded": True, "label": "Stream #2 (subrip)", "path": None, "naming": "eng",
-         "status": "matched", "langs": ["en"], "image": False, "title": None},
+         "naming_status": "matched", "langs": ["en"], "image": False, "title": None},
     ]
 
 
@@ -69,12 +69,12 @@ def test_a_movie_lists_its_embedded_tracks_after_the_files_beside_its_video(libr
 
     assert panel_entries(library) == [
         {"embedded": False, "filename": "Arrival.en.srt", "path": backend_path(library, f"{ARRIVAL}.en.srt"),
-         "naming": ".en.srt", "status": "matched", "langs": ["en"]},
+         "naming": ".en.srt", "naming_status": "matched", "langs": ["en"], "marker": None, "ai": False},
         {"embedded": False, "filename": "Arrival.zh-TW.srt",
          "path": backend_path(library, f"{ARRIVAL}.zh-TW.srt"), "naming": ".zh-TW.srt",
-         "status": "matched", "langs": ["zh-TW"]},
+         "naming_status": "matched", "langs": ["zh-TW"], "marker": None, "ai": False},
         {"embedded": True, "label": "Stream #2 (subrip)", "path": None, "naming": "eng",
-         "status": "matched", "langs": ["en"], "image": False, "title": None},
+         "naming_status": "matched", "langs": ["en"], "image": False, "title": None},
     ]
 
 
@@ -89,7 +89,7 @@ def test_an_embedded_chi_or_zho_track_reads_as_chinese_without_saying_which_scri
         reread(library)
 
         entry, = panel_entries(library)
-        assert (entry["naming"], entry["status"], entry["langs"]) == (tag, "ambiguous",
+        assert (entry["naming"], entry["naming_status"], entry["langs"]) == (tag, "ambiguous",
                                                                       ["zh-TW", "zh-CN"])
 
 
@@ -185,7 +185,7 @@ def test_a_streams_title_is_free_text_and_resolves_no_language(library):
               jellyfin_subtitle_stream(None, lang="eng", external=False, codec="ass", index=3,
                                        title="SDH"))
 
-    assert [(e["label"], e["title"], e["naming"], e["status"], e["langs"])
+    assert [(e["label"], e["title"], e["naming"], e["naming_status"], e["langs"])
             for e in panel_entries(library)] == [
         ("Stream #1 (subrip)", "Traditional", None, "unrecognised", []),
         ("Stream #2 (subrip)", "Traditional", "chi", "ambiguous", ["zh-TW", "zh-CN"]),
@@ -203,7 +203,7 @@ def test_an_embedded_track_reaches_a_title_whose_video_path_no_path_map_rule_cov
 
     assert panel_entries(library, "Elsewhere") == [
         {"embedded": True, "label": "Stream #1 (hdmv_pgs_subtitle)", "path": None, "naming": "eng",
-         "status": "matched", "langs": ["en"], "image": True, "title": None},
+         "naming_status": "matched", "langs": ["en"], "image": True, "title": None},
     ]
     assert library_card(library, "Elsewhere")["status"] == "unmapped"
     assert library_card(library, "Elsewhere")["server_path"] == "/data/JellyBridge/Elsewhere.mkv"
@@ -247,7 +247,7 @@ def test_embedded_tracks_move_no_badge_no_convertible_mark_and_no_benchmark_pair
     reread(library)
 
     assert (page_marks(library), candidate_pairs(library)) == before
-    assert [(e["label"], e["status"], e["image"]) for e in panel_entries(library) if e["embedded"]] == [
+    assert [(e["label"], e["naming_status"], e["image"]) for e in panel_entries(library) if e["embedded"]] == [
         ("Stream #4 (subrip)", "ambiguous", False),
         ("Stream #5 (hdmv_pgs_subtitle)", "matched", True),
         ("Stream #6 (subrip)", "ambiguous", False),

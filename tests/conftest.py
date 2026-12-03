@@ -798,7 +798,7 @@ def library_card(lib, name: str = "Arrival", lang: str = "zh-TW") -> dict:
 
 def subtitles_of(entry) -> list:
     """One title's subtitle entries, as its panel lists them: which kind it is, its name, its path,
-    its naming, its status, and the languages that naming can name.
+    its naming, its naming status, and the languages that naming can name.
 
     The panel's own list, in the order the backend answers it, and one shape for both kinds of
     entry. A `sidecar` is a listed sidecar (GLOSSARY): a file next to the video, named by its
@@ -807,14 +807,16 @@ def subtitles_of(entry) -> list:
     carrying no path at all.
 
     naming is None for a sidecar the backend read no naming of the video from, and the language tag
-    the server reported for a track; status is `matched`, `ambiguous` or `unrecognised` - the
-    Benchmark tab's three words for a naming.
+    the server reported for a track; naming_status is `matched`, `ambiguous` or `unrecognised` - the
+    Benchmark tab's three words for a naming - and is named `naming_status` in the answer because
+    `status` names the badge (GLOSSARY: Badge). A sidecar entry also carries that file's subtitle
+    reading (GLOSSARY): its `marker` and its `ai`.
 
     Every test that checks what a title's panel holds reads the answer here, so a change to the
     entry shape lands in one place, and no test can name one kind of entry by accident."""
     return [("embedded" if s["embedded"] else "sidecar",
              s["label"] if s["embedded"] else s["filename"],
-             s["path"], s["naming"], s["status"], list(s["langs"]))
+             s["path"], s["naming"], s["naming_status"], list(s["langs"]))
             for s in entry["subtitles"]]
 
 

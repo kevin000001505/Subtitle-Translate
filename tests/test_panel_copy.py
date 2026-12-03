@@ -6,9 +6,9 @@ the shared fixture's titles, clicks the card, and prints the words the panel is 
 state of every checkbox in it. A test names those words, or a checkbox's state, and never a function's
 return value.
 
-The entries the harness hands the panel are written out by hand from the same fixtures #80, #81 and #84
-pin, and tests/test_unreachable_title_panel.py pins that the two pages really answer those fields, so
-what the panel draws here is what the backend really sends.
+The entries the harness hands the panel are written out by hand from the same fixtures #80, #81, #82 and
+#84 pin, and tests/test_unreachable_title_panel.py pins that the two pages really answer those fields,
+so what the panel draws here is what the backend really sends.
 
 Whether a browser lets an operator drag those words out, and how they look, has no seam here and is
 covered by QA, as #85's Seams say. What this seam can pin is that the words are standing in the panel
@@ -122,6 +122,28 @@ def test_a_movies_panel_lists_the_file_beside_it_and_the_track_inside_its_video(
     assert "Stream #2 (subrip)" in panel_words(view)
     assert "inside the video" in panel_words(view)
     assert "The badge counts only the zh-TW.srt this app writes." in panel_words(view)
+
+
+def test_a_panel_shows_the_word_bazarr_put_beside_a_language_and_the_names_this_app_wrote():
+    """#82 read in the panel this merge puts a title's subtitles in. A library whose names Bazarr
+    wrote, and whose names this app's own translate jobs wrote, reads as languages instead of as rows
+    that say nothing.
+
+    `forced` shows as the word the name puts beside its language, and the row still says which
+    language the file is. The name a translate job wrote for a subtitle that named no language carries
+    no naming of the video - it begins with `(AI)`, not with `Arrival.` - so the row says that, and the
+    file is still read as Traditional Chinese and marked as a name this app writes."""
+    view = panel("names-bazarr-and-this-app-wrote")
+    rows = panel_words(view)
+
+    assert "Arrival.forced.zh-TW.srt" in rows
+    assert ".forced.zh-TW.srt" in rows and "forced" in rows      # the word, shown as what it is
+    assert rows.count("zh-TW") == 2, rows                        # both files read as one language
+    assert "Arrival(AI).zh-TW.srt" in rows
+    assert "no naming of this title" in rows                     # the name is not a naming of the video
+    assert "named like this app's own translation" in rows
+    assert "no alias recognises this naming" not in rows         # neither name reads as nothing
+    assert "# toast (empty)" in view
 
 
 def test_a_panel_says_no_subtitle_of_a_title_is_a_track_when_none_of_them_is():

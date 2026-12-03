@@ -150,6 +150,14 @@ main { padding: 20px 24px; }
 .subtitle-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .subtitle-naming { padding: 1px 5px; border-radius: 4px; background: rgba(255, 255, 255, 0.08); }
 .subtitle-langs { font-size: .8rem; color: var(--muted); }
+/* A word the name puts beside its language (#82): Bazarr writes `forced`, `hi` and `sdh`, and a name
+   this app writes for a translated subtitle carries the format it translated out of. Shown as code
+   like the naming itself, because it is part of the name and not a language. */
+.subtitle-marker { padding: 1px 5px; border-radius: 4px; background: rgba(255, 255, 255, 0.05);
+    color: var(--muted); font-size: .8rem; }
+/* The name is one of the shapes this app writes for a translation of its own (#82). A note, not a
+   warning: nothing is wrong with the file. */
+.subtitle-ai { font-size: .74rem; color: var(--muted); font-style: italic; }
 /* Which of the two kinds a row is (#81, #85): only a file beside the video is something this app can
    overwrite, so a panel that lists both has to say which row is which. */
 .subtitle-kind { font-size: .74rem; color: var(--muted); white-space: nowrap; }
