@@ -169,6 +169,17 @@ main { padding: 20px 24px; }
 .episode { display: flex; align-items: center; gap: 10px; padding: 6px 4px; font-size: .9rem; }
 .episode.unavailable { color: var(--muted); }
 .episode .ep-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* An episode row's parts (#84): the label that selects the episode keeps the clickable area it had,
+   the mark beside it stays on one line so a sixty-episode list still reads, and the expand control
+   is a real button, so a keyboard reaches it and focus is visible. */
+.ep-select { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; }
+.ep-mark { font-size: .76rem; color: var(--muted); white-space: nowrap; }
+.ep-expand { font: inherit; font-size: .75rem; padding: 3px 8px; background: none; color: var(--muted);
+    border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+.ep-expand:hover { color: var(--text); border-color: var(--muted); }
+.ep-expand:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* The rows an expanded episode drops in, indented under the row they belong to. */
+.episode-subtitles { padding-left: 26px; }
 .sheet-foot { padding: 12px 18px; border-top: 1px solid var(--line); text-align: right; }
 
 /* ── Jobs panel ─────────────────────────────────────────── */
