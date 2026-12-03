@@ -19,23 +19,8 @@ tests/test_embedded_tracks.py), and that neither kind of unreachable title can b
 (`test_a_show_whose_files_are_all_unmapped_is_reported_as_unmapped`, in tests/test_library.py, and
 tests/test_convert.py).
 """
-import main
-from conftest import episodes_with_streams, jellyfin_subtitle_stream, subtitles_of
-
-
-def reread(lib) -> None:
-    """Drop the cached library listing, so the next page really asks Jellyfin again."""
-    main._library_cache.clear()
-
-
-def card_page(lib, lang: str = "zh-TW") -> list:
-    """Every library card, as the page answers it."""
-    return lib.client.get(f"/library/jellyfin?lang={lang}").json()["titles"]
-
-
-def card(lib, name: str, lang: str = "zh-TW") -> dict:
-    """One library card, as the page answers it."""
-    return [t for t in card_page(lib, lang) if t["name"] == name][0]
+from conftest import (episodes_with_streams, jellyfin_subtitle_stream, library_card, reread,
+                      subtitles_of)
 
 
 def episodes_page(lib, show_id: str, lang: str = "zh-TW") -> list:
@@ -55,7 +40,7 @@ def test_a_title_the_media_server_lists_with_no_file_at_all_still_gets_a_card(li
          "ParentId": "lib-movies"}]}
     reread(library)
 
-    title = card(library, "Not Downloaded")
+    title = library_card(library, "Not Downloaded")
     assert (title["status"], title["subtitles"]) == ("unavailable", [])
     assert "server_path" not in title
 
@@ -79,7 +64,8 @@ def test_a_show_page_lists_every_episode_of_a_show_that_has_no_files(library):
             for season, number, status, path, entries in episodes_page(library, "s1")] == [
         (1, 1, "unavailable", None, []), (1, 2, "unavailable", None, []), (2, 1, "unavailable", None, []),
     ]
-    assert (card(library, "Severance")["status"], "server_path" in card(library, "Severance")) == (
+    assert (library_card(library, "Severance")["status"],
+            "server_path" in library_card(library, "Severance")) == (
         "unavailable", False)
 
 

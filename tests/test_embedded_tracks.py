@@ -1,4 +1,4 @@
-"""Embedded tracks: the subtitle tracks inside a video, listed in a title's subtitle list.
+"""Embedded tracks: the subtitle tracks inside a video, listed as a title's subtitle entries.
 
 Seam (#81): `GET /library/{server}` through the `library` fixture's TestClient against the Jellyfin
 HTTP fake, plus the Jellyfin client's own item reading in the style of tests/test_media_servers.py.
@@ -8,7 +8,7 @@ reads as is answered through the endpoint, the way a badge and a convertible mar
 No test writes a file under the fixture's media folder for a track to be found: a track inside the
 video is no file this backend can open, which is the whole difference between it and a listed sidecar
 (GLOSSARY). That difference is why no badge counts a track, why a convert job never reads one, and why
-a title's subtitle list has to say which of its rows this service could overwrite.
+a title's subtitle entries have to say which of their rows this service could overwrite.
 
 What the page draws from these entries - the embedded mark, the image-subtitle mark, the stream's own
 Title - has no automated seam in this repo and is covered by QA, as #80's Seams say.
@@ -19,16 +19,10 @@ pairs with tracks listed in it. A convert job's source choice with an embedded t
 named in tests/test_convert.py (`test_a_chinese_track_inside_the_video_is_no_convert_source_...`) and
 is not repeated here.
 """
-import main
-
-from conftest import (ARRIVAL, JELLYFIN_ITEMS, jellyfin_audio_stream, jellyfin_subtitle_stream,
-                      jellyfin_video_stream)
+from conftest import (ARRIVAL, JELLYFIN_ITEMS, backend_path, jellyfin_audio_stream,
+                      jellyfin_subtitle_stream, jellyfin_video_stream, library_card, library_cards,
+                      reread)
 from test_benchmark_candidates import ask, names_of
-
-
-def backend_path(lib, server_path: str) -> str:
-    """The media-folder path this fixture's path map answers this Jellyfin path with."""
-    return server_path.replace("/data/media", str(lib.root))
 
 
 def title_has(lib, *streams, item_id="m1") -> None:
@@ -41,25 +35,10 @@ def title_has(lib, *streams, item_id="m1") -> None:
     lib.http.title_items = {"Items": items}
 
 
-def reread(lib) -> None:
-    """Drop the cached library listing, so the next page really asks Jellyfin again."""
-    main._library_cache.clear()
-
-
-def card_page(lib, lang="zh-TW") -> list:
-    """Every library card, as the page answers it."""
-    return lib.client.get(f"/library/jellyfin?lang={lang}").json()["titles"]
-
-
-def card(lib, name="Arrival", lang="zh-TW") -> dict:
-    """One library card, as the page answers it."""
-    return [t for t in card_page(lib, lang) if t["name"] == name][0]
-
-
 def panel_entries(lib, name="Arrival", lang="zh-TW") -> list:
-    """One card's subtitle list, as the backend answers it: every entry, in the order a panel lists
-    them."""
-    return card(lib, name, lang)["subtitles"]
+    """One card's subtitle entries (GLOSSARY), as the backend answers them: every entry, in the order
+    a panel lists them."""
+    return library_card(lib, name, lang)["subtitles"]
 
 
 def test_a_movie_lists_the_subtitle_track_inside_its_video(library):
@@ -79,10 +58,10 @@ def test_a_movie_lists_the_subtitle_track_inside_its_video(library):
 
 
 def test_a_movie_lists_its_embedded_tracks_after_the_files_beside_its_video(library):
-    """Criterion 2: a track inside the video joins the list after the subtitle files the server
-    reported next to the video, so an operator reads first what this service could overwrite and then
-    what lives inside it. A listed sidecar says it is not embedded and keeps its filename and its full
-    backend path; a track says it is embedded and has neither, because it has no file."""
+    """Criterion 2: a track inside the video joins its title's entries after its listed sidecars, so
+    an operator reads first what this service could overwrite and then what lives inside it. A listed
+    sidecar says it is not embedded and keeps its filename and its full backend path; a track says it
+    is embedded and has neither, because it has no file."""
     title_has(library, jellyfin_video_stream(f"{ARRIVAL}.mkv", index=0), jellyfin_audio_stream(index=1),
               jellyfin_subtitle_stream(f"{ARRIVAL}.en.srt", index=4),
               jellyfin_subtitle_stream(None, lang="eng", external=False, codec="subrip", index=2),
@@ -226,8 +205,8 @@ def test_an_embedded_track_reaches_a_title_whose_video_path_no_path_map_rule_cov
         {"embedded": True, "label": "Stream #1 (hdmv_pgs_subtitle)", "path": None, "naming": "eng",
          "status": "matched", "langs": ["en"], "image": True, "title": None},
     ]
-    assert card(library, "Elsewhere")["status"] == "unmapped"
-    assert card(library, "Elsewhere")["server_path"] == "/data/JellyBridge/Elsewhere.mkv"
+    assert library_card(library, "Elsewhere")["status"] == "unmapped"
+    assert library_card(library, "Elsewhere")["server_path"] == "/data/JellyBridge/Elsewhere.mkv"
 
 
 def candidate_pairs(lib) -> list:
@@ -241,7 +220,7 @@ def page_marks(lib) -> tuple:
     """What every library card says about this service's own work: its badge, its convertible mark,
     and a show's count of convertible episodes."""
     return tuple((t["name"], t["status"], t["convert_source"] if t["kind"] == "movie" else t["convertible"])
-                 for t in card_page(lib))
+                 for t in library_cards(lib))
 
 
 def test_embedded_tracks_move_no_badge_no_convertible_mark_and_no_benchmark_pair(library):
@@ -279,4 +258,4 @@ def test_embedded_tracks_move_no_badge_no_convertible_mark_and_no_benchmark_pair
               jellyfin_subtitle_stream(None, lang="chi", external=False, codec="subrip", index=3))
     reread(library)
     assert names_of(ask(library)) == []
-    assert card(library)["status"] == "missing"
+    assert library_card(library)["status"] == "missing"

@@ -456,8 +456,10 @@ function showWhyRows(show) {
 //
 // An entry inside the video (#81) has no file to name, so the row names it by the stream the media
 // server probed it at, and says which of the two it is: only a file beside the video is something
-// this app could overwrite.
+// this app could overwrite. Such an entry names a language through the tag the server reported for
+// it, so a track with no tag has no naming for a different reason than a file with none.
 const NO_NAMING_OF_THIS_TITLE = 'no naming of this title';
+const NO_LANGUAGE_IN_ITS_TAG = 'no language in its tag';
 const IMAGE_SUBTITLE = 'image subtitle';
 
 function subtitleRow(s) {
@@ -469,7 +471,8 @@ function subtitleRow(s) {
     row.append(el('span', { className: 'subtitle-name', textContent: s.embedded ? s.label : s.filename }));
     if (s.image) row.append(el('span', { className: 'chip-warn image', textContent: IMAGE_SUBTITLE }));
     if (!s.naming) {
-        row.append(el('span', { className: 'chip-warn unrecognised', textContent: NO_NAMING_OF_THIS_TITLE }));
+        row.append(el('span', { className: 'chip-warn unrecognised',
+            textContent: s.embedded ? NO_LANGUAGE_IN_ITS_TAG : NO_NAMING_OF_THIS_TITLE }));
         if (s.title) row.append(el('span', { className: 'subtitle-track-title', textContent: s.title }));
         return row;
     }

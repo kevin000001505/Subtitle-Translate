@@ -63,7 +63,7 @@ def _side(spellings: list[str], lang: str) -> dict | None:
     The naming is read back out of the spelling that matched, never assumed from
     the language asked for, because that is the whole point of reporting it. The
     status word is `subtitle_files.naming_status`, the same one a title's subtitle
-    list answers with, so both tabs describe one naming the same way."""
+    entries (GLOSSARY) answer with, so both tabs describe one naming the same way."""
     matches = [(len(sidecar_langs(spelling)), spelling) for spelling in spellings
                if lang in sidecar_langs(spelling)]
     if not matches:

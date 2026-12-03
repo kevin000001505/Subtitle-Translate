@@ -18,11 +18,9 @@ the wiring #77 still owes, and no test here reaches for it.
 """
 import os
 
-import main
-
 from conftest import (ARRIVAL, ARRIVAL_EMBEDDED_TRACK, SEVERANCE_S01E01, asgi_client, backend_path,
-                      episodes_with_streams, jellyfin_subtitle_stream, request_within, run_scenario,
-                      subtitles_of, titles_with_streams)
+                      episodes_with_streams, jellyfin_subtitle_stream, request_within, reread,
+                      run_scenario, subtitles_of, titles_with_streams)
 from test_convert import library_marks
 from test_library import jellyfin_title_lookups, statuses
 
@@ -67,7 +65,7 @@ def test_the_panel_lists_sidecars_in_path_order_on_every_request(library):
     server_lists(library, f"{ARRIVAL}.zho.srt", f"{ARRIVAL}.cht.srt")
 
     first = panel(library)
-    main._library_cache.clear()      # the next load really asks Jellyfin again
+    reread(library)      # the next load really asks Jellyfin again
     second = panel(library)
 
     assert [name for _, name, *_ in first] == [

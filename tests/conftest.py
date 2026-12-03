@@ -443,12 +443,12 @@ def jellyfin_subtitle_stream(server_path, lang="eng", external=True, codec="text
 
     index is the number Jellyfin probed this stream at. It names a track inside a
     video by that number and its codec and nothing else, so a test that wants a
-    track labelled the way a title's subtitle list labels it sets one.
+    track named the way a title's subtitle entries name it sets one.
 
     title is the stream's free-text Title, which Jellyfin carries only when the file
     names one ("Traditional", "SDH", "Forced"). No badge and no convert source reads
     it: a test that sets one is showing that naming a script there changes nothing,
-    only what a title's subtitle list has to show as free text."""
+    only what a title's subtitle entries show as free text."""
     stream = {"Codec": codec, "Type": "Subtitle", "Language": lang, "IsExternal": external,
               "Path": server_path,
               "IsTextSubtitleStream": (codec or "").lower() not in JELLYFIN_IMAGE_SUBTITLE_CODECS,
@@ -773,6 +773,27 @@ def seasons_of(body) -> list:
     badges reads the answer here."""
     return [(s["season"], [(e["number"], e["status"]) for e in s["episodes"]])
             for s in body["seasons"]]
+
+
+def reread(lib) -> None:
+    """Drop the cached library listing, so the next page really asks Jellyfin again.
+
+    Every test that changes what the Jellyfin fake lists and then reads the page again calls this,
+    or its answer comes from the listing the earlier request cached."""
+    main._library_cache.clear()
+
+
+def library_cards(lib, lang: str = "zh-TW") -> list:
+    """Every card on the library page, as the page answers it, in listing order.
+
+    The whole answer, not just the badges `badges_of` reads out of it: a test that needs a card's
+    subtitle entries (GLOSSARY), its server path or its convertible mark reads them from here."""
+    return lib.client.get(f"/library/jellyfin?lang={lang}").json()["titles"]
+
+
+def library_card(lib, name: str = "Arrival", lang: str = "zh-TW") -> dict:
+    """One library card, as the page answers it."""
+    return [t for t in library_cards(lib, lang) if t["name"] == name][0]
 
 
 def subtitles_of(entry) -> list:

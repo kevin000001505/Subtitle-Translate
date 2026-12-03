@@ -68,10 +68,12 @@ _Avoid_: convertible badge, convertible status, convert flag
 
 **Subtitle entries**:
 The subtitles one title or one episode has, as a page answers them: every **listed sidecar** the media
-server reported beside that item's video, each with the naming read off its own name, what that naming
-says about the language, and the languages it can name. A file that names no language is still one of
-these, named by its filename alone. They answer from the listings and never from a file check, and they
-do not depend on the page's chosen language: what a title has and what its **badge** says for the
+server reported beside that item's video, then every **embedded track** inside that video, each with
+the naming this service reads its language off — a listed sidecar's own name, or the language tag the
+media server reported for a track — what that naming says about the language, and the languages it can
+name. A file that names no language is still one of these, named by its filename alone. They answer
+from the listings and never from a file check, and they do not depend on the page's chosen language:
+what a title has and what its **badge** says for the
 language on the toolbar are different claims, and can disagree in the same row.
 _Avoid_: subtitle list, subtitle files, sidecar list (the API's field for these is `subtitles`)
 

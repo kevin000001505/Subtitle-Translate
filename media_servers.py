@@ -11,7 +11,7 @@ item's media streams. The client keeps them as the item's **listed sidecars**
 
 The same listing carries the subtitle tracks inside the item's video. The client
 keeps those as the item's **embedded tracks** (GLOSSARY), which no badge counts:
-it keeps them for one reader, the subtitle list a title's card answers
+it keeps them for one reader, that title's subtitle entries (GLOSSARY)
 (`subtitles`), and never for a badge, a convertible mark, a convert job's source
 or a benchmark pair.
 """
@@ -56,7 +56,7 @@ class EmbeddedTrack:
     Jellyfin reports these in the same list it reports the files next to the video, and brings no
     path with them: there is no file here this backend can open, write or overwrite, which is why
     no badge counts one. index and codec are the only two things that say which track it is, so
-    they are what a title's subtitle list names it by. language is the tag Jellyfin reported -
+    they are what a title's subtitle entries (GLOSSARY) name it by. language is the tag Jellyfin reported -
     normalised by Jellyfin itself, so `zh-TW` can come back as `chi` or `zho` - and that list is the
     only reader it ever has. title is the stream's own free text ("Traditional", "SDH"), which names
     no language. image_based is Jellyfin's own reading of whether the track is a picture rather than
@@ -203,13 +203,23 @@ class Jellyfin:
         only thing that says which subtitle a stream is. A path no path-map rule
         covers is dropped the way an unmapped video path is, because this backend
         cannot reach that file."""
-        sidecars = [stream for stream in item.get("MediaStreams") or []
-                    if stream.get("Type") == JELLYFIN_SUBTITLE_STREAM_TYPE and stream.get("IsExternal")]
+        sidecars = [stream for stream in self._subtitle_streams(item) if stream.get("IsExternal")]
         return frozenset(filter(None, (self.path_map.to_local(stream.get("Path")) for stream in sidecars)))
 
+    def _subtitle_streams(self, item) -> list:
+        """The Subtitle streams in this item's Jellyfin listing, in the order Jellyfin listed them.
+
+        Jellyfin reports the files next to the video and the video's own tracks in one list, so both
+        readings start here and the external flag is what tells them apart: an external Subtitle
+        stream is a **listed sidecar** (GLOSSARY), one that is not is an **embedded track** (GLOSSARY).
+        """
+        return [stream for stream in item.get("MediaStreams") or []
+                if stream.get("Type") == JELLYFIN_SUBTITLE_STREAM_TYPE]
+
     def _embedded_tracks(self, item) -> tuple[EmbeddedTrack, ...]:
-        """The item's embedded tracks (GLOSSARY): the subtitle streams Jellyfin says are inside
-        this item's video, in the order Jellyfin listed them. Empty when it lists none.
+        """The item's embedded tracks (GLOSSARY): the Subtitle streams in this item's Jellyfin
+        listing that are no file next to its video, in the order Jellyfin listed them. Empty when it
+        lists none.
 
         These are what is left of the same list once the external flag has split it: a Subtitle
         stream that is no file next to the video is a track in the video itself, so it has no path
@@ -226,8 +236,7 @@ class Jellyfin:
             language=stream.get("Language"),
             title=stream.get("Title"),
             image_based=_is_image_subtitle(stream),
-        ) for stream in item.get("MediaStreams") or []
-            if stream.get("Type") == JELLYFIN_SUBTITLE_STREAM_TYPE and not stream.get("IsExternal"))
+        ) for stream in self._subtitle_streams(item) if not stream.get("IsExternal"))
 
     def _episode(self, item) -> Episode:
         server_path = item.get("Path") if item.get("LocationType") != "Virtual" else None

@@ -207,14 +207,16 @@ const ARRIVAL = {
     ],
 };
 
-// The shared fixture's Elsewhere: a file no JELLYFIN_PATH_MAP rule reaches, and one Subtitle stream
-// inside that video, tagged `eng`. (tests/test_embedded_tracks.py)
+// The shared fixture's Elsewhere, with the one Subtitle stream inside its video that
+// tests/test_embedded_tracks.py gives it: tagged `eng`, and a picture codec, so the server's own
+// reading marks it as an image subtitle (GLOSSARY). The shared library lists this title with no
+// stream of either kind; that test is what puts this one in it.
 const ELSEWHERE = {
     id: 'm2', kind: 'movie', name: 'Elsewhere', year: 2020, poster: '/poster/jellyfin/m2',
     status: 'unmapped', convert_source: null, server_path: '/data/JellyBridge/Elsewhere.mkv',
     subtitles: [
-        { embedded: true, label: 'Stream #1 (subrip)', path: null, naming: 'eng', status: 'matched',
-          langs: ['en'], image: false, title: null },
+        { embedded: true, label: 'Stream #1 (hdmv_pgs_subtitle)', path: null, naming: 'eng',
+          status: 'matched', langs: ['en'], image: true, title: null },
     ],
 };
 

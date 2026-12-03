@@ -90,8 +90,9 @@ def test_an_unreachable_titles_panel_still_lists_the_tracks_inside_its_video():
     view = panel("unmapped-movie")
 
     assert "1 subtitle track inside the video" in panel_words(view)
-    assert "Stream #1 (subrip)" in panel_words(view)
+    assert "Stream #1 (hdmv_pgs_subtitle)" in panel_words(view)   # named by the stream the server probed
     assert "inside the video" in panel_words(view)           # this row is a track, not a file
+    assert "image subtitle" in panel_words(view)             # the server's own reading of that codec
     assert "no subtitles" not in " ".join(panel_words(view))
 
 
@@ -135,12 +136,16 @@ def test_a_panel_says_no_subtitle_of_a_title_is_a_track_when_none_of_them_is():
 
 
 def test_an_unreachable_title_is_still_no_way_to_select_anything():
-    """Criterion 6: the panel explains an unreachable title, and the card's tick box is still disabled.
-    Explaining a title is not selecting it, and nothing here queues work."""
+    """Criterion 6: the panel explains an unreachable title, and nothing on its card or in that panel
+    can be selected. Explaining a title is not selecting it, and nothing here queues work."""
     view = panel("unmapped-card-tick-box")
 
     assert controls(view, "tick") == ["tick disabled=true"]
     assert "# toast (empty)" in view
+
+    movie = panel("unmapped-movie")
+    assert controls(section(movie, "panel"), "input") == ["input disabled=true checked=false"]
+    assert "# toast (empty)" in movie
 
 
 def test_a_movies_panel_answers_the_same_thing_its_card_does_after_a_job_finished():
