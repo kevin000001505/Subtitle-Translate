@@ -379,35 +379,43 @@ function unmappedHint(name, serverPath) {
 
 // 5a. Title subtitle rows ───────────────────────────────────
 // What one subtitle of a title says in its panel: the file, the naming this service read its
-// language off, and what that naming says about the language. The words are the Benchmark tab's
-// own (NAMING_NOTE), so a `.zho.srt` reads the same in both tabs.
+// language off, and what that naming says about the language. The words and the marks are the
+// Benchmark tab's own (NAMING_NOTE, chip-warn), so a `.zho.srt` reads the same in both tabs.
 //
 // A file Jellyfin listed that carries no naming of this title is still listed, by its filename:
 // an `.ass` beside the video, a subtitle under `Subs/`, and `Arrival.srt` - the video's own name
 // with no language in it. Leaving any of them out would read as a title that has no such file.
 //
 // The rows drop into a movie's panel (openPanel → renderMovieSubtitles), and that panel redraws
-// them from the grid's own entries when a job for the title finishes (refreshOpenPanel), so an open
-// panel never keeps a list the grid has already replaced. A movie's panel asks the media server
-// nothing: the library page already carried these entries.
+// them from the grid's own entries when a job for the title finishes (reloadLibraryAndPanel), so an
+// open panel never keeps a list the grid has already replaced. A movie's panel asks the media
+// server nothing: the library page already carried these entries.
 //
-// One row can be a file the backend marked as awaiting the media server's scan (#83): the sidecar
-// a finished translate or convert job wrote, which Jellyfin has not listed yet. The naming and the
-// language read exactly as any other row's - it is the same file - and this mark is the only
-// difference, so a panel and the badge beside it cannot disagree about the file.
+// One row can carry an awaiting scan mark (GLOSSARY, #83): the sidecar a finished translate or
+// convert job wrote, which the media server has not listed yet. The naming and the language read
+// exactly as any other row's - it is the same file - and this mark is the only difference, so a
+// panel and the badge beside it cannot disagree about the file.
 const NO_NAMING_OF_THIS_TITLE = 'no naming of this title';
-const AWAITING_SCAN_NOTE = 'waiting for the media server to scan it';
+const AWAITING_SCAN_NOTE = "awaiting the media server's scan";
+
+// The one warning a naming's reading carries, in the Benchmark tab's words and its own class, so a
+// panel's row and a candidate pair's side cannot drift into two vocabularies. A naming that reads
+// as matched carries none.
+function namingChip(namingStatus) {
+    const note = NAMING_NOTE[namingStatus];
+    return note ? el('span', { className: `chip-warn ${namingStatus}`, textContent: note }) : null;
+}
 
 function subtitleRow(s) {
     // The backend path is the row's title, not its text: a panel wants the file name, and the
     // full path only when a mount or a path map looks wrong.
-    const row = el('div', { className: `subtitle-row ${s.status}`, title: s.path });
+    const row = el('div', { className: 'subtitle-row', title: s.path });
     row.append(el('span', { className: 'subtitle-name', textContent: s.filename }));
     if (s.naming) {
         row.append(el('code', { className: 'subtitle-naming', textContent: s.naming }));
         if (s.langs.length) row.append(el('span', { className: 'subtitle-langs', textContent: s.langs.join(' / ') }));
-        const note = NAMING_NOTE[s.status];
-        if (note) row.append(el('span', { className: `chip-warn ${s.status}`, textContent: note }));
+        const chip = namingChip(s.naming_status);
+        if (chip) row.append(chip);
     } else {
         row.append(el('span', { className: 'chip-warn unrecognised', textContent: NO_NAMING_OF_THIS_TITLE }));
     }
@@ -416,8 +424,8 @@ function subtitleRow(s) {
 }
 
 function subtitleRows(subtitles) {
-    // The panel's rows, in the order the backend answered them, whatever the toolbar's language:
-    // the list is a fact about the folder, and the badge beside it is not.
+    // The panel's rows, in the order the backend answered them. The list is a fact about the folder
+    // and the file a finished job wrote; the badge beside it is neither.
     const rows = el('div', { className: 'subtitle-rows' });
     for (const s of subtitles) rows.append(subtitleRow(s));
     return rows;
@@ -769,10 +777,9 @@ function candidateLabel(c) {
 }
 
 function namingSide(side) {
-    const note = NAMING_NOTE[side.status];
     const naming = el('code', { textContent: side.naming });
-    if (!note) return [naming];
-    return [naming, el('span', { className: `chip-warn ${side.status}`, textContent: note })];
+    const chip = namingChip(side.status);
+    return chip ? [naming, chip] : [naming];
 }
 
 function renderCandidates(candidates) {
@@ -933,13 +940,29 @@ function renderMovieSubtitles(t) {
     const box = $('panel-body');
     box.hidden = false;
     box.innerHTML = '';
-    box.append(el('p', { className: 'muted', textContent: subtitlePanelNote() }));
-    const subtitles = t.subtitles || [];
+    // What the list holds, said truly: the media server's own listing, plus the one file a finished
+    // job wrote that the server has not listed yet (#83). It counts more than the badge does, which
+    // is what #80 asked the panel to say: a title whose only Chinese file has a naming no alias
+    // knows still badges missing.
+    box.append(el('p', { className: 'muted', textContent: `Every subtitle file beside this title - the `
+        + `media server's listing, and any file a finished job wrote that it has not listed yet. `
+        + `The badge counts only its .${state.lang}.srt.` }));
+    // A movie's entry always carries its list: the empty case is the title with no subtitle file.
+    const subtitles = t.subtitles ?? [];
     if (!subtitles.length) {
         box.append(el('p', { className: 'muted', textContent: 'The media server listed no subtitle file beside it.' }));
         return;
     }
     box.append(subtitleRows(subtitles));
+}
+
+// The grid's own entries are what an open panel redraws from, so every page that re-reads the
+// library re-reads the panel with it: a finished job moves a badge, a convertible mark and an
+// awaiting scan mark together, and so does clearing the finished jobs, which drops the queue record
+// two of those read from (#83). A panel that kept the older answer would contradict the card below
+// it.
+function reloadLibraryAndPanel() {
+    return loadLibrary().then(refreshOpenPanel);
 }
 
 // A finished job changes the badge, the convertible mark and the subtitle list a panel names, so an
@@ -952,14 +975,7 @@ function refreshOpenPanel() {
     if (!fresh) return;                            // the title left the grid: keep what was read
     renderPanelHead(fresh);
     if (opened.kind === 'show') reloadPanelEpisodes();
-    else renderMovieSubtitles(fresh);              // the awaiting entry appears here, without a reload
-}
-
-// What the panel says its list is, because a title whose only Chinese file has a naming no alias
-// knows still badges missing: the list is every subtitle the server reported, and the badge counts
-// only the one file this service writes for the language the toolbar names.
-function subtitlePanelNote() {
-    return `Every subtitle the media server listed beside this title - the badge counts only its .${state.lang}.srt`;
+    else renderMovieSubtitles(fresh);              // the awaiting scan mark appears here, without a reload
 }
 
 async function reloadPanelEpisodes() {
@@ -1059,7 +1075,7 @@ async function refreshJobs() {
         if (state.op === 'benchmark') {
             loadRuns();                                      // ... with paragraphs to read
         } else {
-            loadLibrary().then(refreshOpenPanel);   // ... so badges changed, and an open panel says the same
+            reloadLibraryAndPanel();                // ... so badges changed, and an open panel says the same
         }
     }
     state.activeJobs = active;
@@ -1148,9 +1164,9 @@ async function init() {
     $('run-benchmark').onclick = runBenchmark;
     $('run-done').onclick = () => $('run-dialog').close();
     $('jobs-toggle').onclick = () => $('jobs-panel').classList.toggle('collapsed');
-    // Clearing the finished jobs drops the evidence an open panel marked a file on (#83), so the
-    // panel re-reads it the way it does when a job finishes.
-    $('jobs-clear').onclick = async () => { await api('/jobs/finished', { method: 'DELETE' }); refreshJobs(); loadLibrary().then(refreshOpenPanel); };
+    // Clearing the finished jobs drops the queue record an awaiting scan mark read from (#83), so
+    // the panel re-reads it the way it does when a job finishes.
+    $('jobs-clear').onclick = async () => { await api('/jobs/finished', { method: 'DELETE' }); refreshJobs(); reloadLibraryAndPanel(); };
     setOp('translate');
 
     loadModels();

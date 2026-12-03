@@ -739,21 +739,30 @@ def seasons_of(body) -> list:
             for s in body["seasons"]]
 
 
+def entry_of(body, name) -> dict:
+    """One card's entry out of a library page's answer, by the title the card names.
+
+    The card and its panel read the same entry, so a test that asks what a panel holds and a test
+    that asks what a badge says start here and cannot drift apart."""
+    return next(t for t in body["titles"] if t["name"] == name)
+
+
 def subtitles_of(entry) -> list:
     """One title's subtitle entries, as its panel lists them: filename, backend path,
-    naming, status, and the languages that naming can name.
+    naming, naming status, and the languages that naming can name.
 
     The panel's own list, in the order the backend answers it. Every test that checks what a
     title's panel holds reads the answer here, so a change to the entry shape lands in one place.
-    naming is None for an entry the backend read no naming of the video from; status is
-    `matched`, `ambiguous` or `unrecognised` - the Benchmark tab's three words for a naming."""
-    return [(s["filename"], s["path"], s["naming"], s["status"], list(s["langs"]))
+    naming is None for an entry the backend read no naming of the video from; naming_status is
+    `matched`, `ambiguous` or `unrecognised` - the Benchmark tab's three words for a naming, named
+    apart from the card's `status`, which is its badge (GLOSSARY)."""
+    return [(s["filename"], s["path"], s["naming"], s["naming_status"], list(s["langs"]))
             for s in entry["subtitles"]]
 
 
 def awaiting_scan_of(entry) -> list:
-    """The filenames of this title's panel entries that are marked as awaiting the media server's
-    scan (#83): the file a finished job wrote, which the server has not listed yet.
+    """The filenames of this title's panel entries that carry an awaiting scan mark (GLOSSARY,
+    #83): the file a finished job wrote, which the media server has not listed yet.
 
     The mark apart from the list, because the list itself is the whole truth about the entry - a
     marked entry is the same file, naming and language as an ordinary one, and only the mark says

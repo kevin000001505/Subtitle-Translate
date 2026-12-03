@@ -1995,19 +1995,21 @@ def _sidecar_entry(video_path: str | None, path: str, *, awaiting_scan: bool) ->
     an item whose video path no path map reaches, which has no video name to read a naming off.
     Such an entry is still listed, by its filename alone.
 
-    status and langs are the Benchmark tab's own reading of the naming (subtitle_files.naming_status
-    and its alias table), so a `.zho.srt` says the same thing in both tabs. A naming that resolves
-    to nothing is reported, never dropped: a title whose only Chinese file is spelled `.zho.srt`
-    badges missing whatever that reading says about it.
+    naming_status and langs are the Benchmark tab's own reading of the naming
+    (subtitle_files.naming_status and its alias table), so a `.zho.srt` says the same thing in both
+    tabs. The Benchmark tab names this one `status`; here it cannot, because the title's own entry
+    already carries a `status`, which is its badge (GLOSSARY) and a different reading of the same
+    title. A naming that resolves to nothing is reported, never dropped: a title whose only Chinese
+    file is spelled `.zho.srt` badges missing whatever that reading says about it.
 
-    awaiting_scan marks the entry as a file this service wrote that the media server has not
-    listed yet (#83). It is the only difference from an ordinary entry: the file, its naming and
-    its language are read the same way, because it is the same file.
+    awaiting_scan marks the entry as an awaiting scan mark (GLOSSARY): a file this service wrote
+    that the media server has not listed yet (#83). It is the only difference from an ordinary
+    entry: the file, its naming and its language are read the same way, because it is the same file.
     """
     naming = sidecar_spelling(video_path, path) if video_path else None
     return {"filename": os.path.basename(path), "path": path,
             "naming": subtitle_suffix(naming) if naming else None,
-            "status": naming_status(naming), "langs": list(sidecar_langs(naming)),
+            "naming_status": naming_status(naming), "langs": list(sidecar_langs(naming)),
             "awaiting_scan": awaiting_scan}
 
 
@@ -2045,8 +2047,8 @@ def _subtitle_entries(item, lang, targets) -> list:
     media folder. It lists more than a badge counts: every sidecar whatever language it names,
     while a badge counts only the one `<lang>.srt` this service writes.
 
-    Beside them sits the sidecar a finished job wrote, when the media server has not listed it
-    yet, and marked as awaiting that scan. It joins the same list rather than a second one, so a
+    Beside them sits the sidecar a finished job wrote, when the media server has not listed it yet,
+    carrying an awaiting scan mark (GLOSSARY). It joins the same list rather than a second one, so a
     panel holds each file once however the page came to know it.
 
     The media server reports a title's streams in whatever order it scanned them, and the item
@@ -2328,6 +2330,9 @@ async def library_endpoint(server_name: str, lang: LangCode = DEFAULT_TARGET_LAN
         if title.kind == "movie":
             entry["status"] = next(badges)
             entry["convert_source"] = next(spellings)
+            # Only a movie's entry carries the list its panel draws. A show's panel lists episodes,
+            # not subtitles, and each episode row answers its badge from the same job queue record
+            # the awaiting scan mark reads, so an episode has no list to mark. (#83)
             entry["subtitles"] = _subtitle_entries(title, lang, targets)
             if entry["status"] == "unmapped":
                 entry["server_path"] = title.server_path

@@ -62,6 +62,20 @@ _Avoid_: conversion job, OpenCC job, convert translation, transcode
 What a library page or a show page says beside a title's **badge** about the conversion it could have: the spelling of the **listed sidecar** a **convert job** would read, or nothing when the title has none; a show card carries a count of its convertible episodes instead, because the library page lists no episode of its own to carry one each. This is what tells a title whose Chinese subtitle is spelled `.zho.srt` from a title with no Chinese subtitle at all, since both badge `missing`. It is read from the same **listed sidecars** the badges were answered from, so it asks the media server nothing of its own and opens no file in the **media folder**, and it is empty for every target language but `zh-TW`, because a Chinese sidecar says nothing about whether a Japanese or Korean subtitle is wanted. It is not a **badge** value: the badge vocabulary is unchanged by it.
 _Avoid_: convertible badge, convertible status, convert flag
 
+**Awaiting scan mark**:
+The mark on one subtitle row of a title's panel that says the file is there and the media server has
+not listed it yet: the `<lang>.srt` a **translate job** or a **convert job** finished writing for
+that title and language. It answers from the same **job queue** record a **badge** answers `done`
+from, so a badge and a panel cannot disagree about a title the server has not rescanned; clearing
+the finished jobs from the queue drops the mark, and the file shows in the panel again only once the
+server lists it. Only a job that produced that language's sidecar carries one — the same rule a
+**badge** reads done from: a finished sync job marks nothing, because it changed a subtitle that was
+already there, and a failed job marks nothing, because it saved nothing. Only a movie's panel carries
+one: a show's panel lists its episodes, and each episode row answers its **badge** from that same
+record. It is not a **badge** value and not a reading of a naming: a marked row names its file, its
+naming and its language exactly as an unmarked row does.
+_Avoid_: pending scan, waiting for Jellyfin, unsynced subtitle, ghost entry, stale entry
+
 **Paragraph**:
 A run of subtitle cues with no pause longer than `PARAGRAPH_GAP_MS` between them: one exchange of dialogue. A translate job sends one request per paragraph, so a conversation is translated whole. Only a paragraph longer than `PARAGRAPH_MAX_CHARS` is cut, at its longest pause; the code calls each request's cues a chunk.
 _Avoid_: batch, block
@@ -152,3 +166,4 @@ _Avoid_: library cache, Jellyfin cache, snapshot
 - A **benchmark run** writes no subtitle file, so it never produces a **listed sidecar**
 - A **convert job** reads one of a title's **listed sidecars** and writes the one sidecar a **badge** answers `done` for
 - A **convertible mark** names the **listed sidecar** a **convert job** would read, for a title whose **badge** still says `missing`
+- A **badge** and an **awaiting scan mark** answer a title from the same **job queue** record, so neither goes stale while the media server has not rescanned it
