@@ -387,8 +387,9 @@ function unmappedHint(name, serverPath) {
 // an `.ass` beside the video, a subtitle under `Subs/`, and `Arrival.srt` - the video's own name
 // with no language in it. Leaving any of them out would read as a title that has no such file.
 //
-// No call site for a movie's panel yet: #77 puts a movie's list in the panel #79 opened, and wiring
-// that is not this ticket's. An episode row expanded in a show panel uses these rows (#84).
+// Today only an episode row expanded in a show panel draws these rows (#84). The backend already
+// answers a movie's entries too; drawing them in the panel is #77's remaining wiring, not this
+// ticket's.
 const NO_NAMING_OF_THIS_TITLE = 'no naming of this title';
 
 function subtitleRow(s) {
@@ -863,8 +864,9 @@ function clearSelection() {
 
 // 7. Title panel ───────────────────────────────────────────────
 // One panel for both kinds of title: clicking a card opens it. A show's panel is today's episodes
-// dialog; a movie's panel says only what the grid already knows, because its subtitle list is
-// ticket #80. Opening a movie's panel asks the media server nothing.
+// dialog. A movie's panel says only what the grid already knows: the library entry carries its
+// subtitle entries (#80), and drawing them in the panel is #77's remaining wiring. Opening a
+// movie's panel asks the media server nothing.
 async function openPanel(t) {
     state.panel = t;
     renderPanelHead(t);
@@ -952,6 +954,10 @@ function renderSeasons(seasons) {
     const wholeShow = state.selection.has(selectionKey('show', show.id));
     const anyReachable = seasons.some(s => s.episodes.some(e => !unreachable(e)));
     $('panel-all').disabled = !anyReachable;
+    // Every control below carries a key naming what it belongs to. The redraw throws away the node
+    // the keyboard user is standing on, so pressing one would send them back to the top of the
+    // panel: the redraw hands focus back to the new node carrying the pressed one's key.
+    const pressed = document.activeElement?.dataset?.focusKey;
     box.innerHTML = '';
     for (const s of seasons) {
         const available = s.episodes.filter(e => !unreachable(e));
@@ -959,6 +965,7 @@ function renderSeasons(seasons) {
         const seasonBox = el('input', { type: 'checkbox', disabled: wholeShow || !available.length });
         seasonBox.checked = available.length > 0 && picked.length === available.length;
         seasonBox.indeterminate = picked.length > 0 && picked.length < available.length;
+        seasonBox.dataset.focusKey = `season:${s.season}`;
         seasonBox.onchange = () => {
             selectMany(available.map(e => episodeItem(show, s, e)), seasonBox.checked);
             renderSeasons(seasons);
@@ -968,22 +975,29 @@ function renderSeasons(seasons) {
                 el('span', { textContent: s.season === 0 ? 'Specials' : `Season ${s.season}` }),
                 el('span', { className: 'muted', textContent: `${s.episodes.filter(e => e.status === 'done').length}/${available.length} done` })));
         for (const e of s.episodes) {
-            section.append(episodeRow(show, s, e, wholeShow, seasons));
-            const rows = expandedSubtitleRows(e);
+            const entries = e.subtitles ?? [];          // one read of this episode's entries
+            section.append(episodeRow(show, s, e, wholeShow, seasons, entries));
+            const rows = expandedSubtitleRows(e, entries);
             if (rows) section.append(rows);              // only an expanded episode shows its rows
         }
         box.append(section);
     }
+    if (pressed) {
+        for (const node of box.querySelectorAll('[data-focus-key]')) {
+            if (node.dataset.focusKey === pressed) { node.focus(); return; }
+        }
+    }
 }
 
-// One episode's row. Its checkbox, number, name and badge sit under the label that makes clicking
-// the row select it, exactly as they did before these rows existed. Beside them: the episode
-// subtitle mark (GLOSSARY) that says what this episode holds without expanding, and the button that
-// expands it into the same subtitle rows a movie's panel shows (#84).
-function episodeRow(show, season, e, wholeShow, seasons) {
+// One episode's row. Its checkbox, number, name, badge and episode subtitle mark (GLOSSARY) all sit
+// under the label that makes clicking the row select it, so the row keeps the select area it had
+// before these marks existed. Only the expand control sits outside that label: it opens the episode
+// into the same subtitle rows a movie's panel shows, and must not select the episode on the way.
+function episodeRow(show, season, e, wholeShow, seasons, entries) {
     const unavailable = unreachable(e);
     const box = el('input', { type: 'checkbox', disabled: wholeShow || unavailable });
     box.checked = !unavailable && (wholeShow || state.selection.has(selectionKey('episode', e.id)));
+    box.dataset.focusKey = `episode:${e.id}`;
     box.onchange = () => {
         toggleSelection(episodeItem(show, season, e), box.checked);
         renderSeasons(seasons);
@@ -994,9 +1008,9 @@ function episodeRow(show, season, e, wholeShow, seasons) {
             el('span', { textContent: `E${String(e.number).padStart(2, '0')}` }),
             el('span', { className: 'ep-name', textContent: e.name }),
             el('span', { className: `badge pill ${e.status}`, textContent: STATUS_LABEL[e.status] || e.status,
-                         title: e.status === 'unmapped' ? unmappedHint(e.name, e.server_path) : '' })),
-        el('span', { className: 'ep-mark', textContent: episodeSubtitleMark(e) }));
-    if ((e.subtitles ?? []).length) row.append(episodeExpandControl(season, e, seasons));
+                         title: e.status === 'unmapped' ? unmappedHint(e.name, e.server_path) : '' }),
+            el('span', { className: 'ep-mark', textContent: episodeSubtitleMark(e, entries) })));
+    if (entries.length) row.append(episodeExpandControl(season, e, seasons));
     return row;                                  // no entries: the mark already says there are none
 }
 
@@ -1004,8 +1018,12 @@ function episodeRow(show, season, e, wholeShow, seasons) {
 // The count of files leads, because a file no naming resolves is still a file the episode has.
 // Then the languages these namings can name - for a `.zho.srt` both Chinese codes, which is what
 // the expanded rows say too, and what the panel never resolves to one of them.
-function episodeSubtitleMark(e) {
-    const entries = e.subtitles ?? [];
+//
+// A row whose badge is `unmapped` says nothing: no path-map rule reaches that episode's folder, so
+// nothing this page read says what it holds. The badge already names the path the app cannot reach,
+// and "no subtitles" there would read as a second, contradicting claim about the same folder.
+function episodeSubtitleMark(e, entries) {
+    if (e.status === 'unmapped') return '';
     if (!entries.length) return 'no subtitles';
     const langs = [...new Set(entries.flatMap(s => s.langs))];
     const files = `${entries.length} subtitle${entries.length === 1 ? '' : 's'}`;
@@ -1019,6 +1037,7 @@ function episodeExpandControl(season, e, seasons) {
     const open = state.expandedEpisodes.has(e.id);
     const toggle = el('button', { type: 'button', className: 'ep-expand',
                                   textContent: open ? 'Hide' : 'Subtitles' });
+    toggle.dataset.focusKey = `expand:${e.id}`;
     const where = `S${String(season.season).padStart(2, '0')}E${String(e.number).padStart(2, '0')}`;
     toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
     toggle.setAttribute('aria-label', `${open ? 'Hide' : 'Show'} subtitles for ${e.name} (${where})`);
@@ -1032,9 +1051,9 @@ function episodeExpandControl(season, e, seasons) {
 // An expanded episode's rows, or null for a row that is collapsed. The rows a movie's panel shows,
 // indented under the episode row they belong to, built from the same entries the episode subtitle
 // mark counted, so the mark and the list cannot disagree.
-function expandedSubtitleRows(e) {
+function expandedSubtitleRows(e, entries) {
     if (!state.expandedEpisodes.has(e.id)) return null;
-    return el('div', { className: 'episode-subtitles' }, subtitleRows(e.subtitles ?? []));
+    return el('div', { className: 'episode-subtitles' }, subtitleRows(entries));
 }
 
 function episodeItem(show, season, e) {

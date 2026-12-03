@@ -169,9 +169,10 @@ main { padding: 20px 24px; }
 .episode { display: flex; align-items: center; gap: 10px; padding: 6px 4px; font-size: .9rem; }
 .episode.unavailable { color: var(--muted); }
 .episode .ep-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* An episode row's parts (#84): the label that selects the episode keeps the clickable area it had,
-   the mark beside it stays on one line so a sixty-episode list still reads, and the expand control
-   is a real button, so a keyboard reaches it and focus is visible. */
+/* An episode row's parts (#84): everything that is not a control sits inside the label, so the row
+   keeps the whole select area it had before these marks existed - the episode subtitle mark is text
+   on one line, so a sixty-episode list still reads. Only the expand control sits outside the label:
+   it is a real button, so a keyboard reaches it, focus is visible, and it never selects on the way. */
 .ep-select { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; }
 .ep-mark { font-size: .76rem; color: var(--muted); white-space: nowrap; }
 .ep-expand { font: inherit; font-size: .75rem; padding: 3px 8px; background: none; color: var(--muted);

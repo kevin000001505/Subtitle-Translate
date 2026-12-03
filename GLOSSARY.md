@@ -69,13 +69,15 @@ says about the language, and the languages it can name. A file that names no lan
 these, named by its filename alone. They answer from the listings and never from a file check, and they
 do not depend on the page's chosen language: what a title has and what its **badge** says for the
 language on the toolbar are different claims, and can disagree in the same row.
-_Avoid_: subtitle list, subtitle files (the API's field name for these), sidecar list
+_Avoid_: subtitle list, subtitle files, sidecar list (the API's field for these is `subtitles`)
 
 **Episode subtitle mark**:
 What an episode's row on a show page says about what that episode holds: how many of its **subtitle
 entries** it has, and the languages their namings can name. It is not a **badge**: a badge names the
 page's chosen language and this names the files, so one row can read `missing` and still name two
-Chinese languages.
+Chinese languages. A row whose badge is `unmapped` carries no mark at all: no path map rule reaches
+that episode's folder, so nothing the page read says what it holds, and the badge already names the
+path this app cannot reach.
 _Avoid_: compact mark, subtitle count, subtitle badge
 
 **Paragraph**:
