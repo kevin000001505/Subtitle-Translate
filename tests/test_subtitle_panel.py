@@ -127,6 +127,19 @@ def test_a_listed_sidecar_that_is_no_naming_of_the_video_is_listed_by_its_filena
     ]
 
 
+def test_a_sidecar_named_after_the_video_with_no_language_in_its_name_is_listed_too(library):
+    """The plainest naming a hand-filled library writes: `Arrival.srt`, the video's own name and no
+    language at all. It is named after the video, and it holds no naming, so it reads as
+    unrecognised with nothing to show for its naming - listed and marked, because a panel that
+    left it out would say this title has no such file."""
+    server_lists(library, f"{ARRIVAL}.srt")
+
+    assert panel(library) == [
+        ("Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt", "matched", ["en"]),
+        ("Arrival.srt", backend_path(library, f"{ARRIVAL}.srt"), None, "unrecognised", []),
+    ]
+
+
 def test_the_list_answers_whatever_target_language_the_page_asks_for(library):
     """Criterion 5: a title's subtitles are a fact about the folder, not about the language picked
     in the toolbar. Asked for `ja`, the panel still lists the `.en.srt` a translate job would read
