@@ -6,6 +6,7 @@
      3. Preferences (localStorage)
      4. Pickers (server, language, model, operation)
      5. Library grid
+     5a. Title subtitle rows
      5b. Benchmark candidates
      5c. Benchmark runs
      6. Selection
@@ -374,6 +375,44 @@ function unreachable(t) { return t.status === 'unavailable' || t.status === 'unm
 function unmappedHint(name, serverPath) {
     const variable = `${state.server.toUpperCase()}_PATH_MAP`;
     return `${name}: ${serverPath} is outside ${variable} in .env, so this app can't reach the file`;
+}
+
+// 5a. Title subtitle rows ───────────────────────────────────
+// What one subtitle of a title says in its panel: the file, the naming this service read its
+// language off, and what that naming says about the language. The words are the Benchmark tab's
+// own (NAMING_NOTE), so a `.zho.srt` reads the same in both tabs.
+//
+// A file Jellyfin listed that carries no naming of this title is still listed, by its filename:
+// an `.ass` beside the video, a subtitle under `Subs/`, and `Arrival.srt` - the video's own name
+// with no language in it. Leaving any of them out would read as a title that has no such file.
+//
+// No call site yet, and that is deliberate: the panel these rows drop into is #79's card click,
+// and #77 says a movie's subtitle list sits in that panel, not on a grid card. Wiring them is the
+// merge's remaining line, with the panel's own sentence that it lists more than the badge counts.
+const NO_NAMING_OF_THIS_TITLE = 'no naming of this title';
+
+function subtitleRow(s) {
+    // The backend path is the row's title, not its text: a panel wants the file name, and the
+    // full path only when a mount or a path map looks wrong.
+    const row = el('div', { className: `subtitle-row ${s.status}`, title: s.path });
+    row.append(el('span', { className: 'subtitle-name', textContent: s.filename }));
+    if (!s.naming) {
+        row.append(el('span', { className: 'chip-warn unrecognised', textContent: NO_NAMING_OF_THIS_TITLE }));
+        return row;
+    }
+    row.append(el('code', { className: 'subtitle-naming', textContent: s.naming }));
+    if (s.langs.length) row.append(el('span', { className: 'subtitle-langs', textContent: s.langs.join(' / ') }));
+    const note = NAMING_NOTE[s.status];
+    if (note) row.append(el('span', { className: `chip-warn ${s.status}`, textContent: note }));
+    return row;
+}
+
+function subtitleRows(subtitles) {
+    // The panel's rows, in the order the backend answered them, whatever the toolbar's language:
+    // the list is a fact about the folder, and the badge beside it is not.
+    const rows = el('div', { className: 'subtitle-rows' });
+    for (const s of subtitles) rows.append(subtitleRow(s));
+    return rows;
 }
 
 // 5b. Benchmark candidates ────────────────────────────────────

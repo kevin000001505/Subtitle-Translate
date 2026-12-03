@@ -29,8 +29,9 @@ from subtitle_fetch import OpenSubtitlesClient, OpenSubtitlesError
 from translate_gemma import (TEMPERATURE, TRANSLATE_GEMMA_MODEL, TranslateGemmaClient, list_models,
                              models_url as llama_swap_models_url, uses_translategemma_prompt)
 from subtitle_files import (DEFAULT_TARGET_LANG, LANGUAGES, SOURCE_LANG, canonical_lang, convert_source,
-                            is_source_subtitle, is_video_file, output_subtitle_path, partial_subtitle_path,
-                            sidecar_named, sidecar_subtitle_path, strip_source_suffix)
+                            is_source_subtitle, is_video_file, naming_status, output_subtitle_path,
+                            partial_subtitle_path, sidecar_langs, sidecar_named, sidecar_spelling,
+                            sidecar_subtitle_path, strip_source_suffix, subtitle_suffix)
 
 try:
     from google import genai
@@ -1984,6 +1985,43 @@ def _convertible_rollup(spellings, lang) -> int | None:
     return len([spelling for spelling in spellings if spelling])
 
 
+def _sidecar_entry(video_path: str | None, path: str) -> dict:
+    """One listed sidecar (GLOSSARY), as a title's panel lists it.
+
+    filename is what the row shows and path is the full backend path behind it, for the row that
+    needs to show where a mount or a path map went wrong. naming is None where there is no naming
+    to show: a file that is not a naming of this video at all - an `.ass` beside it, a subtitle in
+    a `Subs/` folder - a `<video>.srt`, which is named after the video and names no language, and
+    an item whose video path no path map reaches, which has no video name to read a naming off.
+    Such an entry is still listed, by its filename alone.
+
+    status and langs are the Benchmark tab's own reading of the naming (subtitle_files.naming_status
+    and its alias table), so a `.zho.srt` says the same thing in both tabs. A naming that resolves
+    to nothing is reported, never dropped: a title whose only Chinese file is spelled `.zho.srt`
+    badges missing whatever that reading says about it.
+    """
+    naming = sidecar_spelling(video_path, path) if video_path else None
+    return {"filename": os.path.basename(path), "path": path,
+            "naming": subtitle_suffix(naming) if naming else None,
+            "status": naming_status(naming), "langs": list(sidecar_langs(naming))}
+
+
+def _subtitle_entries(item) -> list:
+    """The subtitle files the media server reported beside this item's video, in the order a
+    panel lists them: its listed sidecars in path order.
+
+    Answered from the listing the badges and the convertible mark were answered from, so a panel
+    asks the media server nothing of its own and opens no file in the media folder. It lists more
+    than a badge counts: every sidecar whatever language it names, while a badge counts only the
+    one `<lang>.srt` this service writes.
+
+    The media server reports a title's streams in whatever order it scanned them, and the item
+    keeps them in a set, whose order is a hash value that changes between processes. The list is
+    by path, so the panel reads the same way on every request.
+    """
+    return [_sidecar_entry(item.path, path) for path in sorted(item.subtitle_paths)]
+
+
 def _badge_order(titles, episodes_by_show) -> list:
     """The items a library page needs badges for, in listing order: each movie,
     then the episodes of each show. The badge answers come back in this order."""
@@ -2252,6 +2290,7 @@ async def library_endpoint(server_name: str, lang: LangCode = DEFAULT_TARGET_LAN
         if title.kind == "movie":
             entry["status"] = next(badges)
             entry["convert_source"] = next(spellings)
+            entry["subtitles"] = _subtitle_entries(title)
             if entry["status"] == "unmapped":
                 entry["server_path"] = title.server_path
         else:
