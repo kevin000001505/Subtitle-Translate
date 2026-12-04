@@ -11,9 +11,10 @@ the server has not rescanned. No test writes a file under the fixture's media fo
 record and the server's listing are the whole evidence, as they are for a badge.
 
 A movie's panel is the panel that lists subtitles (#80), so every test here reads a movie card. A
-show's panel lists its episodes instead, and each episode row already answers its badge from that
-same queue record; the ticket that gives an episode its own subtitle list is the one that marks it
-(#84).
+show page lists each episode's own subtitle entries (#84) and none of them carries this mark yet:
+the ticket that drew the mark scoped it to a movie's panel, and marking an episode row is its
+follow-up. Every Arrival panel here also lists the embedded track the shared fixture gives that
+item (conftest.py: ARRIVAL_EMBEDDED_TRACK), which the mark never touches.
 
 What the panel draws - the row that carries the awaiting scan mark, and an open panel that redraws
 when a job for its title finishes - has no automated seam in this repo and is covered by QA, as
@@ -21,10 +22,10 @@ when a job for its title finishes - has no automated seam in this repo and is co
 """
 import os
 
-from conftest import ARRIVAL, awaiting_scan_of, entry_of
+from conftest import (ARRIVAL, ARRIVAL_EMBEDDED_TRACK, awaiting_scan_of, backend_path, library_card)
 from test_badge_ops import add_job
 from test_library import statuses
-from test_subtitle_panel import backend_path, library_page, panel, server_lists
+from test_subtitle_panel import panel, server_lists
 
 
 def finished_job(lib, op, *, lang="zh-TW", status="done", item_id="m1", video=None, title="Arrival"):
@@ -38,8 +39,8 @@ def finished_job(lib, op, *, lang="zh-TW", status="done", item_id="m1", video=No
 
 
 def awaiting(lib, name="Arrival", lang="zh-TW") -> list:
-    """The filenames of that card's entries that carry an awaiting scan mark."""
-    return awaiting_scan_of(entry_of(library_page(lib, lang), name))
+    """The names of that card's entries that carry an awaiting scan mark."""
+    return awaiting_scan_of(library_card(lib, name, lang))
 
 
 def test_a_finished_translate_jobs_sidecar_awaits_the_scan(library):
@@ -51,9 +52,11 @@ def test_a_finished_translate_jobs_sidecar_awaits_the_scan(library):
     finished_job(library, "translate")
 
     assert panel(library) == [
-        ("Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt", "matched", ["en"]),
-        ("Arrival.zh-TW.srt", backend_path(library, f"{ARRIVAL}.zh-TW.srt"), ".zh-TW.srt", "matched",
-         ["zh-TW"]),
+        ("sidecar", "Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt",
+         "matched", ["en"]),
+        ("sidecar", "Arrival.zh-TW.srt", backend_path(library, f"{ARRIVAL}.zh-TW.srt"), ".zh-TW.srt",
+         "matched", ["zh-TW"]),
+        ARRIVAL_EMBEDDED_TRACK,
     ]
     assert awaiting(library) == ["Arrival.zh-TW.srt"]
     assert statuses(library)["Arrival"][0] == "done"
@@ -68,11 +71,13 @@ def test_a_finished_convert_jobs_sidecar_awaits_the_scan(library):
     finished_job(library, "convert")
 
     assert panel(library) == [
-        ("Arrival.cht.srt", backend_path(library, f"{ARRIVAL}.cht.srt"), ".cht.srt", "matched",
-         ["zh-TW"]),
-        ("Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt", "matched", ["en"]),
-        ("Arrival.zh-TW.srt", backend_path(library, f"{ARRIVAL}.zh-TW.srt"), ".zh-TW.srt", "matched",
-         ["zh-TW"]),
+        ("sidecar", "Arrival.cht.srt", backend_path(library, f"{ARRIVAL}.cht.srt"), ".cht.srt",
+         "matched", ["zh-TW"]),
+        ("sidecar", "Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt",
+         "matched", ["en"]),
+        ("sidecar", "Arrival.zh-TW.srt", backend_path(library, f"{ARRIVAL}.zh-TW.srt"), ".zh-TW.srt",
+         "matched", ["zh-TW"]),
+        ARRIVAL_EMBEDDED_TRACK,
     ]
     assert awaiting(library) == ["Arrival.zh-TW.srt"]
 
@@ -86,9 +91,11 @@ def test_a_sidecar_the_server_has_listed_carries_no_awaiting_mark(library):
     finished_job(library, "translate")
 
     assert panel(library) == [
-        ("Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt", "matched", ["en"]),
-        ("Arrival.zh-TW.srt", backend_path(library, f"{ARRIVAL}.zh-TW.srt"), ".zh-TW.srt", "matched",
-         ["zh-TW"]),
+        ("sidecar", "Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt",
+         "matched", ["en"]),
+        ("sidecar", "Arrival.zh-TW.srt", backend_path(library, f"{ARRIVAL}.zh-TW.srt"), ".zh-TW.srt",
+         "matched", ["zh-TW"]),
+        ARRIVAL_EMBEDDED_TRACK,
     ]
     assert awaiting(library) == []
 
@@ -103,11 +110,14 @@ def test_a_sidecar_the_server_listed_somewhere_else_is_not_the_file_the_job_wrot
     finished_job(library, "translate")
 
     assert panel(library) == [
-        ("Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt", "matched", ["en"]),
-        ("Arrival.zh-TW.srt", backend_path(library, f"{ARRIVAL}.zh-TW.srt"), ".zh-TW.srt", "matched",
-         ["zh-TW"]),
-        ("Arrival.zh-TW.srt", backend_path(library, f"{os.path.dirname(ARRIVAL)}/Subs/Arrival.zh-TW.srt"),
+        ("sidecar", "Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt",
+         "matched", ["en"]),
+        ("sidecar", "Arrival.zh-TW.srt", backend_path(library, f"{ARRIVAL}.zh-TW.srt"), ".zh-TW.srt",
+         "matched", ["zh-TW"]),
+        ("sidecar", "Arrival.zh-TW.srt",
+         backend_path(library, f"{os.path.dirname(ARRIVAL)}/Subs/Arrival.zh-TW.srt"),
          None, "unrecognised", []),
+        ARRIVAL_EMBEDDED_TRACK,
     ]
     assert awaiting(library) == ["Arrival.zh-TW.srt"]
     assert statuses(library)["Arrival"][0] == "done"
@@ -124,7 +134,9 @@ def test_clearing_finished_jobs_drops_the_awaiting_entry(library):
     library.client.delete("/jobs/finished")
 
     assert panel(library) == [
-        ("Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt", "matched", ["en"]),
+        ("sidecar", "Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt",
+         "matched", ["en"]),
+        ARRIVAL_EMBEDDED_TRACK,
     ]
     assert awaiting(library) == []
     assert statuses(library)["Arrival"][0] == "missing"
@@ -133,13 +145,15 @@ def test_clearing_finished_jobs_drops_the_awaiting_entry(library):
 def test_a_job_that_wrote_nothing_names_no_file(library):
     """Criterion 5: a translate job that failed saved no sidecar, and a convert job that failed
     wrote nothing either - a job that merely left the active set is no evidence of a file. The
-    panel names only the sidecar the server listed, carries no mark, and the badge stays missing,
-    so a queue full of failures never leaves a title looking translated."""
+    panel lists only what the server listed, carries no mark, and the badge stays missing, so a
+    queue full of failures never leaves a title looking translated."""
     finished_job(library, "translate", status="failed")
     finished_job(library, "convert", status="failed")
 
     assert panel(library) == [
-        ("Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt", "matched", ["en"]),
+        ("sidecar", "Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt",
+         "matched", ["en"]),
+        ARRIVAL_EMBEDDED_TRACK,
     ]
     assert awaiting(library) == []
     assert statuses(library)["Arrival"][0] == "missing"
@@ -155,9 +169,11 @@ def test_a_job_that_found_the_sidecar_already_there_still_marks_it(library):
 
     assert awaiting(library) == ["Arrival.zh-TW.srt"]
     assert panel(library) == [
-        ("Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt", "matched", ["en"]),
-        ("Arrival.zh-TW.srt", backend_path(library, f"{ARRIVAL}.zh-TW.srt"), ".zh-TW.srt", "matched",
-         ["zh-TW"]),
+        ("sidecar", "Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt",
+         "matched", ["en"]),
+        ("sidecar", "Arrival.zh-TW.srt", backend_path(library, f"{ARRIVAL}.zh-TW.srt"), ".zh-TW.srt",
+         "matched", ["zh-TW"]),
+        ARRIVAL_EMBEDDED_TRACK,
     ]
     assert statuses(library)["Arrival"][0] == "done"
 
@@ -169,7 +185,9 @@ def test_a_finished_sync_job_names_no_file(library):
     finished_job(library, "sync")
 
     assert panel(library) == [
-        ("Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt", "matched", ["en"]),
+        ("sidecar", "Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt",
+         "matched", ["en"]),
+        ARRIVAL_EMBEDDED_TRACK,
     ]
     assert awaiting(library) == []
     assert statuses(library)["Arrival"][0] == "missing"
@@ -178,11 +196,13 @@ def test_a_finished_sync_job_names_no_file(library):
 def test_a_job_that_has_not_finished_names_no_file_yet(library):
     """The panel names a file a job wrote, not a file a job means to write: this job is running,
     so nothing sits waiting for the scan. The badge answers running, as it always has, and the
-    panel holds only the sidecar the server listed."""
+    panel lists only what the server listed."""
     add_job(library, "translate", library.movie / "Arrival.mkv", "m1", "Arrival", status="running")
 
     assert panel(library) == [
-        ("Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt", "matched", ["en"]),
+        ("sidecar", "Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt",
+         "matched", ["en"]),
+        ARRIVAL_EMBEDDED_TRACK,
     ]
     assert awaiting(library) == []
     assert statuses(library)["Arrival"][0] == "running"
@@ -210,12 +230,17 @@ def test_the_awaiting_entry_names_the_language_the_job_ran_for(library):
     finished_job(library, "translate", lang="ja")
 
     assert panel(library) == [
-        ("Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt", "matched", ["en"]),
+        ("sidecar", "Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt",
+         "matched", ["en"]),
+        ARRIVAL_EMBEDDED_TRACK,
     ]
     assert awaiting(library) == []
     assert panel(library, lang="ja") == [
-        ("Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt", "matched", ["en"]),
-        ("Arrival.ja.srt", backend_path(library, f"{ARRIVAL}.ja.srt"), ".ja.srt", "matched", ["ja"]),
+        ("sidecar", "Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt",
+         "matched", ["en"]),
+        ("sidecar", "Arrival.ja.srt", backend_path(library, f"{ARRIVAL}.ja.srt"), ".ja.srt", "matched",
+         ["ja"]),
+        ARRIVAL_EMBEDDED_TRACK,
     ]
     assert awaiting(library, lang="ja") == ["Arrival.ja.srt"]
 
@@ -229,7 +254,8 @@ def test_a_title_whose_video_no_path_map_reaches_lists_what_the_server_named_and
     server_lists(library, "/data/media/Elsewhere (2020)/Elsewhere.en.srt", item_id="m2")
 
     assert panel(library, name="Elsewhere") == [
-        ("Elsewhere.en.srt", backend_path(library, "/data/media/Elsewhere (2020)/Elsewhere.en.srt"),
+        ("sidecar", "Elsewhere.en.srt",
+         backend_path(library, "/data/media/Elsewhere (2020)/Elsewhere.en.srt"),
          None, "unrecognised", []),
     ]
     assert awaiting(library, name="Elsewhere") == []

@@ -8,6 +8,12 @@ item is shown as unavailable instead of being translated in the wrong place.
 Jellyfin also reports the subtitle files it has scanned next to an item, in that
 item's media streams. The client keeps them as the item's **listed sidecars**
 (GLOSSARY), so a page can answer its badges from the listing alone.
+
+The same listing carries the subtitle tracks inside the item's video. The client
+keeps those as the item's **embedded tracks** (GLOSSARY), which no badge counts:
+it keeps them for one reader, that title's subtitle entries (GLOSSARY)
+(`subtitles`), and never for a badge, a convertible mark, a convert job's source
+or a benchmark pair.
 """
 import os
 from dataclasses import dataclass
@@ -43,6 +49,26 @@ class PathMap:
         return None
 
 
+@dataclass(frozen=True)
+class EmbeddedTrack:
+    """One subtitle track inside an item's video, as the media server described it.
+
+    Jellyfin reports these in the same list it reports the files next to the video, and brings no
+    path with them: there is no file here this backend can open, write or overwrite, which is why
+    no badge counts one. index and codec are the only two things that say which track it is, so
+    they are what a title's subtitle entries (GLOSSARY) name it by. language is the tag Jellyfin reported -
+    normalised by Jellyfin itself, so `zh-TW` can come back as `chi` or `zho` - and that list is the
+    only reader it ever has. title is the stream's own free text ("Traditional", "SDH"), which names
+    no language. image_based is Jellyfin's own reading of whether the track is a picture rather than
+    text: a picture is a subtitle this service cannot read yet.
+    """
+    index: int | None
+    codec: str | None
+    language: str | None
+    title: str | None
+    image_based: bool
+
+
 @dataclass
 class Episode:
     id: str
@@ -52,6 +78,7 @@ class Episode:
     path: str | None          # backend path, None when missing or not mapped
     server_path: str | None = None
     subtitle_paths: frozenset[str] = frozenset()   # listed sidecars (GLOSSARY): backend paths
+    embedded_tracks: tuple[EmbeddedTrack, ...] = ()   # tracks inside the video: no path to open
 
     @property
     def unmapped(self) -> bool:
@@ -68,6 +95,7 @@ class Title:
     path: str | None = None   # movies only: backend path of the video
     server_path: str | None = None
     subtitle_paths: frozenset[str] = frozenset()   # listed sidecars (GLOSSARY): backend paths
+    embedded_tracks: tuple[EmbeddedTrack, ...] = ()   # tracks inside the video: no path to open
 
     @property
     def unmapped(self) -> bool:
@@ -98,6 +126,25 @@ JELLYFIN_EPISODE_TYPE = "Episode"
 # MediaStream.Type, as Jellyfin reports it. Only an external stream of this type
 # is a file next to the video; the video's own tracks are in the same list.
 JELLYFIN_SUBTITLE_STREAM_TYPE = "Subtitle"
+
+# The codecs Jellyfin reports for a subtitle track that is a picture rather than text: PGS in both of
+# the spellings ffmpeg names it by, and VobSub / DVD subtitle. Jellyfin classifies these itself and
+# reports the answer as the stream's text-or-picture flag; this list is what the mark still rests on
+# when a listing carries no flag at all, so a title whose only English track needs OCR is never quietly
+# listed as a track a job could read.
+JELLYFIN_IMAGE_SUBTITLE_CODECS = {"hdmv_pgs_subtitle", "pgssub", "dvb_subtitle", "dvd_subtitle",
+                                  "vobsub"}
+
+
+def _is_image_subtitle(stream) -> bool:
+    """Whether this subtitle stream is a picture rather than text: what Jellyfin says when it says
+    anything, and what the codec says when it says nothing.
+
+    Both readings are facts about the stream, so neither marks a text track as one this service cannot
+    read: a stream Jellyfin called non-text needs OCR whatever its codec is spelled like, and a codec
+    this list knows needs it whatever the listing carries."""
+    return (stream.get("IsTextSubtitleStream") is False
+            or (stream.get("Codec") or "").lower() in JELLYFIN_IMAGE_SUBTITLE_CODECS)
 
 
 def _type_matches(item, expected: str) -> bool:
@@ -156,9 +203,40 @@ class Jellyfin:
         only thing that says which subtitle a stream is. A path no path-map rule
         covers is dropped the way an unmapped video path is, because this backend
         cannot reach that file."""
-        sidecars = [stream for stream in item.get("MediaStreams") or []
-                    if stream.get("Type") == JELLYFIN_SUBTITLE_STREAM_TYPE and stream.get("IsExternal")]
+        sidecars = [stream for stream in self._subtitle_streams(item) if stream.get("IsExternal")]
         return frozenset(filter(None, (self.path_map.to_local(stream.get("Path")) for stream in sidecars)))
+
+    def _subtitle_streams(self, item) -> list:
+        """The Subtitle streams in this item's Jellyfin listing, in the order Jellyfin listed them.
+
+        Jellyfin reports the files next to the video and the video's own tracks in one list, so both
+        readings start here and the external flag is what tells them apart: an external Subtitle
+        stream is a **listed sidecar** (GLOSSARY), one that is not is an **embedded track** (GLOSSARY).
+        """
+        return [stream for stream in item.get("MediaStreams") or []
+                if stream.get("Type") == JELLYFIN_SUBTITLE_STREAM_TYPE]
+
+    def _embedded_tracks(self, item) -> tuple[EmbeddedTrack, ...]:
+        """The item's embedded tracks (GLOSSARY): the Subtitle streams in this item's Jellyfin
+        listing that are no file next to its video, in the order Jellyfin listed them. Empty when it
+        lists none.
+
+        These are what is left of the same list once the external flag has split it: a Subtitle
+        stream that is no file next to the video is a track in the video itself, so it has no path
+        to map and nothing to filter. Jellyfin's own text-or-picture reading decides `image_based`,
+        with the stream's codec behind it when the listing names no flag: the server probed the
+        stream, and a codec this repo has never seen is still classified by the thing that read it.
+
+        The Language tag is read here and nowhere else. A track is no file, so no badge, no
+        convertible mark, no convert job's source and no benchmark pair can be answered from it.
+        """
+        return tuple(EmbeddedTrack(
+            index=stream.get("Index"),
+            codec=stream.get("Codec"),
+            language=stream.get("Language"),
+            title=stream.get("Title"),
+            image_based=_is_image_subtitle(stream),
+        ) for stream in self._subtitle_streams(item) if not stream.get("IsExternal"))
 
     def _episode(self, item) -> Episode:
         server_path = item.get("Path") if item.get("LocationType") != "Virtual" else None
@@ -170,6 +248,7 @@ class Jellyfin:
             path=self.path_map.to_local(server_path),
             server_path=server_path,
             subtitle_paths=self._subtitle_paths(item),
+            embedded_tracks=self._embedded_tracks(item),
         )
 
     def _libraries_by_kind(self) -> dict[str, list[str]]:
@@ -217,6 +296,7 @@ class Jellyfin:
                         year=item.get("ProductionYear"),
                         path=self.path_map.to_local(server_path), server_path=server_path,
                         subtitle_paths=self._subtitle_paths(item) if kind == "movie" else frozenset(),
+                        embedded_tracks=self._embedded_tracks(item) if kind == "movie" else (),
                     ))
         return sorted(titles.values(), key=lambda t: t.name.lower())
 

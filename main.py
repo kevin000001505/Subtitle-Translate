@@ -30,8 +30,8 @@ from translate_gemma import (TEMPERATURE, TRANSLATE_GEMMA_MODEL, TranslateGemmaC
                              models_url as llama_swap_models_url, uses_translategemma_prompt)
 from subtitle_files import (DEFAULT_TARGET_LANG, LANGUAGES, SOURCE_LANG, canonical_lang, convert_source,
                             is_source_subtitle, is_video_file, naming_status, output_subtitle_path,
-                            partial_subtitle_path, sidecar_langs, sidecar_named, sidecar_spelling,
-                            sidecar_subtitle_path, strip_source_suffix, subtitle_suffix)
+                            partial_subtitle_path, sidecar_langs, sidecar_named, sidecar_reading,
+                            sidecar_subtitle_path, strip_source_suffix)
 
 try:
     from google import genai
@@ -1986,31 +1986,78 @@ def _convertible_rollup(spellings, lang) -> int | None:
 
 
 def _sidecar_entry(video_path: str | None, path: str, *, awaiting_scan: bool) -> dict:
-    """One subtitle file (GLOSSARY: Listed sidecar), as a title's panel lists it.
+    """One listed sidecar (GLOSSARY) - a subtitle file next to the video - as a title's panel lists it.
 
-    filename is what the row shows and path is the full backend path behind it, for the row that
-    needs to show where a mount or a path map went wrong. naming is None where there is no naming
-    to show: a file that is not a naming of this video at all - an `.ass` beside it, a subtitle in
-    a `Subs/` folder - a `<video>.srt`, which is named after the video and names no language, and
-    an item whose video path no path map reaches, which has no video name to read a naming off.
-    Such an entry is still listed, by its filename alone.
+    It is marked as no embedded track, because there is a file behind it: the panel has to say which
+    of its rows this service could overwrite and which live inside the video.
 
-    naming_status and langs are the Benchmark tab's own reading of the naming
-    (subtitle_files.naming_status and its alias table), so a `.zho.srt` says the same thing in both
-    tabs. The Benchmark tab names this one `status`; here it cannot, because the title's own entry
-    already carries a `status`, which is its badge (GLOSSARY) and a different reading of the same
-    title. A naming that resolves to nothing is reported, never dropped: a title whose only Chinese
-    file is spelled `.zho.srt` badges missing whatever that reading says about it.
+    filename is what the row shows and path is the full backend path behind it, for the row that needs
+    to show where a mount or a path map went wrong. naming is None where there is no naming to show: a
+    file that is not a naming of this video at all - an `.ass` beside it, a subtitle in a `Subs/`
+    folder - a `<video>.srt`, which is named after the video and names no language, and an item whose
+    video path no path map reaches, which has no video name to read a naming off. Such an entry is
+    still listed, by its filename alone.
 
-    awaiting_scan marks the entry as an awaiting scan mark (GLOSSARY): a file this service wrote
-    that the media server has not listed yet (#83). It is the only difference from an ordinary
-    entry: the file, its naming and its language are read the same way, because it is the same file.
+    naming_status, langs, marker and ai are that file's subtitle reading (GLOSSARY): `sidecar_reading`
+    in `subtitle_files` answers them out of the name alone, and they carry what the name puts beside
+    its language and whether the name is one this service wrote. The three status words are the
+    Benchmark tab's own, so a `.zho.srt` says the same thing in both tabs, and this field is named
+    `naming_status` and not `status` because `status` names the badge (GLOSSARY: Badge) in the same
+    answer.
+
+    A naming that resolves to nothing is reported, never dropped: a title whose only Chinese file is
+    spelled `.zho.srt` badges missing whatever that reading says about it. The reading is display-only:
+    a job reads the alias lookup in `subtitle_files`, so what a row says here moves no badge, no
+    convertible mark and no benchmark pair.
+
+    awaiting_scan marks the entry as an awaiting scan mark (GLOSSARY): a file this service wrote that
+    the media server has not listed yet (#83). It is the only difference from an ordinary entry: the
+    file, its naming and its language are read the same way, because it is the same file.
     """
-    naming = sidecar_spelling(video_path, path) if video_path else None
-    return {"filename": os.path.basename(path), "path": path,
-            "naming": subtitle_suffix(naming) if naming else None,
-            "naming_status": naming_status(naming), "langs": list(sidecar_langs(naming)),
+    reading = sidecar_reading(video_path, path)
+    return {"embedded": False, "filename": os.path.basename(path), "path": path,
+            "naming": reading.naming, "naming_status": reading.status,
+            "langs": list(reading.langs), "marker": reading.marker, "ai": reading.ai,
             "awaiting_scan": awaiting_scan}
+
+
+def _embedded_track_entry(track) -> dict:
+    """One embedded track (GLOSSARY) - a subtitle track inside the video - as a title's panel lists it.
+
+    It carries no path and is marked as embedded, because there is no file behind it: the panel has to
+    say which of its rows this service could overwrite and which live inside the video, or an operator
+    reads a track as a sidecar the next job would replace.
+
+    label is the only name a track has. Jellyfin names it by the index it probed the stream at and by
+    its codec and nothing else, so those are what the row shows. A server that never probed the item
+    reports no index, and the row says `Stream #?` rather than inventing one: two such tracks have to
+    read as two rows.
+
+    naming is the language tag Jellyfin reported for the stream, read through the same alias table and
+    the same three words a sidecar's naming is read through, so an embedded `chi` says exactly what a
+    `.zho.srt` says: Chinese, and not which script. A tag no alias knows - a tag that is absent
+    included - is reported as unrecognised and never guessed at.
+
+    image is Jellyfin's own mark of a track that is a picture rather than text: such a track is a
+    subtitle this service cannot read yet, and an operator looking for the titles whose only English
+    subtitle needs OCR has to see it listed rather than missing.
+
+    title is the stream's own free text ("Traditional", "SDH"), shown as what it is and read as no
+    language: a track titled "Traditional" with no tag is unrecognised, exactly as it was before this
+    row existed.
+
+    It carries no naming marker and no AI mark (GLOSSARY): its naming is a tag the media server
+    reported, not a name this service could have written, and no name here carries `(AI)`. It carries
+    no awaiting scan mark either: that mark names a file a finished job of this service wrote, and no
+    job writes a track inside a video.
+    """
+    label = f"Stream #{track.index}" if track.index is not None else "Stream #?"
+    if track.codec:
+        label += f" ({track.codec})"
+    return {"embedded": True, "label": label, "path": None,
+            "naming": track.language, "naming_status": naming_status(track.language),
+            "langs": list(sidecar_langs(track.language)), "image": track.image_based,
+            "title": track.title, "awaiting_scan": False}
 
 
 def _awaiting_scan_sidecar(item, lang, targets) -> str | None:
@@ -2039,27 +2086,48 @@ def _awaiting_scan_sidecar(item, lang, targets) -> str | None:
     return sidecar if (item.path, lang) in targets.translated else None
 
 
-def _subtitle_entries(item, lang, targets) -> list:
-    """The subtitle files a title's panel lists, in the order it lists them: by path.
+def _subtitle_entries(item, lang, targets, *, carry_awaiting_scan_mark: bool) -> list:
+    """The subtitle entries (GLOSSARY) this item has, in the order a panel lists them: its listed
+    sidecars by path, then its embedded tracks (GLOSSARY) in the order the server listed them.
 
-    The listed sidecars (GLOSSARY) come from the listing the badges and the convertible mark were
-    answered from, so a panel asks the media server nothing of its own and opens no file in the
-    media folder. It lists more than a badge counts: every sidecar whatever language it names,
-    while a badge counts only the one `<lang>.srt` this service writes.
+    The same entries for both kinds of title: a movie's panel reads them off its library card, an
+    episode's off its row in its show's panel. Each one names the file or the track, its backend path
+    where it has one, the naming this service reads its language off, and what that naming says about
+    the language. Each sidecar entry carries that file's subtitle reading (GLOSSARY), read from its own
+    name: a library filled by Bazarr, and one holding this service's own translations, reads as
+    languages rather than as a wall of unrecognised rows.
 
-    Beside them sits the sidecar a finished job wrote, when the media server has not listed it yet,
-    carrying an awaiting scan mark (GLOSSARY). It joins the same list rather than a second one, so a
-    panel holds each file once however the page came to know it.
+    Display only. The badge and the convertible mark are answered the way they were, and a job reads
+    the alias lookup in `subtitle_files`, so what a row says here changes nothing a job or a benchmark
+    run does. The entries come from the item the page is already answering - the same listing the badges
+    and the convertible mark were answered from - so a panel asks the media server nothing of its own
+    and opens no file in the media folder.
 
-    The media server reports a title's streams in whatever order it scanned them, and the item
-    keeps them in a set, whose order is a hash value that changes between processes. The list is
-    by path, so the panel reads the same way on every request.
+    They list more than a badge counts: a badge counts the one `<lang>.srt` this service writes, and a
+    subtitle inside the video is no file at all.
+
+    An item whose video path no path map reaches still lists what the server reported beside it, named
+    by filename alone, and lists its tracks: a track needs no path map rule, and the operator who most
+    needs these words is the one whose file this service cannot open.
+
+    The server reports a title's streams in whatever order it scanned them and keeps the sidecars in a
+    set, whose order is a hash value that changes between processes. The sidecars are listed by path, so
+    a panel reads the same way on every request; the tracks keep the server's order, which is the only
+    order a track has.
+
+    Beside the listed sidecars sits the sidecar a finished job wrote, when the media server has not
+    listed it yet, carrying an awaiting scan mark (GLOSSARY, #83). It joins the same list rather than a
+    second one, so a panel holds each file once however the page came to know it.
+    carry_awaiting_scan_mark says which panels may carry one: a movie's does, and no episode row
+    carries one yet, because the ticket that put the mark here scoped it to a movie's panel and the
+    ticket that lists an episode's own entries is a separate one (#83, #84).
     """
-    awaiting = _awaiting_scan_sidecar(item, lang, targets)
+    awaiting = _awaiting_scan_sidecar(item, lang, targets) if carry_awaiting_scan_mark else None
     paths = set(item.subtitle_paths)
     if awaiting:
         paths.add(awaiting)
-    return [_sidecar_entry(item.path, path, awaiting_scan=path == awaiting) for path in sorted(paths)]
+    return ([_sidecar_entry(item.path, path, awaiting_scan=path == awaiting) for path in sorted(paths)]
+            + [_embedded_track_entry(track) for track in item.embedded_tracks])
 
 
 def _badge_order(titles, episodes_by_show) -> list:
@@ -2330,11 +2398,10 @@ async def library_endpoint(server_name: str, lang: LangCode = DEFAULT_TARGET_LAN
         if title.kind == "movie":
             entry["status"] = next(badges)
             entry["convert_source"] = next(spellings)
-            # Only a movie's entry carries the list its panel draws. A show's panel lists its
-            # episodes, and each episode row answers its badge from the same job queue record the
-            # awaiting scan mark reads; the ticket that gives an episode its own subtitle list is
-            # the one that marks it. (#83, #84)
-            entry["subtitles"] = _subtitle_entries(title, lang, targets)
+            # A movie's panel carries the awaiting scan mark (#83). A show card lists no entries of
+            # its own - its panel lists its episodes, and each episode row answers its badge from the
+            # same job queue record the mark reads.
+            entry["subtitles"] = _subtitle_entries(title, lang, targets, carry_awaiting_scan_mark=True)
             if entry["status"] == "unmapped":
                 entry["server_path"] = title.server_path
         else:
@@ -2360,6 +2427,8 @@ async def show_endpoint(server_name: str, show_id: str, lang: LangCode = DEFAULT
         seasons.setdefault(e.season, []).append({
             "id": e.id, "number": e.number, "name": e.name,
             "status": status, "convert_source": spelling,
+            # An episode row lists its own entries (#84) and carries no awaiting scan mark yet.
+            "subtitles": _subtitle_entries(e, lang, targets, carry_awaiting_scan_mark=False),
             **({"server_path": e.server_path} if e.unmapped else {}),
         })
     return {"seasons": [{"season": n, "episodes": eps} for n, eps in sorted(seasons.items())]}

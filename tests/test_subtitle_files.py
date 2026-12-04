@@ -1,6 +1,7 @@
 import pytest
 
-from subtitle_files import (canonical_lang, is_source_subtitle, output_subtitle_path, partial_subtitle_path,
+from subtitle_files import (NAMING_UNRECOGNISED, canonical_lang, is_source_subtitle,
+                            output_subtitle_path, partial_subtitle_path, sidecar_reading,
                             sidecar_subtitle_path)
 
 
@@ -48,3 +49,33 @@ def test_a_partial_is_not_a_source_subtitle(path):
     """A partial is only ever the temporary file behind a real subtitle, so no check that
     looks for English sources picks it up."""
     assert not is_source_subtitle(path)
+
+
+@pytest.mark.parametrize("source, naming, langs, marker, ai", [
+    ("/media/M/Movie.srt", None, ("ja",), None, True),                 # named no language
+    ("/media/M/Movie.cht.srt", ".cht(AI).ja.srt", ("ja",), "cht", True),   # the mark hangs off the source
+    ("/media/M/Movie.ass", ".ass.ja.srt", ("ja",), "ass", True),           # held in another format
+])
+def test_a_translation_this_service_writes_is_read_back_as_its_language_with_the_ai_mark(
+        source, naming, langs, marker, ai):
+    """Every name `output_subtitle_path` writes for a translation reads back as the language it
+    wrote, and as this service's own.
+
+    The AI mark is not always its own part of the name: for a source that named its language the
+    job writes `Movie.cht(AI).ja.srt`, so the mark hangs off the end of the source's own part, and
+    the part the mark left alone is what the file is. For a source held in another format the name
+    carries no mark at all - only the format sitting before the language says who wrote the file."""
+    reading = sidecar_reading("/media/M/Movie.mkv", output_subtitle_path(source, "ja"))
+    assert (reading.naming, reading.status, reading.langs, reading.marker, reading.ai) == (
+        naming, "matched", langs, marker, ai)
+
+
+def test_a_sidecar_that_is_no_file_of_this_video_is_not_read_as_its_own_translation():
+    """The reading takes a name only as far as it begins with this video's own name.
+
+    The AI mark sits where a naming's first dot would be, so a path from another title can leave
+    `(AI).ja.srt` exactly where this service's own mark sits. That is another title's file, and it
+    is not claimed as one this service wrote."""
+    reading = sidecar_reading("/media/A/Arrive.mkv", "/media/B/Other/(AI).ja.srt")
+    assert (reading.naming, reading.status, reading.langs, reading.ai) == (
+        None, NAMING_UNRECOGNISED, (), False)

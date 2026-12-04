@@ -6,7 +6,7 @@
      3. Preferences (localStorage)
      4. Pickers (server, language, model, operation)
      5. Library grid
-     5a. Title subtitle rows
+     5a. Title subtitle rows, and a title this app cannot reach
      5b. Benchmark candidates
      5c. Benchmark runs
      6. Selection
@@ -80,6 +80,7 @@ const state = {
     cases: new Map(),           // benchmark only: case id -> title, the cases a run would take
     benchmarkModels: new Map(), // benchmark only: "backend|model" -> { backend, model }
     panel: null,                // the title open in the panel
+    expandedEpisodes: new Set(),   // the episodes whose subtitle rows the show panel is showing (#84)
     activeJobs: 0,
 };
 
@@ -352,12 +353,9 @@ function card(t) {
         toggleSelection({ kind: t.kind, id: t.id, label: t.name });
     };
     // Clicking the card itself opens the title's panel, so a click cannot queue work by accident.
-    const openOrHint = () => {
-        if (t.status === 'unmapped') return toast(unmappedHint(t.name, t.server_path));
-        if (t.status === 'unavailable') return toast(`${t.name} has no file on the server`);
-        openPanel(t);
-    };
-    node.onclick = openOrHint;
+    // It does that for a title this app cannot reach too: the panel is where such a title explains
+    // itself (#85), and it stays open until the operator closes it.
+    node.onclick = () => openPanel(t);
     // Opening a panel was once a button a keyboard user could reach; the card's click is now the
     // only way in, so the card carries that gesture too. The tick box stays a control of its own.
     node.tabIndex = 0;
@@ -365,37 +363,125 @@ function card(t) {
         if (e.target !== node) return;                    // the tick box answers its own Enter and Space
         if (e.key !== 'Enter' && e.key !== ' ') return;
         e.preventDefault();                               // Space must not scroll the grid away
-        openOrHint();
+        openPanel(t);
     };
     return node;
 }
 
 function unreachable(t) { return t.status === 'unavailable' || t.status === 'unmapped'; }
 
+// The setting that decides whether this app can reach a title's file. It is the operator's own
+// variable in .env, named after the media server it maps (media_servers.py: JELLYFIN_PATH_MAP).
+function pathMapVariable() { return `${state.server.toUpperCase()}_PATH_MAP`; }
+
 function unmappedHint(name, serverPath) {
-    const variable = `${state.server.toUpperCase()}_PATH_MAP`;
-    return `${name}: ${serverPath} is outside ${variable} in .env, so this app can't reach the file`;
+    return `${name}: ${serverPath} is outside ${pathMapVariable()} in .env, so this app can't reach the file`;
 }
 
-// 5a. Title subtitle rows ───────────────────────────────────
-// What one subtitle of a title says in its panel: the file, the naming this service read its
-// language off, and what that naming says about the language. The words and the marks are the
-// Benchmark tab's own (NAMING_NOTE, chip-warn), so a `.zho.srt` reads the same in both tabs.
+// 5a. Title subtitle rows, and a title this app cannot reach (#85)
+// Such a title used to answer a click with a toast, which is gone in four seconds: an operator could
+// not read it at their own pace and could not copy the path out of it. The words now stand in that
+// title's own panel, and name the three things an operator needs - why the file is out of reach, the
+// path exactly as the media server gave it, and the setting to add it to.
 //
-// A file Jellyfin listed that carries no naming of this title is still listed, by its filename:
-// an `.ass` beside the video, a subtitle under `Subs/`, and `Arrival.srt` - the video's own name
-// with no language in it. Leaving any of them out would read as a title that has no such file.
+// The path is its own element, not part of a sentence, because copying it out is the point.
+const PATH_IS_OUTSIDE_THE_MAP = (what) =>
+    `This ${what}'s file is outside ${pathMapVariable()}, so this app cannot read its subtitle files.`;
+const ADD_THE_PATH = (what) =>
+    `Add that path to ${pathMapVariable()} in .env and reload the library.`;
+const NO_FILE_AT_ALL = (what) =>
+    `This ${what} has no file at all: the media server lists it with no path.`;
+const NO_REACHABLE_EPISODE = () =>
+    `No episode of this show has a file this app can reach: no rule in ${pathMapVariable()} covers these paths.`;
+const NO_EPISODE_HAS_A_FILE = () =>
+    'No episode of this show has a file at all: the media server lists them with no path.';
+
+function unreachableWhyRows(what, serverPath) {
+    const rows = el('div', { className: 'panel-why' });
+    if (serverPath) {
+        rows.append(el('p', { textContent: PATH_IS_OUTSIDE_THE_MAP(what) }),
+                    el('p', { className: 'panel-path' }, el('code', { textContent: serverPath })),
+                    el('p', { textContent: ADD_THE_PATH(what) }));
+        return rows;
+    }
+    rows.append(el('p', { textContent: NO_FILE_AT_ALL(what) }));
+    return rows;
+}
+
+// What a panel counts, in words an operator can read against the rows under it. The empty case says
+// both halves - no file beside it, and nothing inside the video - so an empty list is never ambiguous
+// about which of the two it means.
+function subtitleInventory(entries) {
+    const files = entries.filter(s => !s.embedded).length;
+    const tracks = entries.length - files;
+    const part = (count, words) => count ? `${count} ${words}${count === 1 ? '' : 's'}` : '';
+    const counted = [part(files, 'subtitle file'), part(tracks, 'subtitle track inside the video')];
+    if (counted.some(Boolean)) return counted.filter(Boolean).join(' · ');
+    return 'no subtitle file beside it, and no subtitle track inside the video';
+}
+
+// A badge counts only the file this app would write for the toolbar's language, so a panel can show
+// a `missing` badge beside a subtitle it does count as nothing. That reads as a contradiction unless
+// the panel says what the badge counts.
+function badgeCountsOnly() {
+    return el('p', { className: 'panel-note', textContent: `The badge counts only the ${state.lang}.srt this app writes.` });
+}
+
+// The whole of a movie's panel body: why this app cannot reach the title when it cannot, what the
+// media server reported for it, and the rows that say so one by one.
+function moviePanelRows(t) {
+    const entries = t.subtitles ?? [];              // the library entry already carries them (#80, #81)
+    const rows = unreachable(t) ? [unreachableWhyRows('title', t.server_path)] : [];
+    rows.push(el('p', { className: 'panel-subtitle-count', textContent: subtitleInventory(entries) }),
+              subtitleRows(entries),
+              badgeCountsOnly());
+    return rows;
+}
+
+// The reason a whole show gives for itself when no episode of it has a file this app can reach. Each
+// episode row still carries its own path, so the show says only what is true of all of them.
+function showWhyRows(show) {
+    return el('div', { className: 'panel-why' },
+               el('p', { textContent: show.server_path ? NO_REACHABLE_EPISODE() : NO_EPISODE_HAS_A_FILE() }));
+}
+
+// The rows themselves.
+// What one subtitle of a title says in its panel: the entry the media server reported, the naming
+// this service read its language off, and what that naming says about that language. The words are
+// the Benchmark tab's own (NAMING_NOTE), so a `.zho.srt` reads the same in both tabs. The row's own
+// status is `naming_status`, because `status` is its title's badge and one row carries both.
 //
-// The rows drop into a movie's panel (openPanel → renderMovieSubtitles), and that panel redraws
-// them from the grid's own entries when a job for the title finishes (reloadLibraryAndPanel), so an
-// open panel never keeps a list the grid has already replaced. A movie's panel asks the media
-// server nothing: the library page already carried these entries.
+// A naming can carry a word beside its language, and the row shows it as the free text it is: Bazarr
+// writes `forced`, `hi` and `sdh`, and a name this service writes for the translation of a subtitle
+// held in another format carries that format before the language it wrote. Showing `forced` as a
+// language would say a forced subtitle covers only foreign dialogue in another language. The row also
+// says when the name is one this service writes for a translation of its own - it says what the name
+// is, and not who made the file, because a hand-made file named the same way carries the same mark.
+//
+// A file Jellyfin listed that carries no naming of this title is still listed, by its filename: an
+// `.ass` beside the video, a subtitle under `Subs/`, and `Arrival.srt` - the video's own name with no
+// language in it. Leaving any of them out would read as a title that has no such file. A name this
+// service wrote for a subtitle that named no language carries no naming of the video either -
+// `Arrival(AI).zh-TW.srt` begins with `(AI)`, not with `Arrival.` - and its languages are still worth
+// showing, so the row lists them beside the filename.
+//
+// An entry inside the video (#81) has no file to name, so the row names it by the stream the media
+// server probed it at, and says which of the two it is: only a file beside the video is something
+// this app could overwrite. Such an entry names a language through the tag the server reported for
+// it, so a track with no tag has no naming for a different reason than a file with none. It carries
+// no word beside its language and never this app's own mark: a tag is not a name this app wrote.
 //
 // One row can carry an awaiting scan mark (GLOSSARY, #83): the sidecar a finished translate or
-// convert job wrote, which the media server has not listed yet. The naming and the language read
-// exactly as any other row's - it is the same file - and this mark is the only difference, so a
-// panel and the badge beside it cannot disagree about the file.
+// convert job wrote, which the media server has not listed yet. Its naming and its language read
+// exactly as any other row's - it is the same file - and the mark is the only difference, so an open
+// panel and the badge beside it cannot disagree about that file. The panel redraws its rows from the
+// grid's own entries when a job for the title finishes (openPanel → renderMoviePanel,
+// reloadLibraryAndPanel), so a panel never keeps a list the grid has already replaced.
 const NO_NAMING_OF_THIS_TITLE = 'no naming of this title';
+const NO_LANGUAGE_IN_ITS_TAG = 'no language in its tag';
+const IMAGE_SUBTITLE = 'image subtitle';
+const MARKER_BESIDE_THE_LANGUAGE = 'a word the name puts beside its language; it names no language';
+const OWN_TRANSLATION_NAME = "named like this app's own translation";
 const AWAITING_SCAN_NOTE = "awaiting the media server's scan";
 
 // The one warning a naming's reading carries, in the Benchmark tab's words and its own class, so a
@@ -407,25 +493,37 @@ function namingChip(namingStatus) {
 }
 
 function subtitleRow(s) {
-    // The backend path is the row's title, not its text: a panel wants the file name, and the
-    // full path only when a mount or a path map looks wrong.
-    const row = el('div', { className: 'subtitle-row', title: s.path });
-    row.append(el('span', { className: 'subtitle-name', textContent: s.filename }));
+    // The backend path is the row's title, not its text: a panel wants the file name, and the full
+    // path only when a mount or a path map looks wrong. A track inside the video has no path at all.
+    const row = el('div', { className: `subtitle-row ${s.naming_status}${s.embedded ? ' embedded' : ''}`,
+                            title: s.path || '' });
+    row.append(el('span', { className: 'subtitle-kind', textContent: s.embedded ? 'inside the video' : 'file' }));
+    row.append(el('span', { className: 'subtitle-name', textContent: s.embedded ? s.label : s.filename }));
+    if (s.image) row.append(el('span', { className: 'chip-warn image', textContent: IMAGE_SUBTITLE }));
     if (s.naming) {
         row.append(el('code', { className: 'subtitle-naming', textContent: s.naming }));
-        if (s.langs.length) row.append(el('span', { className: 'subtitle-langs', textContent: s.langs.join(' / ') }));
+        if (s.marker) row.append(el('code', { className: 'subtitle-marker', textContent: s.marker,
+                                             title: MARKER_BESIDE_THE_LANGUAGE }));
+    } else {
+        row.append(el('span', { className: 'chip-warn unrecognised',
+            textContent: s.embedded ? NO_LANGUAGE_IN_ITS_TAG : NO_NAMING_OF_THIS_TITLE }));
+    }
+    if (s.langs.length) row.append(el('span', { className: 'subtitle-langs', textContent: s.langs.join(' / ') }));
+    // The note explains a naming the row could show, and the chip above already explains a row with
+    // no naming to show: one row says each thing once.
+    if (s.naming) {
         const chip = namingChip(s.naming_status);
         if (chip) row.append(chip);
-    } else {
-        row.append(el('span', { className: 'chip-warn unrecognised', textContent: NO_NAMING_OF_THIS_TITLE }));
     }
     if (s.awaiting_scan) row.append(el('span', { className: 'chip-warn awaiting', textContent: AWAITING_SCAN_NOTE }));
+    if (s.ai) row.append(el('span', { className: 'subtitle-ai', textContent: OWN_TRANSLATION_NAME }));
+    if (s.title) row.append(el('span', { className: 'subtitle-track-title', textContent: s.title }));
     return row;
 }
 
 function subtitleRows(subtitles) {
-    // The panel's rows, in the order the backend answered them. The list is a fact about the folder
-    // and the file a finished job wrote; the badge beside it is neither.
+    // The panel's rows, in the order the backend answered them, whatever the toolbar's language:
+    // the list is a fact about the folder and about the job queue, and the badge beside it is neither.
     const rows = el('div', { className: 'subtitle-rows' });
     for (const s of subtitles) rows.append(subtitleRow(s));
     return rows;
@@ -878,8 +976,9 @@ function clearSelection() {
 
 // 7. Title panel ───────────────────────────────────────────────
 // One panel for both kinds of title: clicking a card opens it. A show's panel is today's episodes
-// dialog; a movie's panel lists the subtitle files its library entry already carries. Opening a
-// movie's panel asks the media server nothing.
+// dialog. A movie's panel names its subtitle entries - the library entry carries them (#80, #81) -
+// and, for a title this app cannot reach, the reason why (#85). Opening a movie's panel asks the
+// media server nothing.
 async function openPanel(t) {
     state.panel = t;
     renderPanelHead(t);
@@ -889,11 +988,12 @@ async function openPanel(t) {
     if (t.kind !== 'show') {
         whole.checked = false;
         whole.disabled = true;                 // a movie is selected from its card's tick box
-        renderMovieSubtitles(t);
+        renderMoviePanel(t);
         $('panel-dialog').showModal();
         return;
     }
     t.seasons = null;                          // never redraw rows from an earlier load
+    state.expandedEpisodes.clear();            // a panel opens with every episode row collapsed
     panelBody.hidden = false;
     panelBody.innerHTML = '<p class="muted">Loading episodes…</p>';
     whole.checked = state.selection.has(selectionKey('show', t.id));
@@ -917,6 +1017,15 @@ async function openPanel(t) {
     }
 }
 
+// A movie's panel body, drawn from the library entry the grid already holds: opening one asks the
+// media server nothing, and so does redrawing it after a job finished.
+function renderMoviePanel(t) {
+    const panelBody = $('panel-body');
+    panelBody.innerHTML = '';
+    panelBody.append(...moviePanelRows(t));
+    panelBody.hidden = false;
+}
+
 function renderPanelHead(t) {
     $('panel-title').textContent = t.year ? `${t.name} (${t.year})` : t.name;
     $('panel-poster').src = `${API_BASE}${t.poster}`;
@@ -931,29 +1040,6 @@ function renderPanelHead(t) {
     if (t.convert_source) {
         summary.append(' · a ', el('code', { textContent: `.${t.convert_source}.srt` }), ' subtitle sits beside it');
     }
-}
-
-// A movie's panel body: its subtitle rows, and the sentence that says what the list holds. The
-// entries are already on the grid card, so this draws what the library page answered and sends no
-// request of its own.
-function renderMovieSubtitles(t) {
-    const box = $('panel-body');
-    box.hidden = false;
-    box.innerHTML = '';
-    // What the list holds, said truly: the media server's own listing, plus the one file a finished
-    // job wrote that the server has not listed yet (#83). It counts more than the badge does, which
-    // is what #80 asked the panel to say: a title whose only Chinese file has a naming no alias
-    // knows still badges missing.
-    box.append(el('p', { className: 'muted', textContent: `Every subtitle file beside this title - the `
-        + `media server's listing, and any file a finished job wrote that it has not listed yet. `
-        + `The badge counts only its .${state.lang}.srt.` }));
-    // A movie's entry always carries its list: the empty case is the title with no subtitle file.
-    const subtitles = t.subtitles ?? [];
-    if (!subtitles.length) {
-        box.append(el('p', { className: 'muted', textContent: 'The media server listed no subtitle file beside it.' }));
-        return;
-    }
-    box.append(subtitleRows(subtitles));
 }
 
 // The grid's own entries are what an open panel redraws from, so every page that re-reads the
@@ -975,7 +1061,7 @@ function refreshOpenPanel() {
     if (!fresh) return;                            // the title left the grid: keep what was read
     renderPanelHead(fresh);
     if (opened.kind === 'show') reloadPanelEpisodes();
-    else renderMovieSubtitles(fresh);              // the awaiting scan mark appears here, without a reload
+    else renderMoviePanel(fresh);   // the grid's own entries, so the awaiting scan mark shows here without a reload
 }
 
 async function reloadPanelEpisodes() {
@@ -998,13 +1084,21 @@ function renderSeasons(seasons) {
     const wholeShow = state.selection.has(selectionKey('show', show.id));
     const anyReachable = seasons.some(s => s.episodes.some(e => !unreachable(e)));
     $('panel-all').disabled = !anyReachable;
+    // Every control below carries a key naming what it belongs to. The redraw throws away the node
+    // the keyboard user is standing on, so pressing one would send them back to the top of the
+    // panel: the redraw hands focus back to the new node carrying the pressed one's key.
+    const pressed = document.activeElement?.dataset?.focusKey;
     box.innerHTML = '';
+    // A show whose every episode is unreachable explains itself the way a title does (#85), instead
+    // of the card flashing a toast that says the same thing for four seconds.
+    if (unreachable(show)) box.append(showWhyRows(show));
     for (const s of seasons) {
         const available = s.episodes.filter(e => !unreachable(e));
         const picked = available.filter(e => wholeShow || state.selection.has(selectionKey('episode', e.id)));
         const seasonBox = el('input', { type: 'checkbox', disabled: wholeShow || !available.length });
         seasonBox.checked = available.length > 0 && picked.length === available.length;
         seasonBox.indeterminate = picked.length > 0 && picked.length < available.length;
+        seasonBox.dataset.focusKey = `season:${s.season}`;
         seasonBox.onchange = () => {
             selectMany(available.map(e => episodeItem(show, s, e)), seasonBox.checked);
             renderSeasons(seasons);
@@ -1014,19 +1108,94 @@ function renderSeasons(seasons) {
                 el('span', { textContent: s.season === 0 ? 'Specials' : `Season ${s.season}` }),
                 el('span', { className: 'muted', textContent: `${s.episodes.filter(e => e.status === 'done').length}/${available.length} done` })));
         for (const e of s.episodes) {
-            const unavailable = unreachable(e);
-            const box = el('input', { type: 'checkbox', disabled: wholeShow || unavailable });
-            box.checked = !unavailable && (wholeShow || state.selection.has(selectionKey('episode', e.id)));
-            box.onchange = () => { toggleSelection(episodeItem(show, s, e), box.checked); renderSeasons(seasons); };
-            section.append(el('label', { className: `episode ${unavailable ? 'unavailable' : ''}` },
-                box,
-                el('span', { textContent: `E${String(e.number).padStart(2, '0')}` }),
-                el('span', { className: 'ep-name', textContent: e.name }),
-                el('span', { className: `badge pill ${e.status}`, textContent: STATUS_LABEL[e.status] || e.status,
-                             title: e.status === 'unmapped' ? unmappedHint(e.name, e.server_path) : '' })));
+            const entries = e.subtitles ?? [];          // one read of this episode's entries
+            section.append(episodeRow(show, s, e, wholeShow, seasons, entries));
+            const rows = expandedSubtitleRows(e, entries);
+            if (rows) section.append(rows);              // only an expanded episode shows its rows
         }
         box.append(section);
     }
+    if (pressed) {
+        for (const node of box.querySelectorAll('[data-focus-key]')) {
+            if (node.dataset.focusKey === pressed) { node.focus(); return; }
+        }
+    }
+}
+
+// One episode's row. Its checkbox, number, name, badge and episode subtitle mark (GLOSSARY) all sit
+// under the label that makes clicking the row select it, so the row keeps the select area it had
+// before these marks existed. Only the expand control sits outside that label: it opens the episode
+// into the same subtitle rows a movie's panel shows, and must not select the episode on the way.
+function episodeRow(show, season, e, wholeShow, seasons, entries) {
+    const unavailable = unreachable(e);
+    const box = el('input', { type: 'checkbox', disabled: wholeShow || unavailable });
+    box.checked = !unavailable && (wholeShow || state.selection.has(selectionKey('episode', e.id)));
+    box.dataset.focusKey = `episode:${e.id}`;
+    box.onchange = () => {
+        toggleSelection(episodeItem(show, season, e), box.checked);
+        renderSeasons(seasons);
+    };
+    const row = el('div', { className: `episode ${unavailable ? 'unavailable' : ''}` },
+        el('label', { className: 'ep-select' },
+            box,
+            el('span', { textContent: `E${String(e.number).padStart(2, '0')}` }),
+            el('span', { className: 'ep-name', textContent: e.name }),
+            el('span', { className: `badge pill ${e.status}`, textContent: STATUS_LABEL[e.status] || e.status,
+                         title: e.status === 'unmapped' ? unmappedHint(e.name, e.server_path) : '' }),
+            el('span', { className: 'ep-mark', textContent: episodeSubtitleMark(e, entries) })));
+    if (entries.length || unavailable) row.append(episodeExpandControl(season, e, seasons));
+    return row;                                  // no entries and no explanation: the mark says there are none
+}
+
+// The episode subtitle mark (GLOSSARY), readable in a sixty-episode list without expanding.
+// The count of files leads, because a file no naming resolves is still a file the episode has.
+// Then the languages these namings can name - for a `.zho.srt` both Chinese codes, which is what
+// the expanded rows say too, and what the panel never resolves to one of them.
+//
+// A row whose badge is `unmapped` says nothing: no path-map rule reaches that episode's folder, so
+// nothing this page read says what it holds. The badge already names the path the app cannot reach,
+// and "no subtitles" there would read as a second, contradicting claim about the same folder.
+function episodeSubtitleMark(e, entries) {
+    if (e.status === 'unmapped') return '';
+    if (!entries.length) return 'no subtitles';
+    const langs = [...new Set(entries.flatMap(s => s.langs))];
+    const files = `${entries.length} subtitle${entries.length === 1 ? '' : 's'}`;
+    return langs.length ? `${files} · ${langs.join('/')}` : files;
+}
+
+// The control that opens one episode row. A button, so it is reachable by keyboard as by pointer, and
+// aria-expanded carries its state to a screen reader. It redraws the panel from the answer the page
+// already has: an episode's entries came with the season list, so expanding asks nothing.
+//
+// An unreachable row's control is named `Why` rather than `Subtitles`, because what it opens first is
+// the explanation of the row - and for a row whose entries are only tracks inside the video, that
+// explanation is the part the operator can act on.
+function episodeExpandControl(season, e, seasons) {
+    const open = state.expandedEpisodes.has(e.id);
+    const why = unreachable(e);
+    const toggle = el('button', { type: 'button', className: 'ep-expand',
+                                  textContent: open ? 'Hide' : (why ? 'Why' : 'Subtitles') });
+    toggle.dataset.focusKey = `expand:${e.id}`;
+    const where = `S${String(season.season).padStart(2, '0')}E${String(e.number).padStart(2, '0')}`;
+    toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    toggle.setAttribute('aria-label', why ? `Why ${e.name} (${where}) is not reachable, and what subtitles it has`
+                                          : `${open ? 'Hide' : 'Show'} subtitles for ${e.name} (${where})`);
+    toggle.onclick = () => {
+        if (open) state.expandedEpisodes.delete(e.id); else state.expandedEpisodes.add(e.id);
+        renderSeasons(seasons);
+    };
+    return toggle;
+}
+
+// An expanded episode's rows, or null for a row that is collapsed. The rows a movie's panel shows,
+// indented under the episode row they belong to, built from the same entries the episode subtitle mark
+// counted, so the mark and the list cannot disagree. An unreachable row opens with the reason first:
+// which path this app cannot reach, then whatever the media server reported inside that episode.
+function expandedSubtitleRows(e, entries) {
+    if (!state.expandedEpisodes.has(e.id)) return null;
+    const why = unreachable(e) ? [unreachableWhyRows('episode', e.server_path)] : [];
+    const rows = entries.length ? [subtitleRows(entries)] : [];
+    return el('div', { className: 'episode-subtitles' }, ...why, ...rows);
 }
 
 function episodeItem(show, season, e) {
