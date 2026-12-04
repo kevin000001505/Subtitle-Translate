@@ -791,9 +791,17 @@ def library_cards(lib, lang: str = "zh-TW") -> list:
     return lib.client.get(f"/library/jellyfin?lang={lang}").json()["titles"]
 
 
+def entry_of(body, name) -> dict:
+    """One card's entry out of a library page's answer, by the title the card names.
+
+    The card and its panel read the same entry, so a test that asks what a panel holds and a test
+    that asks what a badge says start here and cannot drift apart."""
+    return next(t for t in body["titles"] if t["name"] == name)
+
+
 def library_card(lib, name: str = "Arrival", lang: str = "zh-TW") -> dict:
     """One library card, as the page answers it."""
-    return [t for t in library_cards(lib, lang) if t["name"] == name][0]
+    return entry_of(lib.client.get(f"/library/jellyfin?lang={lang}").json(), name)
 
 
 def subtitles_of(entry) -> list:
@@ -819,6 +827,18 @@ def subtitles_of(entry) -> list:
              s["path"], s["naming"], s["naming_status"], list(s["langs"]))
             for s in entry["subtitles"]]
 
+
+def awaiting_scan_of(entry) -> list:
+    """The names of this title's panel entries that carry an awaiting scan mark (GLOSSARY, #83):
+    the file a finished job wrote, which the media server has not listed yet.
+
+    The mark apart from the list, because the list itself is the whole truth about the entry - a
+    marked entry is the same file, naming and language as an ordinary one, and only the mark says
+    the server has not seen it yet. Every test that checks whether an entry carries the mark reads
+    it here, so a panel that lists the file and a panel that marks it stay two separate assertions.
+    No embedded track (GLOSSARY) carries one, and a title with no mark answers with an empty list.
+    """
+    return [s["filename"] for s in entry["subtitles"] if s["awaiting_scan"]]
 
 def episode_subtitles_of(body) -> list:
     """A show page's episodes and the subtitle entries each one carries, in the page's own order:

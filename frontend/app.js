@@ -470,11 +470,27 @@ function showWhyRows(show) {
 // this app could overwrite. Such an entry names a language through the tag the server reported for
 // it, so a track with no tag has no naming for a different reason than a file with none. It carries
 // no word beside its language and never this app's own mark: a tag is not a name this app wrote.
+//
+// One row can carry an awaiting scan mark (GLOSSARY, #83): the sidecar a finished translate or
+// convert job wrote, which the media server has not listed yet. Its naming and its language read
+// exactly as any other row's - it is the same file - and the mark is the only difference, so an open
+// panel and the badge beside it cannot disagree about that file. The panel redraws its rows from the
+// grid's own entries when a job for the title finishes (openPanel → renderMoviePanel,
+// reloadLibraryAndPanel), so a panel never keeps a list the grid has already replaced.
 const NO_NAMING_OF_THIS_TITLE = 'no naming of this title';
 const NO_LANGUAGE_IN_ITS_TAG = 'no language in its tag';
 const IMAGE_SUBTITLE = 'image subtitle';
 const MARKER_BESIDE_THE_LANGUAGE = 'a word the name puts beside its language; it names no language';
 const OWN_TRANSLATION_NAME = "named like this app's own translation";
+const AWAITING_SCAN_NOTE = "awaiting the media server's scan";
+
+// The one warning a naming's reading carries, in the Benchmark tab's words and its own class, so a
+// panel's row and a candidate pair's side cannot drift into two vocabularies. A naming that reads
+// as matched carries none.
+function namingChip(namingStatus) {
+    const note = NAMING_NOTE[namingStatus];
+    return note ? el('span', { className: `chip-warn ${namingStatus}`, textContent: note }) : null;
+}
 
 function subtitleRow(s) {
     // The backend path is the row's title, not its text: a panel wants the file name, and the full
@@ -495,8 +511,11 @@ function subtitleRow(s) {
     if (s.langs.length) row.append(el('span', { className: 'subtitle-langs', textContent: s.langs.join(' / ') }));
     // The note explains a naming the row could show, and the chip above already explains a row with
     // no naming to show: one row says each thing once.
-    const note = s.naming ? NAMING_NOTE[s.naming_status] : null;
-    if (note) row.append(el('span', { className: `chip-warn ${s.naming_status}`, textContent: note }));
+    if (s.naming) {
+        const chip = namingChip(s.naming_status);
+        if (chip) row.append(chip);
+    }
+    if (s.awaiting_scan) row.append(el('span', { className: 'chip-warn awaiting', textContent: AWAITING_SCAN_NOTE }));
     if (s.ai) row.append(el('span', { className: 'subtitle-ai', textContent: OWN_TRANSLATION_NAME }));
     if (s.title) row.append(el('span', { className: 'subtitle-track-title', textContent: s.title }));
     return row;
@@ -504,7 +523,7 @@ function subtitleRow(s) {
 
 function subtitleRows(subtitles) {
     // The panel's rows, in the order the backend answered them, whatever the toolbar's language:
-    // the list is a fact about the folder, and the badge beside it is not.
+    // the list is a fact about the folder and about the job queue, and the badge beside it is neither.
     const rows = el('div', { className: 'subtitle-rows' });
     for (const s of subtitles) rows.append(subtitleRow(s));
     return rows;
@@ -856,10 +875,9 @@ function candidateLabel(c) {
 }
 
 function namingSide(side) {
-    const note = NAMING_NOTE[side.status];
     const naming = el('code', { textContent: side.naming });
-    if (!note) return [naming];
-    return [naming, el('span', { className: `chip-warn ${side.status}`, textContent: note })];
+    const chip = namingChip(side.status);
+    return chip ? [naming, chip] : [naming];
 }
 
 function renderCandidates(candidates) {
@@ -1024,9 +1042,18 @@ function renderPanelHead(t) {
     }
 }
 
-// A finished job changes the badge and the convertible mark a panel names, so an open panel
-// cannot keep the answer it read before the job. It re-reads them from the entry the grid just
-// reloaded, and a show re-reads its rows as it did before.
+// The grid's own entries are what an open panel redraws from, so every page that re-reads the
+// library re-reads the panel with it: a finished job moves a badge, a convertible mark and an
+// awaiting scan mark together, and so does clearing the finished jobs, which drops the queue record
+// two of those read from (#83). A panel that kept the older answer would contradict the card below
+// it.
+function reloadLibraryAndPanel() {
+    return loadLibrary().then(refreshOpenPanel);
+}
+
+// A finished job changes the badge, the convertible mark and the subtitle list a panel names, so an
+// open panel cannot keep the answer it read before the job. It re-reads them from the entry the
+// grid just reloaded, and a show re-reads its rows as it did before.
 function refreshOpenPanel() {
     const opened = state.panel;
     if (!opened || !$('panel-dialog').open) return;
@@ -1034,7 +1061,7 @@ function refreshOpenPanel() {
     if (!fresh) return;                            // the title left the grid: keep what was read
     renderPanelHead(fresh);
     if (opened.kind === 'show') reloadPanelEpisodes();
-    else renderMoviePanel(fresh);        // a movie's rows come from the entry the grid just reloaded
+    else renderMoviePanel(fresh);   // the grid's own entries, so the awaiting scan mark shows here without a reload
 }
 
 async function reloadPanelEpisodes() {
@@ -1217,7 +1244,7 @@ async function refreshJobs() {
         if (state.op === 'benchmark') {
             loadRuns();                                      // ... with paragraphs to read
         } else {
-            loadLibrary().then(refreshOpenPanel);   // ... so badges changed, and an open panel says the same
+            reloadLibraryAndPanel();                // ... so badges changed, and an open panel says the same
         }
     }
     state.activeJobs = active;
@@ -1306,7 +1333,9 @@ async function init() {
     $('run-benchmark').onclick = runBenchmark;
     $('run-done').onclick = () => $('run-dialog').close();
     $('jobs-toggle').onclick = () => $('jobs-panel').classList.toggle('collapsed');
-    $('jobs-clear').onclick = async () => { await api('/jobs/finished', { method: 'DELETE' }); refreshJobs(); };
+    // Clearing the finished jobs drops the queue record an awaiting scan mark read from (#83), so
+    // the panel re-reads it the way it does when a job finishes.
+    $('jobs-clear').onclick = async () => { await api('/jobs/finished', { method: 'DELETE' }); refreshJobs(); reloadLibraryAndPanel(); };
     setOp('translate');
 
     loadModels();

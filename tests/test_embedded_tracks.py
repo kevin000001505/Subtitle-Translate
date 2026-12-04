@@ -53,7 +53,8 @@ def test_a_movie_lists_the_subtitle_track_inside_its_video(library):
 
     assert panel_entries(library) == [
         {"embedded": True, "label": "Stream #2 (subrip)", "path": None, "naming": "eng",
-         "naming_status": "matched", "langs": ["en"], "image": False, "title": None},
+         "naming_status": "matched", "langs": ["en"], "image": False, "title": None,
+         "awaiting_scan": False},
     ]
 
 
@@ -61,7 +62,9 @@ def test_a_movie_lists_its_embedded_tracks_after_the_files_beside_its_video(libr
     """Criterion 2: a track inside the video joins its title's entries after its listed sidecars, so
     an operator reads first what this service could overwrite and then what lives inside it. A listed
     sidecar says it is not embedded and keeps its filename and its full backend path; a track says it
-    is embedded and has neither, because it has no file."""
+    is embedded and has neither, because it has no file. Every entry answers `awaiting_scan`, and
+    every one here says False: the awaiting scan mark (GLOSSARY) names a file a finished job wrote
+    that the media server has not listed (#83), and no job runs in this test."""
     title_has(library, jellyfin_video_stream(f"{ARRIVAL}.mkv", index=0), jellyfin_audio_stream(index=1),
               jellyfin_subtitle_stream(f"{ARRIVAL}.en.srt", index=4),
               jellyfin_subtitle_stream(None, lang="eng", external=False, codec="subrip", index=2),
@@ -69,12 +72,15 @@ def test_a_movie_lists_its_embedded_tracks_after_the_files_beside_its_video(libr
 
     assert panel_entries(library) == [
         {"embedded": False, "filename": "Arrival.en.srt", "path": backend_path(library, f"{ARRIVAL}.en.srt"),
-         "naming": ".en.srt", "naming_status": "matched", "langs": ["en"], "marker": None, "ai": False},
+         "naming": ".en.srt", "naming_status": "matched", "langs": ["en"], "marker": None, "ai": False,
+         "awaiting_scan": False},
         {"embedded": False, "filename": "Arrival.zh-TW.srt",
          "path": backend_path(library, f"{ARRIVAL}.zh-TW.srt"), "naming": ".zh-TW.srt",
-         "naming_status": "matched", "langs": ["zh-TW"], "marker": None, "ai": False},
+         "naming_status": "matched", "langs": ["zh-TW"], "marker": None, "ai": False,
+         "awaiting_scan": False},
         {"embedded": True, "label": "Stream #2 (subrip)", "path": None, "naming": "eng",
-         "naming_status": "matched", "langs": ["en"], "image": False, "title": None},
+         "naming_status": "matched", "langs": ["en"], "image": False, "title": None,
+         "awaiting_scan": False},
     ]
 
 
@@ -203,7 +209,8 @@ def test_an_embedded_track_reaches_a_title_whose_video_path_no_path_map_rule_cov
 
     assert panel_entries(library, "Elsewhere") == [
         {"embedded": True, "label": "Stream #1 (hdmv_pgs_subtitle)", "path": None, "naming": "eng",
-         "naming_status": "matched", "langs": ["en"], "image": True, "title": None},
+         "naming_status": "matched", "langs": ["en"], "image": True, "title": None,
+         "awaiting_scan": False},
     ]
     assert library_card(library, "Elsewhere")["status"] == "unmapped"
     assert library_card(library, "Elsewhere")["server_path"] == "/data/JellyBridge/Elsewhere.mkv"

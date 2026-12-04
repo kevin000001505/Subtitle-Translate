@@ -160,7 +160,12 @@ def test_the_list_answers_whatever_target_language_the_page_asks_for(library):
     in the toolbar. Asked for `ja`, the panel still lists the `.en.srt` a translate job would read
     and the `.cht.srt` a convert job would read, exactly as asked for `zh-TW` - and the badge that
     language decides still follows only that language's `<lang>.srt`, so `ja` and `zh-TW` stay
-    missing while English reads done because its sidecar really is there."""
+    missing while English reads done because its sidecar really is there.
+
+    No job is queued here, and that is the whole of what this test can say: the one part of the list
+    that is not a fact about the folder is the entry for the file a finished job wrote (#83), which
+    belongs to that job's language and no other. tests/test_awaiting_scan.py answers that half,
+    because it needs the job queue to hold the job."""
     server_lists(library, f"{ARRIVAL}.cht.srt")
     entries = panel(library)
 

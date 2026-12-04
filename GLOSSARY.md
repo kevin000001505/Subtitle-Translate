@@ -113,6 +113,20 @@ _Avoid_: machine translation flag, bot badge, AI badge
 What a naming carries beside its language, shown as the free text it is and never resolved to a language: what Bazarr writes (`forced`, `hi`, `sdh`), and the subtitle format sitting before the language in `Movie.ass.ja.srt`. A **subtitle reading** shows one only where exactly one part of the naming names a language, and shows none where the reading recognises no language at all. An **embedded track** carries none: its naming is a tag the media server reported, not a name.
 _Avoid_: tag, flag, note; always "naming marker", never "marker" where a **badge** could be meant
 
+**Awaiting scan mark**:
+The mark on one subtitle row of a title's panel that says the file is there and the media server has
+not listed it yet: the `<lang>.srt` a **translate job** or a **convert job** finished writing for
+that title and language. It answers from the same **job queue** record a **badge** answers `done`
+from, so a badge and a panel cannot disagree about a title the server has not rescanned; clearing
+the finished jobs from the queue drops the mark, and the file shows in the panel again only once the
+server lists it. Only a job that produced that language's sidecar carries one — the same rule a
+**badge** reads done from: a finished sync job marks nothing, because it changed a subtitle that was
+already there, and a failed job marks nothing, because it saved nothing. Only a movie's panel carries
+one: an episode row lists its own **subtitle entries** and carries no mark of its own, whatever its
+**badge** answers from that same record. It is not a **badge** value and not a reading of a naming:
+a marked row names its file, its naming and its language exactly as an unmarked row does.
+_Avoid_: pending scan, waiting for Jellyfin, unsynced subtitle, ghost entry, stale entry
+
 **Paragraph**:
 A run of subtitle cues with no pause longer than `PARAGRAPH_GAP_MS` between them: one exchange of dialogue. A translate job sends one request per paragraph, so a conversation is translated whole. Only a paragraph longer than `PARAGRAPH_MAX_CHARS` is cut, at its longest pause; the code calls each request's cues a chunk.
 _Avoid_: batch, block
@@ -203,6 +217,7 @@ _Avoid_: library cache, Jellyfin cache, snapshot
 - A **benchmark run** writes no subtitle file, so it never produces a **listed sidecar**
 - A **convert job** reads one of a title's **listed sidecars** and writes the one sidecar a **badge** answers `done` for
 - A **convertible mark** names the **listed sidecar** a **convert job** would read, for a title whose **badge** still says `missing`
+- A **badge** and an **awaiting scan mark** answer a title from the same **job queue** record, so neither goes stale while the media server has not rescanned it
 - A **subtitle reading** says what one **listed sidecar**'s name says, and moves no **badge**, **convertible mark**, **benchmark run** candidate or **convert job** source
 - A **title panel** lists its title's **subtitle entries**, and each entry that is a **listed sidecar** carries that file's **subtitle reading**
 - An **episode subtitle mark** counts one episode's **subtitle entries** and the languages their namings name
