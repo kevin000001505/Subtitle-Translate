@@ -293,7 +293,8 @@ def test_the_aggregates_are_computed_when_read_so_presenting_them_needs_no_new_r
     assert figures_of(library, run) == whole
 
 
-def test_a_paragraph_no_model_answered_still_reads_as_a_figure(library, llama):
+def test_a_paragraph_no_model_answered_still_reads_as_a_figure(
+        library, llama, one_request_per_paragraph):
     """A model that never answers leaves no scored paragraphs, so the run stays
     readable with chrf=None (contract failures never contribute to chrF) and
     reports the unanswered paragraphs beside it."""
@@ -334,7 +335,8 @@ def test_a_model_whose_first_case_never_ran_still_reports_its_figure(library, ll
         ("TranslateGemma-4B", 1, 24.91, [("Severance S01E01", 1, 24.91)])]
 
 
-def test_a_run_stored_before_the_figures_existed_still_scores(library, llama):
+def test_a_run_stored_before_the_figures_existed_still_scores(
+        library, llama, one_request_per_paragraph):
     """The results table was created before it had a figure - issue #65 stored the
     paragraphs and #66 scores them - so a database that already holds runs has to
     gain the column rather than be left unreadable: CREATE TABLE IF NOT EXISTS would

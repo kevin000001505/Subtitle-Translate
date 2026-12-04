@@ -40,7 +40,7 @@ def _patch_llama(monkeypatch, llama, handler):
 
 
 def test_a_reply_missing_lines_is_recorded_as_unusable_and_excluded_from_chrf(
-        library, llama, monkeypatch):
+        library, llama, monkeypatch, one_request_per_paragraph):
     """Criterion 1 & 5: dropping a line (or merging / renumbering / emitting prose
     without IDs) marks the paragraph unusable with chrf=None and excludes it from
     the model's corpus chrF, while the remaining valid paragraphs still score."""
@@ -73,7 +73,7 @@ def test_a_reply_missing_lines_is_recorded_as_unusable_and_excluded_from_chrf(
 
 
 def test_prose_without_ids_renumbered_ids_and_blank_lines_are_all_unusable(
-        library, llama, monkeypatch):
+        library, llama, monkeypatch, one_request_per_paragraph):
     """All malformed contract variants - no [ID] lines, renumbered IDs, and blank
     translations for a visible cue - classify as unusable and never enter chrF."""
     llama.answers = PERFECT
@@ -107,7 +107,7 @@ def test_prose_without_ids_renumbered_ids_and_blank_lines_are_all_unusable(
 
 
 def test_a_reply_never_received_is_recorded_as_unanswered_apart_from_unusable(
-        library, llama, monkeypatch):
+        library, llama, monkeypatch, one_request_per_paragraph):
     """Criterion 2: HTTP/transport failure (no reply received) is recorded in its
     own 'unanswered' category, distinct from 'unusable', and excluded from chrF."""
     llama.answers = PERFECT
@@ -136,7 +136,7 @@ def test_a_reply_never_received_is_recorded_as_unanswered_apart_from_unusable(
 
 
 def test_output_echoing_the_source_untranslated_is_recorded_as_echoed_and_excluded(
-        library, llama, monkeypatch):
+        library, llama, monkeypatch, one_request_per_paragraph):
     """Criterion 3 & 4: returning the source lines untranslated is classified as
     'echoed' per paragraph, stored so the operator can read the echoed text, and
     excluded from chrF."""
@@ -167,7 +167,7 @@ def test_output_echoing_the_source_untranslated_is_recorded_as_echoed_and_exclud
 
 
 def test_all_three_categories_are_counted_separately_beside_the_score(
-        library, llama, monkeypatch):
+        library, llama, monkeypatch, one_request_per_paragraph):
     """Criterion 4 & 5: one model hitting all three failure modes on different
     paragraphs reports each count separately beside the chrF of its one valid
     paragraph, and ranks cleanly beside a healthy model."""
@@ -207,7 +207,7 @@ def test_all_three_categories_are_counted_separately_beside_the_score(
 
 
 def test_missing_lines_takes_precedence_over_echo_on_the_same_paragraph(
-        library, llama, monkeypatch):
+        library, llama, monkeypatch, one_request_per_paragraph):
     """A reply that both drops a cue and echoes the remaining cue is 'unusable'
     first, matching translate_single_subtitle's precedence."""
     llama.answers = PERFECT
@@ -227,7 +227,7 @@ def test_missing_lines_takes_precedence_over_echo_on_the_same_paragraph(
 
 
 def test_non_letter_cues_and_empty_styling_cues_do_not_trigger_false_failures(
-        library, llama, monkeypatch):
+        library, llama, monkeypatch, one_request_per_paragraph):
     """A lone music note ('♪') staying '♪' is not an echo, and an empty/styling-only
     cue omitted by the model is not unusable."""
     source = """1
@@ -276,7 +276,7 @@ Goodbye.
 
 
 def test_retries_consumed_are_visible_per_model_for_llama_swap_and_gemini(
-        library, llama, gemini, monkeypatch):
+        library, llama, gemini, monkeypatch, one_request_per_paragraph):
     """Criterion 6: transient errors that recover on retry still score normally
     while reporting the exact retries consumed per model."""
     llama.answers = PERFECT
@@ -321,7 +321,8 @@ def test_retries_consumed_are_visible_per_model_for_llama_swap_and_gemini(
     assert by_model["gemini-2.5-flash-lite"]["cases"][0]["retries"] == 1
 
 
-def test_a_model_with_only_contract_failures_sorts_below_scored_models(library, llama):
+def test_a_model_with_only_contract_failures_sorts_below_scored_models(
+        library, llama, one_request_per_paragraph):
     """A model with zero scored paragraphs reports chrf=None beside its failure
     counts and sorts beneath every model that produced a numeric score."""
     llama.model_answers = {"qwen3-14b": PERFECT}
@@ -340,7 +341,8 @@ def test_a_model_with_only_contract_failures_sorts_below_scored_models(library, 
     ]
 
 
-def test_a_database_from_before_contract_failure_columns_migrates_cleanly(library, llama):
+def test_a_database_from_before_contract_failure_columns_migrates_cleanly(
+        library, llama, one_request_per_paragraph):
     """Existing databases created before #68 lack status and retries columns;
     init_db() adds them with safe defaults so past runs remain readable."""
     llama.answers = PERFECT
@@ -360,3 +362,68 @@ def test_a_database_from_before_contract_failure_columns_migrates_cleanly(librar
     model, = body["models"]
     assert (model["scored"], model["chrf"], model["retries"]) == (2, 100.0, 0)
     assert model["contract_failures"] == {"total": 0, "unusable": 0, "unanswered": 0, "echoed": 0}
+
+
+# ================= CONTRACT FAILURES INSIDE A FILLED CHUNK =================
+# A run's request is the filled chunk a translate job sends, and every covered
+# paragraph inside it is classified on its own cues (ADR 0003). SOURCE_SRT fills one
+# chunk, so these two tests send a single request and read four paragraphs off it.
+
+
+def test_a_paragraph_whose_line_the_reply_dropped_fails_alone_inside_its_request(
+        library, llama, monkeypatch):
+    """The failure this change exists to measure. One reply carries the whole chunk,
+    and it comes back missing the second line of paragraph 1 - the renumber-or-drop a
+    small model makes across 40-odd lines and never across two.
+
+    Only that paragraph is unusable with chrf=None. Its neighbours in the same reply
+    keep their own status and their own figure, because `evaluate_reply` classifies
+    each paragraph on the cue ids that paragraph holds. One lost line costs one
+    paragraph of evidence, not the whole request."""
+    llama.answers = PERFECT
+
+    def drop_a_line_of_paragraph_1(req_json, response):
+        # Paragraph 1 holds cues [1] and [2]; [2] never comes back.
+        kept = [line for line in response.text.splitlines() if not line.startswith("[2] ")]
+        return FakeResponse(200, "\n".join(kept))
+
+    _patch_llama(monkeypatch, llama, drop_a_line_of_paragraph_1)
+    case = a_case(library)
+
+    run = start_run(library, [case])
+    run_all()
+
+    assert len(llama.requests) == 1, "one filled chunk, so one reply to lose a line from"
+    assert [(r["paragraph"], r["status"], r["chrf"]) for r in results_of(library, run)] == [
+        (0, "ok", 100.0), (1, "unusable", None), (2, "ok", 100.0), (3, "ok", 100.0)]
+    model, = models_of(library, run)
+    assert (model["scored"], model["chrf"]) == (3, 100.0)
+    assert model["contract_failures"] == {"total": 1, "unusable": 1, "unanswered": 0, "echoed": 0}
+
+
+def test_a_requests_retries_are_reported_once_however_many_paragraphs_it_carries(
+        library, llama, monkeypatch):
+    """A retry belongs to the request, not to a paragraph: one round trip was spent
+    twice, whatever the chunk carried.
+
+    Every row of the chunk stores the chunk's count, so a row read on its own still
+    says what its answer cost, and the run's figure counts each request once instead
+    of multiplying the retry by the paragraphs that rode along."""
+    llama.answers = PERFECT
+    attempts = {"n": 0}
+
+    def fail_the_first_attempt(req_json, response):
+        attempts["n"] += 1
+        return FakeResponse(502, "reloading") if attempts["n"] == 1 else response
+
+    _patch_llama(monkeypatch, llama, fail_the_first_attempt)
+    case = a_case(library)
+
+    run = start_run(library, [case])
+    run_all()
+
+    rows = results_of(library, run)
+    assert [r["retries"] for r in rows] == [1, 1, 1, 1], "each row says what its reply cost"
+    model, = models_of(library, run)
+    assert model["retries"] == 1, "one request retried once, not four paragraphs retried once"
+    assert model["cases"][0]["retries"] == 1

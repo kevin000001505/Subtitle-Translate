@@ -59,8 +59,8 @@ to refuse.
 - **Sample filled chunks, so a run's request matches a job's** (rejected): the
   honest version of "measure what production does", and the reason the question was
   asked. Rejected on the three findings above, not on cost.
-- **Request a filled chunk, score each paragraph inside it** (not taken, still
-  open): separates the two jobs the unit currently does — what the model is asked
+- **Request a filled chunk, score each paragraph inside it** (not taken here; taken
+  since, in ADR 0003): separates the two jobs the unit currently does — what the model is asked
   for in one round trip, and what a figure is recorded over. It would close the gap
   below without the dilution and without changing the stored unit. It is real work:
   `evaluate_reply` classifies one reply against one unit, and `add_result` writes
@@ -81,14 +81,23 @@ translation quality per exchange; it does not certify length robustness. Closing
 that is the second option above, and it is a change to how a reply is scored, not a
 change to the sampled unit.
 
+**This consequence is closed by ADR 0003**, which takes that second option: a run
+requests the filled chunk a job sends and scores each covered paragraph inside it.
+The decision recorded here is unchanged - the sampled and scored unit is still a
+paragraph, and `coverage` is still measured over paragraphs.
+
 Stored runs stay comparable, which is the other half of the choice: every run ever
 recorded took its figures over paragraphs, `benchmark_results.paragraph` holds a
 paragraph index, and `benchmark_runs` records `sample_size` without a unit beside
 it. Changing the unit would have silently made old and new rows incomparable while
 every column kept its name. Any future change of unit has to write the unit into
-the run record first.
+the run record first. ADR 0003 does that with the `benchmark_results.request`
+column, which is NULL on every row a run wrote while it sent one paragraph per
+request.
 
-The divergence is recorded in the **Paragraph** and **Chunk** glossary entries,
+The divergence was recorded in the **Paragraph** and **Chunk** glossary entries,
 because the call sites read like a mistake: a reader who finds `fill_chunks` in
 `translate_single_subtitle` and bare `get_smart_chunks` in the two benchmark calls
-would otherwise reasonably "fix" it.
+would otherwise reasonably "fix" it. Since ADR 0003 the divergence is narrower and
+those entries say so: a run requests a chunk as a job does, and the one bare
+`get_smart_chunks` call left is the one `read_pair` uses to measure `coverage`.
