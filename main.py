@@ -1541,6 +1541,10 @@ async def run_benchmark_job(job, report) -> tuple[str, str]:
         logger.warning(f"BENCHMARK {case['title']}: {e}")
         source_path = sidecar_named(case["video_path"], case["source_naming"])
         return "failed", f"Could not read {os.path.basename(source_path)}"
+    # get_smart_chunks, not fill_chunks: a run samples and scores paragraphs where a
+    # translate job sends filled chunks, deliberately (ADR 0002). A chunk spans a dozen
+    # paragraphs and a case's reference may cover as few as MIN_COVERAGE of them, so a
+    # chunk-sized unit would score translated lines against no reference at all.
     sampled = benchmark.sample(source, case["reference_text"], get_smart_chunks, params["size"])
     if not sampled:
         return "failed", "No paragraph of this case has a reference cue to score against"
@@ -2288,6 +2292,9 @@ async def register_benchmark_cases(req: CaseRequest):
             continue
         source_naming, target_naming = candidate["source"]["naming"], candidate["target"]["naming"]
         try:
+            # Paragraphs, not filled chunks: coverage asks what share of the source the
+            # reference has anything to say about, and measured over chunks it reads ~1.0
+            # whatever the reference is (ADR 0002).
             read = await in_media_pool(benchmark.read_pair, item.path, source_naming, target_naming,
                                        get_smart_chunks)
         except (OSError, ValueError, pysubs2.exceptions.Pysubs2Error) as e:

@@ -376,6 +376,9 @@ def sample(source, reference_text: str, paragraphs, size: int = DEFAULT_SAMPLE_S
 
     `paragraphs` is the service's paragraph grouping, passed in because it lives in
     main: there is one notion of a paragraph and a benchmark does not invent another.
+    It is the paragraph grouping and not the chunk filling a translate job sends, so a
+    run's request is smaller than a job's on purpose: every scored unit has to be one a
+    reference cue actually overlaps, and ADR 0002 records what that costs.
     """
     reference = pysubs2.SSAFile.from_string(reference_text)
     covered = [(index, paragraph) for index, paragraph in enumerate(paragraphs(source))
