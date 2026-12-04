@@ -95,8 +95,11 @@ main { padding: 20px 24px; }
 .card {
     position: relative; background: var(--panel); border-radius: var(--radius);
     overflow: hidden; border: 2px solid transparent; transition: transform .12s, border-color .12s;
+    cursor: pointer;
 }
 .card:hover { transform: translateY(-2px); }
+/* Opening a panel is the card's own gesture, keyboard as much as pointer. */
+.card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .card.selected { border-color: var(--accent); }
 .card.unavailable .poster { filter: grayscale(1) brightness(.55); }
 .poster-wrap { position: relative; aspect-ratio: 2 / 3; background: var(--panel-2); }
@@ -108,20 +111,21 @@ main { padding: 20px 24px; }
 .card-body { padding: 8px 10px 10px; }
 .card-title { font-size: .9rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card-meta { font-size: .78rem; color: var(--muted); }
+/* The card's only select target: it reads as a control on its own, not only under a hover. */
 .select-box {
-    position: absolute; top: 8px; right: 8px; width: 24px; height: 24px; border-radius: 6px;
-    background: rgba(15,20,32,.75); border: 2px solid rgba(255,255,255,.6);
-    display: flex; align-items: center; justify-content: center; font-size: .8rem;
+    position: absolute; top: 8px; right: 8px; width: 26px; height: 26px;
+    border-radius: 7px; border: 2px solid rgba(255,255,255,.9); background: rgba(15,20,32,.8);
+    display: flex; align-items: center; justify-content: center; cursor: pointer;
+    box-shadow: 0 1px 4px rgba(0,0,0,.5); transition: background .12s, border-color .12s;
 }
+.select-box:hover { border-color: #fff; }
+.select-box:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .card.selected .select-box { background: var(--accent); border-color: var(--accent); }
-.card.selected .select-box::after { content: "✓"; color: #fff; }
+.card.selected .select-box::after { content: "✓"; color: #fff; font-size: .95rem; font-weight: 700; }
+.select-box:disabled { cursor: not-allowed; opacity: .4; border-color: rgba(255,255,255,.35); box-shadow: none; }
 .kind-tag {
     position: absolute; bottom: 8px; left: 8px; font-size: .7rem; padding: 2px 6px;
     border-radius: 4px; background: rgba(15,20,32,.8); color: var(--muted);
-}
-.open-show {
-    position: absolute; bottom: 8px; right: 8px; font-size: .75rem; padding: 3px 8px;
-    border-radius: 5px; border: none; background: rgba(15,20,32,.85); color: var(--text);
 }
 
 /* ── Badges ─────────────────────────────────────────────── */
@@ -137,24 +141,71 @@ main { padding: 20px 24px; }
 .badge.unmapped { background: #7c2d12; color: #fed7aa; }
 .pill { position: static; display: inline-block; }
 
-/* ── Show dialog ────────────────────────────────────────── */
-.show-dialog {
+/* ── Title subtitle rows ────────────────────────────────── */
+/* The rows a title's panel lists its subtitles in. The naming shows as code, and the two marks a
+   naming can carry reuse the Benchmark tab's own classes, so a `.zho.srt` and a naming no alias
+   knows look the same in both tabs. A third mark, down with the chips, is the panel's own: an
+   awaiting scan mark (GLOSSARY). */
+.subtitle-rows { display: flex; flex-direction: column; }
+.subtitle-row { display: flex; align-items: center; gap: 10px; padding: 6px 4px; font-size: .9rem; }
+.subtitle-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.subtitle-naming { padding: 1px 5px; border-radius: 4px; background: rgba(255, 255, 255, 0.08); }
+.subtitle-langs { font-size: .8rem; color: var(--muted); }
+/* A word the name puts beside its language (#82): Bazarr writes `forced`, `hi` and `sdh`, and a name
+   this app writes for a translated subtitle carries the format it translated out of. Shown as code
+   like the naming itself, because it is part of the name and not a language. */
+.subtitle-marker { padding: 1px 5px; border-radius: 4px; background: rgba(255, 255, 255, 0.05);
+    color: var(--muted); font-size: .8rem; }
+/* The name is one of the shapes this app writes for a translation of its own (#82). A note, not a
+   warning: nothing is wrong with the file. */
+.subtitle-ai { font-size: .74rem; color: var(--muted); font-style: italic; }
+/* Which of the two kinds a row is (#81, #85): only a file beside the video is something this app can
+   overwrite, so a panel that lists both has to say which row is which. */
+.subtitle-kind { font-size: .74rem; color: var(--muted); white-space: nowrap; }
+.subtitle-row.embedded .subtitle-name { font-style: italic; }
+.subtitle-track-title { font-size: .74rem; color: var(--muted); }   /* text whoever made the file typed; it names no language */
+
+/* A panel's own explanation of a title this app cannot reach (#85). Where the card used to flash a
+   toast - gone in four seconds, and impossible to copy out of - the panel holds the same words as
+   ordinary text: it stays until the operator closes it, and the path sits in its own element, so an
+   operator can select the path alone and paste it into .env. */
+.panel-why p { margin: 6px 0; font-size: .9rem; }
+.panel-path code { display: block; padding: 6px 8px; border-radius: 6px; background: var(--panel-2);
+    font-size: .85rem; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
+.panel-subtitle-count { margin: 12px 0 2px; font-size: .85rem; color: var(--muted); }
+.panel-note { margin: 10px 0 0; font-size: .8rem; color: var(--muted); }
+
+/* ── Dialogs: the title panel and a benchmark run share this shell ─── */
+.sheet {
     margin: auto; width: min(720px, 94vw); max-height: 86vh; background: var(--panel);
     color: var(--text); border: 1px solid var(--line); border-radius: 14px; padding: 0;
 }
-.show-dialog::backdrop { background: rgba(0,0,0,.6); }
-.show-head { display: flex; gap: 16px; padding: 18px; border-bottom: 1px solid var(--line); position: relative; }
-.show-head img { width: 90px; aspect-ratio: 2/3; object-fit: cover; border-radius: 8px; background: var(--panel-2); }
-.show-head h2 { font-size: 1.2rem; margin-bottom: 4px; }
-.show-head .check { margin-top: 10px; }
+.sheet::backdrop { background: rgba(0,0,0,.6); }
+.sheet-head { display: flex; gap: 16px; padding: 18px; border-bottom: 1px solid var(--line); position: relative; }
+.sheet-head img { width: 90px; aspect-ratio: 2/3; object-fit: cover; border-radius: 8px; background: var(--panel-2); }
+.sheet-head h2 { font-size: 1.2rem; margin-bottom: 4px; }
+.sheet-head .check { margin-top: 10px; }
+.sheet-head .badge.pill { margin-right: 8px; }
 .close { position: absolute; top: 12px; right: 14px; background: none; border: none; color: var(--muted); font-size: 1.1rem; }
-.seasons { padding: 8px 18px 18px; overflow: auto; max-height: 52vh; }
+.panel-body { padding: 8px 18px 18px; overflow: auto; max-height: 52vh; }
 .season { margin-top: 12px; }
 .season-head { display: flex; align-items: center; gap: 8px; font-weight: 600; padding: 6px 0; border-bottom: 1px solid var(--line); }
 .episode { display: flex; align-items: center; gap: 10px; padding: 6px 4px; font-size: .9rem; }
 .episode.unavailable { color: var(--muted); }
 .episode .ep-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.show-foot { padding: 12px 18px; border-top: 1px solid var(--line); text-align: right; }
+/* An episode row's parts (#84): everything that is not a control sits inside the label, so the row
+   keeps the whole select area it had before these marks existed - the episode subtitle mark is text
+   on one line, so a sixty-episode list still reads. Only the expand control sits outside the label:
+   it is a real button, so a keyboard reaches it, focus is visible, and it never selects on the way. */
+.ep-select { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; }
+.ep-mark { font-size: .76rem; color: var(--muted); white-space: nowrap; }
+.ep-expand { font: inherit; font-size: .75rem; padding: 3px 8px; background: none; color: var(--muted);
+    border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+.ep-expand:hover { color: var(--text); border-color: var(--muted); }
+.ep-expand:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* The rows an expanded episode drops in, indented under the row they belong to. */
+.episode-subtitles { padding-left: 26px; }
+.sheet-foot { padding: 12px 18px; border-top: 1px solid var(--line); text-align: right; }
 
 /* ── Jobs panel ─────────────────────────────────────────── */
 .jobs {
@@ -247,6 +298,14 @@ main { padding: 20px 24px; }
 .chip-warn.unrecognised {
     background: rgba(239, 68, 68, 0.16);
     color: var(--failed);
+}
+
+/* An awaiting scan mark (GLOSSARY, #83): the sidecar a finished job wrote and the media server has
+   not listed yet. Its own colour, because it says what no naming mark can: the file is there, and
+   the server has not scanned it. */
+.chip-warn.awaiting {
+    background: rgba(56, 189, 248, 0.16);
+    color: var(--running);
 }
 
 /* The Benchmark tab's own run control, under the test cases, and the list of runs

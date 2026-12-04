@@ -3,7 +3,7 @@ import pytest
 from conftest import (FakeHttp, FakeJellyfinHttp, JELLYFIN_EPISODES, JELLYFIN_ITEMS, JELLYFIN_LIBRARIES,
                       SEVERANCE_EPISODES, SEVERANCE_S01E01, episodes_with_streams, jellyfin_routes,
                       jellyfin_audio_stream, jellyfin_subtitle_stream, jellyfin_video_stream)
-from media_servers import Jellyfin, MediaServerError, PathMap, configured_servers
+from media_servers import EmbeddedTrack, Jellyfin, MediaServerError, PathMap, configured_servers
 
 
 def test_a_server_path_maps_to_the_backend_media_folder():
@@ -50,8 +50,9 @@ def titles_listed_as(*items) -> list:
 def test_jellyfin_keeps_only_external_subtitle_streams_as_sidecar_files():
     """Jellyfin answers one list holding the video's own tracks and the files next
     to it. Only a subtitle file next to the video can hold this backend's
-    translation, so the client keeps the external subtitle streams and drops the
-    rest.
+    translation, so the client keeps the external subtitle streams as the item's
+    listed sidecars and keeps the rest only as **embedded tracks** (GLOSSARY), which
+    no badge counts.
 
     Real Jellyfin names no path for a track inside a video. The paths on the
     non-external streams here are deliberate: they keep the external flag and the
@@ -78,15 +79,51 @@ def test_jellyfin_drops_a_sidecar_path_no_path_map_rule_covers():
     assert titles_listed_as(arrival)[0].subtitle_paths == {"/media/Movies/Arrival (2016)/Arrival.zh-TW.srt"}
 
 
+def test_jellyfin_keeps_the_tracks_inside_a_video_apart_from_the_files_beside_it():
+    """Criterion 1: Jellyfin answers both kinds of subtitle in one list, and the client has to keep
+    them apart rather than let one read as the other. The external flag decides: the external subtitle
+    stays the item's only listed sidecar - the only thing a badge may count, and the only path a path
+    map is ever asked about, including the one no rule reaches, which is dropped and never kept as a
+    track instead - while the subtitle streams inside the video are kept as embedded tracks named by
+    the index and codec Jellyfin probed them at, with the language tag and the free-text Title it
+    reported and no path at all. The video and audio tracks in the same list are no subtitles."""
+    arrival = {**JELLYFIN_ITEMS["Items"][0], "MediaStreams": [
+        jellyfin_video_stream("/data/media/Movies/Arrival (2016)/Arrival.mkv", index=0),
+        jellyfin_audio_stream(index=1),
+        jellyfin_subtitle_stream(None, lang="chi", external=False, codec="hdmv_pgs_subtitle",
+                                 title="Traditional", index=2),
+        jellyfin_subtitle_stream("/data/media/Movies/Arrival (2016)/Arrival.en.srt", index=3),
+        jellyfin_subtitle_stream("/data/JellyBridge/Arrival (2016)/Arrival.zh-TW.srt", lang="zho",
+                                 index=4),
+        {**jellyfin_subtitle_stream(None, lang="eng", external=True, codec="subrip", index=5),
+         "Path": None},
+    ]}
+
+    title = titles_listed_as(arrival)[0]
+    assert title.subtitle_paths == {"/media/Movies/Arrival (2016)/Arrival.en.srt"}
+    assert title.embedded_tracks == (
+        EmbeddedTrack(index=2, codec="hdmv_pgs_subtitle", language="chi", title="Traditional",
+                      image_based=True),
+    )
+
+
 def test_jellyfin_lists_no_sidecars_for_a_show_or_an_item_with_no_streams():
     """A show has no video of its own, and Jellyfin can list an item with no
-    streams at all: both carry an empty set, never None."""
+    streams at all: both carry an empty set and an empty track list, never None.
+
+    The movie's own listing is here for the contrast: Jellyfin reports its `.en.srt` as a file and its
+    `chi` track as being inside the video, and the client keeps the two in different places."""
     titles = titles_listed_as(*JELLYFIN_ITEMS["Items"])
 
     assert {t.id: t.subtitle_paths for t in titles} == {
         "m1": {"/media/Movies/Arrival (2016)/Arrival.en.srt"},   # the source sidecar Jellyfin scanned
         "m2": frozenset(),                                        # Elsewhere: Jellyfin lists no streams
         "s1": frozenset(),                                        # a show carries none
+    }
+    assert {t.id: t.embedded_tracks for t in titles} == {
+        "m1": (EmbeddedTrack(index=2, codec="subrip", language="chi", title=None, image_based=False),),
+        "m2": (),
+        "s1": (),
     }
 
 

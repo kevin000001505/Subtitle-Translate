@@ -25,7 +25,7 @@ import requests  # noqa: E402
 import subtitle_fetch  # noqa: E402
 import translate_gemma  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
-from media_servers import Jellyfin, PathMap  # noqa: E402
+from media_servers import JELLYFIN_IMAGE_SUBTITLE_CODECS, Jellyfin, PathMap  # noqa: E402
 from subtitle_files import LANGUAGES  # noqa: E402
 
 SAMPLE_SRT = """1
@@ -425,7 +425,11 @@ def make_mkv(tmp_path):
 
 
 
-def jellyfin_subtitle_stream(server_path, lang="eng", external=True, codec="text", title=None):
+# Jellyfin classifies which subtitle codecs are pictures rather than text and answers its streams with
+# that reading. The fake answers with it too, off the same codec list the backend falls back on, so a
+# test can ask for a PGS track the way Jellyfin reports one.
+def jellyfin_subtitle_stream(server_path, lang="eng", external=True, codec="text", title=None,
+                             index=None):
     """One subtitle stream in the shape Jellyfin reports.
 
     Jellyfin names the stream's type, its codec, its language, whether it is a
@@ -437,24 +441,38 @@ def jellyfin_subtitle_stream(server_path, lang="eng", external=True, codec="text
     no path of its own; a test that wants the external flag to be the thing under
     test sets one.
 
+    index is the number Jellyfin probed this stream at. It names a track inside a
+    video by that number and its codec and nothing else, so a test that wants a
+    track named the way a title's subtitle entries name it sets one.
+
     title is the stream's free-text Title, which Jellyfin carries only when the file
-    names one ("Traditional", "SDH", "Forced"). No stream carries it unless a test
-    asks for it, because the backend reads no stream's Title: a test that sets one
-    is showing that naming a script there changes nothing."""
+    names one ("Traditional", "SDH", "Forced"). No badge and no convert source reads
+    it: a test that sets one is showing that naming a script there changes nothing,
+    only what a title's subtitle entries show as free text."""
     stream = {"Codec": codec, "Type": "Subtitle", "Language": lang, "IsExternal": external,
-              "Path": server_path, "IsTextSubtitleStream": True, "SupportsExternalStream": True}
+              "Path": server_path,
+              "IsTextSubtitleStream": (codec or "").lower() not in JELLYFIN_IMAGE_SUBTITLE_CODECS,
+              "SupportsExternalStream": True}
+    if index is not None:
+        stream["Index"] = index
     return stream if title is None else {**stream, "Title": title}
 
-
-def jellyfin_video_stream(server_path, codec="h264"):
+def jellyfin_video_stream(server_path, codec="h264", index=None):
     """The video track itself, as Jellyfin reports it in MediaStreams."""
-    return {"Codec": codec, "Type": "Video", "Height": 1080, "Width": 1920,
-            "IsExternal": False, "Path": server_path}
+    return _with_index({"Codec": codec, "Type": "Video", "Height": 1080, "Width": 1920,
+                        "IsExternal": False, "Path": server_path}, index)
 
 
-def jellyfin_audio_stream(lang="eng", codec="ac3"):
+def jellyfin_audio_stream(lang="eng", codec="ac3", index=None):
     """An audio track inside the video file: Jellyfin gives it no path of its own."""
-    return {"Codec": codec, "Type": "Audio", "Language": lang, "IsExternal": False, "Path": None}
+    return _with_index({"Codec": codec, "Type": "Audio", "Language": lang, "IsExternal": False,
+                        "Path": None}, index)
+
+
+def _with_index(stream, index):
+    """This stream as Jellyfin would answer it after probing the file: numbered in the order it
+    probed them. A test that names no index is asking for a stream the server never numbered."""
+    return stream if index is None else {**stream, "Index": index}
 
 
 def item_with_media_streams(item, *streams):
@@ -473,15 +491,15 @@ SEVERANCE_S01E02 = "/data/media/TV/Severance/S01E02"
 # inside its video files. The `.en.srt` sidecars are the source language this
 # backend translates: Jellyfin lists them like any other sidecar.
 ARRIVAL_STREAMS = [
-    jellyfin_video_stream(f"{ARRIVAL}.mkv"),
-    jellyfin_audio_stream(),
-    jellyfin_subtitle_stream(None, lang="chi", external=False, codec="subrip"),
-    jellyfin_subtitle_stream(f"{ARRIVAL}.en.srt"),
+    jellyfin_video_stream(f"{ARRIVAL}.mkv", index=0),
+    jellyfin_audio_stream(index=1),
+    jellyfin_subtitle_stream(None, lang="chi", external=False, codec="subrip", index=2),
+    jellyfin_subtitle_stream(f"{ARRIVAL}.en.srt", index=3),
 ]
 SEVERANCE_EPISODE_STREAMS = [
-    jellyfin_video_stream(None),
-    jellyfin_audio_stream(),
-    jellyfin_subtitle_stream(None, external=False, codec="subrip"),
+    jellyfin_video_stream(None, index=0),
+    jellyfin_audio_stream(index=1),
+    jellyfin_subtitle_stream(None, external=False, codec="subrip", index=2),
 ]
 
 
@@ -506,6 +524,14 @@ def episodes_with_streams(http, item_id, *streams):
     http.episode_items = _listing_with(http.episode_items, JELLYFIN_EPISODES["Items"], item_id, streams)
 
 
+def backend_path(lib, server_path: str) -> str:
+    """The media-folder path this fixture's path map answers this Jellyfin path with.
+
+    Every test that names a listed sidecar (GLOSSARY) by the path the backend holds it at reads it
+    from here, so the fixture's one path-map rule lives in one place."""
+    return server_path.replace("/data/media", str(lib.root))
+
+
 def jellyfin_lists_a_sidecar_for_the_movie_and_one_episode(http):
     """Tell this Jellyfin fake it scanned a zh-TW subtitle next to Arrival and next
     to Severance S01E01. Nothing is written under the test media folder for it:
@@ -520,6 +546,16 @@ def jellyfin_lists_a_sidecar_for_the_movie_and_one_episode(http):
 # from a file under the test media folder. Every stall test that checks a show
 # page's badges compares against this.
 SEVERANCE_SEASONS = [(1, [(1, "done"), (2, "missing")]), (2, [(1, "unavailable")])]
+
+
+# The embedded track (GLOSSARY) each shared item carries inside its video, as `subtitles_of` reads
+# it. ARRIVAL_STREAMS and SEVERANCE_EPISODE_STREAMS are where these streams are declared: Jellyfin
+# numbered each one 2 and probed it as subrip, tags Arrival's as `chi` - Chinese, and no script -
+# and tags Severance's as `eng`. Every panel test names the track its own item lists, so a panel
+# that left a track out shows up as a failing test.
+ARRIVAL_EMBEDDED_TRACK = ("embedded", "Stream #2 (subrip)", None, "chi", "ambiguous",
+                          ["zh-TW", "zh-CN"])
+SEVERANCE_EMBEDDED_TRACK = ("embedded", "Stream #2 (subrip)", None, "eng", "matched", ["en"])
 
 
 def with_requested_fields(body, params):
@@ -737,6 +773,82 @@ def seasons_of(body) -> list:
     badges reads the answer here."""
     return [(s["season"], [(e["number"], e["status"]) for e in s["episodes"]])
             for s in body["seasons"]]
+
+
+def reread(lib) -> None:
+    """Drop the cached library listing, so the next page really asks Jellyfin again.
+
+    Every test that changes what the Jellyfin fake lists and then reads the page again calls this,
+    or its answer comes from the listing the earlier request cached."""
+    main._library_cache.clear()
+
+
+def library_cards(lib, lang: str = "zh-TW") -> list:
+    """Every card on the library page, as the page answers it, in listing order.
+
+    The whole answer, not just the badges `badges_of` reads out of it: a test that needs a card's
+    subtitle entries (GLOSSARY), its server path or its convertible mark reads them from here."""
+    return lib.client.get(f"/library/jellyfin?lang={lang}").json()["titles"]
+
+
+def entry_of(body, name) -> dict:
+    """One card's entry out of a library page's answer, by the title the card names.
+
+    The card and its panel read the same entry, so a test that asks what a panel holds and a test
+    that asks what a badge says start here and cannot drift apart."""
+    return next(t for t in body["titles"] if t["name"] == name)
+
+
+def library_card(lib, name: str = "Arrival", lang: str = "zh-TW") -> dict:
+    """One library card, as the page answers it."""
+    return entry_of(lib.client.get(f"/library/jellyfin?lang={lang}").json(), name)
+
+
+def subtitles_of(entry) -> list:
+    """One title's subtitle entries, as its panel lists them: which kind it is, its name, its path,
+    its naming, its naming status, and the languages that naming can name.
+
+    The panel's own list, in the order the backend answers it, and one shape for both kinds of
+    entry. A `sidecar` is a listed sidecar (GLOSSARY): a file next to the video, named by its
+    filename and carrying its full backend path. An `embedded` entry is an embedded track (GLOSSARY):
+    a track inside the video, named by the label the server's stream index and codec give it and
+    carrying no path at all.
+
+    naming is None for a sidecar the backend read no naming of the video from, and the language tag
+    the server reported for a track; naming_status is `matched`, `ambiguous` or `unrecognised` - the
+    Benchmark tab's three words for a naming - and is named `naming_status` in the answer because
+    `status` names the badge (GLOSSARY: Badge). A sidecar entry also carries that file's subtitle
+    reading (GLOSSARY): its `marker` and its `ai`.
+
+    Every test that checks what a title's panel holds reads the answer here, so a change to the
+    entry shape lands in one place, and no test can name one kind of entry by accident."""
+    return [("embedded" if s["embedded"] else "sidecar",
+             s["label"] if s["embedded"] else s["filename"],
+             s["path"], s["naming"], s["naming_status"], list(s["langs"]))
+            for s in entry["subtitles"]]
+
+
+def awaiting_scan_of(entry) -> list:
+    """The names of this title's panel entries that carry an awaiting scan mark (GLOSSARY, #83):
+    the file a finished job wrote, which the media server has not listed yet.
+
+    The mark apart from the list, because the list itself is the whole truth about the entry - a
+    marked entry is the same file, naming and language as an ordinary one, and only the mark says
+    the server has not seen it yet. Every test that checks whether an entry carries the mark reads
+    it here, so a panel that lists the file and a panel that marks it stay two separate assertions.
+    No embedded track (GLOSSARY) carries one, and a title with no mark answers with an empty list.
+    """
+    return [s["filename"] for s in entry["subtitles"] if s["awaiting_scan"]]
+
+def episode_subtitles_of(body) -> list:
+    """A show page's episodes and the subtitle entries each one carries, in the page's own order:
+    (season, episode number, that episode's entries as `subtitles_of` reads them).
+
+    A show page lists episodes, not a title, so each episode's panel is read from here. It reuses
+    `subtitles_of` for the entries themselves, so a movie's entries and an episode's cannot drift
+    into two shapes, and a change to the entry shape lands in one place."""
+    return [(s["season"], e["number"], subtitles_of(e))
+            for s in body["seasons"] for e in s["episodes"]]
 
 
 # ---------- the job record and the title's folder, as a viewer sees them ----------
