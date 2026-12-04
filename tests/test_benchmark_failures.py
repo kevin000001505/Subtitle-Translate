@@ -18,6 +18,8 @@ import sqlite3
 
 from fastapi.testclient import TestClient
 
+import benchmark
+import jobs
 import main
 import translate_gemma
 
@@ -427,3 +429,73 @@ def test_a_requests_retries_are_reported_once_however_many_paragraphs_it_carries
     model, = models_of(library, run)
     assert model["retries"] == 1, "one request retried once, not four paragraphs retried once"
     assert model["cases"][0]["retries"] == 1
+
+
+def test_a_database_from_before_the_request_column_still_counts_its_retries_once(
+        library, llama, monkeypatch, one_request_per_paragraph):
+    """A run stored before a request became a filled chunk has no `request` on any row,
+    and its retries were per paragraph because its requests were.
+
+    `init_db` adds the nullable column, and `_retries` counts such a row by its own
+    paragraph instead of by a request it never had - so the figure the operator read
+    before the migration is the figure they read after it. The retries here are
+    non-zero on purpose: a legacy row with zero retries cannot tell the NULL branch
+    from summing the column."""
+    llama.answers = PERFECT
+    attempts = {}
+
+    def flaky(req_json, response):
+        key = request_text(req_json)
+        attempts[key] = attempts.get(key, 0) + 1
+        return FakeResponse(503, "busy") if attempts[key] == 1 else response
+
+    _patch_llama(monkeypatch, llama, flaky)
+    case = a_case(library)
+    run = start_run(library, [case], size=2)
+    run_all()
+
+    before = run_body(library, run)
+    assert [(r["request"], r["retries"]) for r in before["results"]] == [(0, 1), (3, 1)]
+    assert before["models"][0]["retries"] == 2, "one retry on each of two requests"
+
+    with sqlite3.connect(main.DB_FILE) as conn:
+        conn.execute("ALTER TABLE benchmark_results DROP COLUMN request")
+    main.init_db()
+
+    after = run_body(library, run)
+    assert [(r["request"], r["retries"]) for r in after["results"]] == [(None, 1), (None, 1)]
+    assert after["models"][0]["retries"] == 2, "still counted once per paragraph-request"
+    assert after["models"][0]["chrf"] == before["models"][0]["chrf"]
+
+
+def test_a_run_begun_before_requests_were_chunks_refuses_its_remaining_jobs(
+        library, llama, one_request_per_paragraph):
+    """A run queues one job per case and model at once, and a restart fails only the job
+    that was running - so a run begun before this change and resumed after it would hold
+    one model's `sample_size` paragraphs beside another model's whole chunks, and rank
+    those unequal pools as one comparison.
+
+    The second job fails instead, naming what to do. Dropping the `request` column here
+    is exactly what such a run's first model left behind: rows with no request."""
+    llama.answers = PERFECT
+    case = a_case(library)
+    run = start_run(library, [case], models=[QWEN, TRANSLATEGEMMA], size=2)
+
+    run_all()
+    with sqlite3.connect(main.DB_FILE) as conn:        # the first model's rows, pre-change
+        conn.execute("UPDATE benchmark_results SET request = NULL WHERE model = 'qwen3-14b'")
+
+    second = start_run(library, [case], models=[TRANSLATEGEMMA], size=2)
+    assert benchmark.mixes_request_shapes(main.DB_FILE, run) is True
+    assert benchmark.mixes_request_shapes(main.DB_FILE, second) is False
+
+    main.init_db()                                     # the restart the rows survived
+    jobs.add(main.DB_FILE, op="benchmark", video_path=case["video_path"], target_lang="zh-TW",
+             backend="llama-swap", model="qwen3-14b",
+             params={"run": run, "case": case["id"], "size": 2}, title=case["title"])
+    run_all()
+
+    failed = [j for j in library.client.get("/jobs").json()["jobs"] if j["status"] == "failed"]
+    assert [j["message"] for j in failed] == [
+        "This run was started before a request became a filled chunk; "
+        "start a new run to compare models"]

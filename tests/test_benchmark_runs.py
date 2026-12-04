@@ -689,3 +689,75 @@ def test_geminis_daily_limit_counts_a_runs_requests_not_the_paragraphs_it_scores
         ("gemini-2.5-flash-lite", "done")]
     assert len(gemini.prompts) == 1, "one request, not one per paragraph"
     assert paragraphs_of(library, run) == [0, 1, 2, 3]
+
+
+# `size` is a ceiling on the paragraphs a run stores, not on the requests it sends. A
+# chunk is indivisible, so a run fits whole chunks under that ceiling and spreads them
+# across the covered region (ADR 0003). These two tests use a source built to a known
+# chunk shape, because SOURCE_SRT is one chunk whatever the budget.
+
+def long_pair(paragraphs: int = 24, chars: int = 250) -> tuple[str, str]:
+    """A source of `paragraphs` one-cue paragraphs of `chars` characters each, and a
+    reference covering every one of them.
+
+    At the default PARAGRAPH_TARGET_CHARS of 2000 a chunk fills after eight of these
+    paragraphs, so 24 of them are exactly three chunks of eight - the shape both tests
+    below count on. Every gap is over PARAGRAPH_GAP_MS, so a cue is a paragraph here.
+    """
+    def stamp(ms: int) -> str:
+        return f"00:{ms // 60000:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+    def srt(offset: int, text) -> str:
+        return "".join(
+            f"{i + 1}\n"
+            f"{stamp(i * 10000 + offset)} --> {stamp(i * 10000 + offset + 2000)}\n"
+            f"{text(i)}\n\n"
+            for i in range(paragraphs))
+    return (srt(0, lambda i: f"Line {i} " + "a" * (chars - len(f"Line {i} "))),
+            srt(100, lambda i: f"參考 {i}"))
+
+
+def requests_of(lib, run_id) -> list[int]:
+    """The request each stored paragraph was answered in, in reading order: one value
+    per row, and the same value for every paragraph that shared a reply."""
+    return [r["request"] for r in results_of(lib, run_id)]
+
+
+def test_a_run_fits_whole_chunks_under_its_paragraph_budget(library, llama):
+    """`size` bounds the paragraphs a run stores, as it always did. This source is three
+    chunks of eight covered paragraphs; a budget of 20 pays for two of them and not for
+    the third, so the run stores 16 rows and spends two requests rather than 20.
+
+    The two it sends are the first and the last, not the first two: the spread is taken
+    across the whole covered region every time it widens, because a run that sampled the
+    opening of a title and stopped would say nothing about the rest of it."""
+    source, reference = long_pair()
+    case = a_case(library, source=source, reference=reference)
+
+    run = start_run(library, [case], size=20)
+    run_all()
+
+    assert len(llama.requests) == 2, "two chunks, not twenty paragraphs"
+    assert paragraphs_of(library, run) == list(range(0, 8)) + list(range(16, 24))
+    assert requests_of(library, run) == [0] * 8 + [16] * 8
+    assert len(results_of(library, run)) <= 20, "the budget is a ceiling"
+
+
+def test_a_single_chunk_larger_than_the_budget_is_still_sent_whole(library, llama):
+    """A chunk cannot be split, so the budget has a floor of one request: a run that
+    could not afford even its first chunk would otherwise store nothing and report that
+    the case has no reference cover, which is false.
+
+    So a budget below one chunk's worth buys exactly one chunk, and the run stores more
+    paragraphs than its size. That is the one case where a run's `paragraphs` count
+    exceeds its `sample_size`."""
+    source, reference = long_pair()
+    case = a_case(library, source=source, reference=reference)
+
+    run = start_run(library, [case], size=5)
+    run_all()
+
+    assert len(llama.requests) == 1
+    assert paragraphs_of(library, run) == list(range(0, 8)), "eight stored against a budget of five"
+    assert [(j["status"], j["message"]) for j in library.client.get("/jobs").json()["jobs"]] == [
+        ("done", "8 paragraphs with qwen3-14b")]

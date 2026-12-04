@@ -84,8 +84,11 @@
         <ol id="cases" class="candidates"></ol>
         <div class="cases-foot">
             <label class="field">
-                <span>Paragraphs</span>
-                <input type="number" id="sample-size" min="1" max="500" value="30">
+                <span>Paragraphs per case</span>
+                <input type="number" id="sample-size" min="1" max="500" value="30"
+                       title="How many paragraphs of each case to score. A request carries a whole
+                              chunk of consecutive paragraphs, so a run fits whole chunks under
+                              this number and sends far fewer requests than paragraphs.">
             </label>
             <span id="case-selection" class="muted">No test case selected</span>
             <button id="run-benchmark" class="primary" disabled>Benchmark</button>

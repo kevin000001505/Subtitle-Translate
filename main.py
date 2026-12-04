@@ -1547,6 +1547,13 @@ async def run_benchmark_job(job, report) -> tuple[str, str]:
     params = job["params"]
     if not benchmark.run_exists(DB_FILE, params["run"]):
         return "failed", "This benchmark run has been deleted"
+    # A run queued before requests became filled chunks and resumed after it would
+    # rank its first model over sample_size paragraphs and the rest over every
+    # covered paragraph of a few chunks - unequal pools pooled into one corpus chrF
+    # (ADR 0003). Fail this job rather than add the second shape to that run.
+    if benchmark.mixes_request_shapes(DB_FILE, params["run"]):
+        return "failed", ("This run was started before a request became a filled chunk; "
+                          "start a new run to compare models")
     if job["backend"] == "gemini" and client is None:
         return "failed", f"{job['model']} needs Gemini, but GEMINI_API_KEY is not set"
     case = benchmark.case(DB_FILE, params["case"])

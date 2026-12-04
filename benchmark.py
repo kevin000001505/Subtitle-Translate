@@ -360,35 +360,6 @@ def _cue_count(text: str) -> int:
 
 # ================= THE RUN: ITS SAMPLE, ITS PROMPT, ITS RESULTS =================
 
-def sample(source, reference_text: str, paragraphs, size: int = DEFAULT_SAMPLE_SIZE) -> list[dict]:
-    """The paragraphs this run is drawn from: `size` of the source's paragraphs that
-    hold an overlapping reference cue, evenly spaced across the region the reference
-    covers, with the source and reference text of each.
-
-    This is selection, not the round trip. `requests` turns these into the filled
-    chunks a run actually sends, so `size` counts requests and a run scores more
-    paragraphs than this returns (ADR 0003); what this function decides is which
-    paragraphs a run is anchored on.
-
-    A paragraph with no reference cue is left out, not sampled and scored against
-    nothing: there is no evidence there. Selection is by position alone, so the same
-    case and the same size always choose the same paragraphs - a repeat run changes
-    the model, never the material.
-
-    This is NOT the coverage sample: that one spans the whole runtime on purpose
-    (see coverage). `reference` is the case's own snapshot text, never the file on
-    disk, so a reference replaced since registration cannot move a score.
-
-    `paragraphs` is the service's paragraph grouping, passed in because it lives in
-    main: there is one notion of a paragraph and a benchmark does not invent another.
-    """
-    reference = pysubs2.SSAFile.from_string(reference_text)
-    covered = [(index, paragraph) for index, paragraph in enumerate(paragraphs(source))
-               if _is_covered(reference, paragraph)]
-    return [_scored_paragraph(reference, index, paragraph)
-            for index, paragraph in _evenly_spaced(covered, size)]
-
-
 def _scored_paragraph(reference, index: int, paragraph) -> dict:
     """One paragraph as a run stores it: where it sits in the source, its cues, its
     own text, and whatever the reference says across its span."""
@@ -399,49 +370,78 @@ def _scored_paragraph(reference, index: int, paragraph) -> dict:
 
 def requests(source, reference_text: str, paragraphs, chunks,
              size: int = DEFAULT_SAMPLE_SIZE) -> list[dict]:
-    """The requests this run sends: the filled chunks a translate job would send for
-    the paragraphs `sample` chose, each carrying the paragraphs inside it that the
-    reference covers and that are therefore scored.
+    """The requests this run sends: `size` paragraphs' worth of the filled chunks a
+    translate job would send, evenly spaced across the region the reference covers,
+    each carrying the paragraphs inside it that the reference covers and that are
+    therefore scored.
 
-    Selection is still `sample`'s - `size` covered paragraphs, evenly spaced, by
-    position alone - and what changes is the round trip. A chunk here is
-    production's own grouping, passed in as `chunks` (main.filled_paragraphs) for
-    the same reason `paragraphs` is: there is one notion of a request's chunk and a
-    benchmark does not invent another. So a run asks a model for exactly what a job
-    asks it for, and ADR 0002's open consequence - that a run never saw a model
-    hold the `[ID]` contract over 40-odd lines - is closed.
+    A chunk here is production's own grouping, passed in as `chunks`
+    (main.filled_paragraphs) for the same reason `paragraphs` is: there is one
+    notion of a request's chunk and a benchmark does not invent another. So a run
+    asks a model for exactly what a job asks it for, and ADR 0002's open consequence
+    - that a run never saw a model hold the `[ID]` contract over 40-odd lines - is
+    closed.
 
-    Two things follow, both recorded in ADR 0003. `size` now counts REQUESTS and no
-    longer counts stored rows: several sampled paragraphs sharing a chunk are sent
-    once, and every covered paragraph that chunk carries is scored, so a run stores
-    more paragraphs than its sample_size. And a chunk is scored over every covered
-    paragraph in it rather than the sampled one alone, because a dropped or
-    renumbered line anywhere in a job-sized reply is the failure being measured.
+    `size` still bounds the paragraphs a run stores, not the requests it sends: a
+    chunk carries a dozen paragraphs, so a run of a given size now sends a handful
+    of job-sized requests where it used to send `size` tiny ones. Fewer places in
+    the title, more evidence at each, and the corpus a figure is taken over stays
+    the size it always was - which is what keeps a run's cost and its figures
+    comparable with every run before it (ADR 0003).
 
-    An uncovered paragraph the chunk carries is sent - the chunk has to be
-    job-shaped or it measures nothing - and then dropped. It is never stored and
-    never reaches a chrF pair: a paragraph with no reference cue cannot be scored
-    against anything, which is ADR 0002's rule and the reason the sampled unit
-    stays a paragraph.
+    A chunk is indivisible, so the budget is a ceiling the chunks have to fit under
+    rather than a count to hit exactly, and a run always sends at least one request:
+    when even one chunk holds more covered paragraphs than `size`, that chunk is
+    still sent whole and the run stores more than `size` rows.
+
+    Selection is by position alone, so the same case and the same size always choose
+    the same chunks - a repeat run changes the model, never the material. A chunk
+    with no covered paragraph is never a candidate, and an uncovered paragraph
+    inside a chosen chunk is sent with it - the chunk has to be job-shaped or it
+    measures nothing - and then dropped rather than stored: a paragraph with no
+    reference cue cannot be scored against anything, which is ADR 0002's rule and
+    the reason the scored unit stays a paragraph.
+
+    This is NOT the coverage sample: that one spans the whole runtime on purpose
+    (see coverage). `reference_text` is the case's own snapshot, never the file on
+    disk, so a reference replaced since registration cannot move a score.
     """
-    selected = {unit["index"] for unit in sample(source, reference_text, paragraphs, size)}
-    if not selected:
-        return []
     reference = pysubs2.SSAFile.from_string(reference_text)
     grouped = list(paragraphs(source))
-    sent, first = [], 0
+    candidates, first = [], 0
     for group in chunks(grouped):
         held = range(first, first + len(group))
         first += len(group)
-        if selected.isdisjoint(held):
-            continue
-        sent.append({
-            "index": held[0],
-            "cues": [cue for paragraph in group for cue in paragraph],
-            "paragraphs": [_scored_paragraph(reference, index, grouped[index])
-                           for index in held if _is_covered(reference, grouped[index])],
-        })
-    return sent
+        scored = [index for index in held if _is_covered(reference, grouped[index])]
+        if scored:
+            candidates.append((held, scored, group))
+    return [{"index": held[0],
+             "cues": [cue for paragraph in group for cue in paragraph],
+             "paragraphs": [_scored_paragraph(reference, index, grouped[index])
+                            for index in scored]}
+            for held, scored, group in _within_budget(candidates, size)]
+
+
+def _within_budget(candidates, size: int) -> list:
+    """As many evenly spaced candidate chunks as `size` stored paragraphs pays for,
+    and never fewer than one.
+
+    Chunks hold different numbers of covered paragraphs, so this grows the spread
+    one chunk at a time and keeps the last one that fits rather than solving for the
+    closest total: a budget, not an optimum. Each spread is `_evenly_spaced` over
+    all the candidates, so widening it re-spreads across the whole covered region
+    instead of walking forward from the first chunk - a run must not sample the
+    opening of a title and stop.
+    """
+    if not candidates:
+        return []
+    kept = _evenly_spaced(candidates, 1)
+    for count in range(2, len(candidates) + 1):
+        spread = _evenly_spaced(candidates, count)
+        if sum(len(scored) for _, scored, _ in spread) > size:
+            break
+        kept = spread
+    return kept
 
 
 def _overlapping(reference, paragraph):
@@ -671,6 +671,25 @@ def run_exists(db_file, run_id) -> bool:
         return conn.execute("SELECT 1 FROM benchmark_runs WHERE id = ?", (run_id,)).fetchone() is not None
 
 
+def mixes_request_shapes(db_file, run_id) -> bool:
+    """Whether this run already holds a paragraph that was answered one-per-request,
+    before a request became a filled chunk (ADR 0003).
+
+    A run queues one job per case and model at once, and a restart fails only the
+    job that was running: the rest stay queued and resume on whatever code comes
+    back up. So a run begun before this change and finished after it would hold
+    `sample_size` paragraphs for its first model and every covered paragraph of a
+    handful of chunks for the others, and `_models` would rank those unequal pools
+    against each other as though they were one comparison. A job that would add the
+    second shape to such a run is failed instead of silently poisoning the run's
+    figures.
+    """
+    with _connect(db_file) as conn:
+        return conn.execute(
+            "SELECT 1 FROM benchmark_results WHERE run_id = ? AND request IS NULL LIMIT 1",
+            (run_id,)).fetchone() is not None
+
+
 def remove_run(db_file, run_id) -> bool:
     """Forget this run and every paragraph it collected. False when no such run exists."""
     with _connect(db_file) as conn:
@@ -679,6 +698,12 @@ def remove_run(db_file, run_id) -> bool:
 
 
 def _run(row) -> dict:
+    """One run as it is listed or read: what it was made with, and how many
+    paragraphs it holds.
+
+    `paragraphs` counts stored rows and is not `sample_size`. `sample_size` is the
+    ceiling a run's chunks had to fit under, and a chunk is indivisible, so a run
+    that sent one over-full chunk holds more rows than its size (ADR 0003)."""
     record = {"id": row["id"], "created_at": row["created_at"], "sample_size": row["sample_size"],
               "prompt": row["prompt"], "temperature": row["temperature"]}
     if "paragraphs" in row.keys():
@@ -783,7 +808,11 @@ def _retries(rows) -> int:
     for row in rows:
         request = row["request"]
         key = (row["case_id"], request if request is not None else ("paragraph", row["paragraph"]))
-        per_request[key] = row["retries"]
+        # max, not assignment: a chunk's rows carry the same count when they were
+        # written in one pass, but a run resumed under a different
+        # PARAGRAPH_TARGET_CHARS can leave one key's rows split between two
+        # attempts, and the larger count is the one that was really spent.
+        per_request[key] = max(per_request.get(key, 0), row["retries"])
     return sum(per_request.values())
 
 

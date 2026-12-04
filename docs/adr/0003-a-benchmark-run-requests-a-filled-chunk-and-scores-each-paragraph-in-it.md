@@ -16,25 +16,47 @@ round trip.
 
 ## The assembly rule
 
-`benchmark.sample` keeps its job exactly: `size` covered paragraphs, evenly spaced over
-the region the reference covers, chosen by position alone, so a repeat run still changes
-the model and never the material. `benchmark.requests` then sends **production's own
-chunk boundaries** — it fills the whole source's paragraph list and keeps every chunk
-that holds at least one sampled paragraph.
+`benchmark.requests` sends **production's own chunk boundaries**. It fills the whole
+source's paragraph list, keeps the chunks a reference cue reaches, and spreads the ones
+it sends evenly across that covered region, chosen by position alone, so a repeat run
+still changes the model and never the material.
+
+**`size` still bounds the paragraphs a run stores**, as it always did. A chunk is
+indivisible, so the budget is a ceiling the chunks fit under rather than a count to hit:
+`_within_budget` widens the spread one chunk at a time and keeps the last spread that
+fits. Each spread is taken over all the candidates rather than walked forward from the
+first, because a run must not sample the opening of a title and stop. One floor: a run
+always sends at least one request, so a case whose single chunk holds more covered
+paragraphs than `size` stores more than `size` rows.
+
+This budget is the whole reason the change is affordable, and leaving it out was a real
+mistake caught in review. Without it, `size` bounds only calls: on a synthetic 1200-cue,
+300-paragraph source at `PARAGRAPH_TARGET_CHARS=2000` (24 chunks), the default `size` of
+30 kept every chunk and translated **1200 of 1200 cues, 46,800 characters** — the whole
+film, against 4,680 characters before this change. That is the same order as the "49k
+characters against 3.8k" that ADR 0002 measured when it *rejected* sampling chunks for
+making every model translate the whole title, reached by a different route. With the
+budget the same source gives 3 requests, 27 rows and 4,212 characters: fewer calls than
+before, a corpus the size it always was, and each request job-sized at about 1,400
+characters.
 
 Taking production's boundaries rather than opening a window at each sampled paragraph is
 the decision inside the decision. A window that merely *measures* 2000 characters is
 job-sized without being a job's request; a model that renumbers from the start of
 whatever it is handed is asked the same question either way, but a model whose failure
 depends on where a scene begins is not. Production's boundaries also give disjointness
-for nothing: chunks partition the paragraph list, so two sampled paragraphs in one chunk
-produce one request instead of two overlapping windows — which matters most on a short
-case, where `sample` returns *every* covered paragraph and per-paragraph windows would
-overlap many times over.
+for nothing: chunks partition the paragraph list, so a chunk is either sent once or not
+at all, where per-paragraph windows on a short case — every paragraph of which has
+reference cover — would have overlapped many times over.
 
-Every covered paragraph in the chunk is scored, not only the sampled one. A dropped,
-merged or renumbered line anywhere in a job-sized reply is the failure being measured,
-and the sampled paragraph is one of a dozen the reply had to keep straight. An uncovered
+What production's boundaries do not give is a guarantee that every request is job-*sized*.
+A title's last chunk, and a chunk `_fit_chunk` cut out of an over-long paragraph, are
+short. A run's requests are the sizes a job's requests are, which is the point, and that
+is a distribution rather than a floor.
+
+Every covered paragraph in a chosen chunk is scored. A dropped, merged or renumbered
+line anywhere in a job-sized reply is the failure being measured, and any one paragraph
+is one of a dozen the reply had to keep straight. An uncovered
 paragraph the chunk carries is still sent — the chunk has to be job-shaped or it measures
 nothing — and is then dropped rather than stored: 0002's rule that no paragraph without a
 reference cue reaches a chrF pair is what keeps a case near `MIN_COVERAGE` from dragging
@@ -42,14 +64,15 @@ the corpus figure down, and it is unchanged.
 
 ## What this costs, in the places a reader will trip over it
 
-**`sample_size` counts requests now, not stored rows.** A run's `paragraphs` count is no
-longer its `sample_size`: several sampled paragraphs share a chunk, and every covered
-paragraph that chunk carries gets a row. The call budget is the thing `size` protects and
-it is unaffected — at most one request per sampled paragraph, and in practice fewer,
-since the commit that introduced filling measured a 1200-cue film as 23 chunks against
-246 paragraphs. A run stores more evidence for the same number of calls. The daily-limit
-check, the per-iteration guard and the progress fraction therefore all count requests
+**A run of a given `size` now sends far fewer requests, at far fewer places in the
+title.** That is the real trade. Where a run used to send `size` one-paragraph requests
+scattered across the runtime, it now sends a handful of job-sized ones: 3 instead of 30
+on the source measured above. Fewer places, much more evidence at each, and the same
+corpus size. An operator who wants more places raises `size`. The daily-limit check, the
+per-iteration guard and the progress fraction all count requests
 (`main.run_benchmark_job`), and the unanswered-everything message says requests too.
+`sample_size` remains a paragraph ceiling, and a run's `paragraphs` count can exceed it
+only by the one over-full chunk the floor allows.
 
 **Retries belong to the request.** One round trip was spent twice whatever the chunk
 carried. `benchmark_results` gains a nullable `request` column — the index of the chunk's
@@ -67,8 +90,17 @@ holds, and a corpus chrF pools every scored row. A run from before this change a
 after it are both honest and are not the same measurement. The `request` column is the
 discriminator: NULL on every row written while a run sent one paragraph per request. That
 is the "write the unit into the run record first" that 0002 asked any future change of
-unit to do, and it is per row rather than per run because a single run never mixes the
-two.
+unit to do.
+
+It is recorded per row rather than per run, and a single run **can** mix the two — the
+first draft of this ADR claimed it could not, which was wrong. A run queues one job per
+case and model at once, and a restart fails only the job that was running
+(`jobs.py`: `WHERE status = 'running'`), so a run begun before this change and resumed
+after it would hold `sample_size` paragraphs for its first model and the chunks of a few
+requests for the others, and `_models` would rank those unequal pools as one comparison.
+`benchmark.mixes_request_shapes` is therefore checked before a benchmark job writes
+anything: a job that would add the second shape to such a run fails with "This run was
+started before a request became a filled chunk; start a new run to compare models".
 
 ## Considered options
 
@@ -86,13 +118,24 @@ two.
 - **Sample filled chunks, so the scored unit is a chunk** (rejected in 0002, still
   rejected): the dilution, the sample that is not a sample, and the 14-times-dearer
   evidence per contract failure are all recorded there. This ADR takes none of it back.
-- **Request a filled chunk, score each covered paragraph in it** (chosen).
+- **Keep every chunk a sampled paragraph falls in, with no row budget** (rejected, after
+  being built and reviewed): it is what Plan A's cost estimate implied — "still <= 30
+  requests, so the same call budget" — and the estimate was true about calls and silent
+  about tokens. Measured, it translates the whole title at the default size. Rejected for
+  the reason 0002 rejected chunk sampling.
+- **Request a filled chunk, score each covered paragraph in it, under a paragraph budget**
+  (chosen).
 
 ## Consequences
 
-A run stores more rows than before for the same `size`, and anything that reads
-`paragraphs` off a run as "how big was the sample" is now wrong; `sample_size` is the
-number to read.
+A run stores about as many rows as before for the same `size` and sends roughly a tenth
+as many requests. `paragraphs` is still the row count and `sample_size` the ceiling they
+were fitted under; the two agree less exactly than they did, because chunks are
+indivisible.
+
+A run samples far fewer places in a title than it used to. That is the cost of asking for
+job-sized replies under an unchanged corpus budget, and it is the thing to revisit first
+if a run's figures start looking noisy between repeats.
 
 `coverage` still takes the bare paragraph grouping, through the one
 `get_smart_chunks` call `read_pair` makes at registration, for the reason 0002 gives:
