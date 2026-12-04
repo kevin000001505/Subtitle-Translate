@@ -136,11 +136,15 @@ a marked row names its file, its naming and its language exactly as an unmarked 
 _Avoid_: pending scan, waiting for Jellyfin, unsynced subtitle, ghost entry, stale entry
 
 **Paragraph**:
-A run of subtitle cues with no pause longer than `PARAGRAPH_GAP_MS` between them: one exchange of dialogue. A translate job sends one request per paragraph, so a conversation is translated whole. Only a paragraph longer than `PARAGRAPH_MAX_CHARS` is cut, at its longest pause; the code calls each request's cues a chunk.
+A run of subtitle cues with no pause longer than `PARAGRAPH_GAP_MS` between them: one exchange of dialogue. A paragraph is never split across requests, so a conversation is translated whole; only a paragraph longer than `PARAGRAPH_MAX_CHARS` is cut, at its longest pause. It is the unit a **chunk** is built from and the unit a **benchmark run** samples and scores.
 _Avoid_: batch, block
 
+**Chunk**:
+The cues of one request: consecutive whole **paragraphs**, filled to `PARAGRAPH_TARGET_CHARS` English characters and never over `PARAGRAPH_MAX_CHARS`. Most paragraphs are a line or two, so a chunk usually carries several of them — one round trip, one prompt preamble and (with Gemini) one of the day's calls for a whole scene rather than for each exchange. A job's progress, its failure counts and its daily-limit check are all per chunk. `PARAGRAPH_TARGET_CHARS=0` puts one paragraph in each chunk.
+_Avoid_: batch, block, window
+
 **Context lines**:
-The `CONTEXT_LINES` English cues just before a paragraph, sent with it so its first line is not translated blind. They are English only, never earlier translations, so every paragraph's request can run at the same time. Whatever the model returns for them is dropped.
+The `CONTEXT_LINES` English cues just before a **chunk**, sent with it so its first line is not translated blind. They are English only, never earlier translations, so every chunk's request can run at the same time. Whatever the model returns for them is dropped.
 _Avoid_: lead-in, history
 
 **English source**:

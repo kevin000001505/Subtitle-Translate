@@ -198,6 +198,14 @@ ECHO_MIN_CUES = 3      # unchanged lines needed before a partly unchanged file c
 # A paragraph longer than this (English characters) is cut at its longest
 # pause, so one request fits the model's context (llama-server -c / --parallel).
 MAX_CHUNK_CHARS = int(os.getenv("PARAGRAPH_MAX_CHARS", "4000"))
+# How full a request's chunk is filled: consecutive paragraphs are sent
+# together until the chunk holds this many English characters. Most paragraphs
+# are a line or two, so one paragraph per request left a 4000-character budget
+# carrying a couple of hundred characters and spent a whole round trip, a
+# prompt preamble and (with Gemini) one of the day's calls on it. Raise it
+# towards MAX_CHUNK_CHARS for fewer, larger requests; 0 sends one paragraph
+# per request, as before.
+CHUNK_TARGET_CHARS = int(os.getenv("PARAGRAPH_TARGET_CHARS", "2000"))
 # English cues before a paragraph sent with it as context, so its first line
 # is not translated blind. Their translations are dropped.
 CONTEXT_LINES = int(os.getenv("CONTEXT_LINES", "4"))
@@ -465,6 +473,28 @@ def _fit_chunk(cues):
     cut = max(range(1, len(cues)),
               key=lambda k: (cues[k][1].start - cues[k - 1][1].end, -abs(k - middle)))
     return _fit_chunk(cues[:cut]) + _fit_chunk(cues[cut:])
+
+
+def fill_chunks(paragraphs):
+    """Group consecutive paragraphs into the chunks the requests are made of:
+    a paragraph joins the chunk before it while that chunk is still under
+    CHUNK_TARGET_CHARS and the two together fit MAX_CHUNK_CHARS.
+
+    A paragraph is never split across requests and never reordered, so a
+    conversation is still translated whole; the gain is that the short ones
+    ride along instead of each paying for a request of its own. A chunk cut
+    out of an over-long paragraph by _fit_chunk is already near the maximum,
+    so nothing is appended to it."""
+    chunks, filled = [], 0
+    for paragraph in paragraphs:
+        chars = _chunk_chars(paragraph)
+        if chunks and filled < CHUNK_TARGET_CHARS and filled + chars <= MAX_CHUNK_CHARS:
+            chunks[-1].extend(paragraph)
+            filled += chars
+        else:
+            chunks.append(list(paragraph))
+            filled = chars
+    return chunks
 
 
 def context_before(subs, chunk):
@@ -1100,7 +1130,7 @@ async def translate_single_subtitle(en_sub_path: str, translator: Translator | N
         outcome.reason = f"Could not read the English subtitle {os.path.basename(en_sub_path)}"
         return outcome
 
-    chunks = get_smart_chunks(subs)
+    chunks = fill_chunks(get_smart_chunks(subs))
     total_chunks = len(chunks)
     
     # The daily limit counts Gemini calls, so it only binds when Gemini may be used.

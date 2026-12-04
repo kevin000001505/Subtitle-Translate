@@ -14,7 +14,7 @@ import pytest
 # the code defaults, never against a developer's shell or .env (and never
 # calls the real Gemini API).
 for _name in ("GEMINI_API_KEY", "GEMINI_MODEL", "TRANSLATOR_BACKEND",
-              "PARAGRAPH_GAP_MS", "PARAGRAPH_MAX_CHARS", "CONTEXT_LINES",
+              "PARAGRAPH_GAP_MS", "PARAGRAPH_MAX_CHARS", "PARAGRAPH_TARGET_CHARS", "CONTEXT_LINES",
               "TRANSLATE_GEMMA_URL", "TRANSLATE_GEMMA_MODEL", "TRANSLATE_GEMMA_API_KEY",
               "OPENSUBTITLES_API_KEY", "OPENSUBTITLES_USERNAME", "OPENSUBTITLES_PASSWORD",
               "OPENCC_SIMPLIFIED_MODE"):
@@ -365,6 +365,20 @@ def llama(monkeypatch):
     fake = FakeLlamaSwap()
     monkeypatch.setattr(translate_gemma.requests, "post", fake.post)
     return fake
+
+
+@pytest.fixture
+def one_request_per_paragraph(monkeypatch):
+    """Each paragraph gets a request of its own (CHUNK_TARGET_CHARS = 0).
+
+    A request's chunk is normally filled to CHUNK_TARGET_CHARS English
+    characters, so the paragraphs of these fixtures - two or three cues of a
+    dozen characters, pauses apart - would travel as one chunk. A test about
+    what happens across several chunks takes this fixture and keeps its
+    paragraphs one per request; a test about the filling itself asserts on
+    main.fill_chunks instead.
+    """
+    monkeypatch.setattr(main, "CHUNK_TARGET_CHARS", 0)
 
 
 @pytest.fixture
