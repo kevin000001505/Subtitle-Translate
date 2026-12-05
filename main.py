@@ -212,12 +212,32 @@ CONTEXT_LINES = int(os.getenv("CONTEXT_LINES", "4"))
 DB_FILE = "/app/data/queue.db"
 
 # SPEED SETTINGS
-CONCURRENCY_LIMIT = 20 
+# How many chunk requests may be in flight at once, per backend. The job queue
+# runs one job at a time, but a job sends its chunks together, so these bound
+# what one file (and any /translate running beside it) asks of each backend.
+# Gemini answers many requests at once. llama-server answers --parallel at once
+# and divides -c between them, so run it with --parallel 1 for a whole -c per
+# request and keep LOCAL_CONCURRENCY equal to --parallel: requests over it would
+# only wait in llama-server's queue, where the HTTP timeout keeps running.
+GEMINI_CONCURRENCY = int(os.getenv("GEMINI_CONCURRENCY", "20"))
+LOCAL_CONCURRENCY = int(os.getenv("LOCAL_CONCURRENCY", "1"))
 
 # Setup
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(message)s')
 logger = logging.getLogger("SubtitleAPI")
-sem = asyncio.Semaphore(CONCURRENCY_LIMIT)
+_backend_slots: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Semaphore]] = {}
+
+
+def backend_slot(backend: str) -> asyncio.Semaphore:
+    """The semaphore bounding requests in flight to this backend ("gemini" or a
+    local one). One per event loop: a semaphore that has made a task wait belongs
+    to that task's loop, and the tests start a loop per test."""
+    loop = asyncio.get_running_loop()
+    held = _backend_slots.get(backend)
+    if held is None or held[0] is not loop:
+        limit = GEMINI_CONCURRENCY if backend == "gemini" else LOCAL_CONCURRENCY
+        held = _backend_slots[backend] = (loop, asyncio.Semaphore(limit))
+    return held[1]
 
 # A BCP-47 style code such as "ja" or "zh-TW". It becomes part of the
 # subtitle file name, so anything else (spaces, slashes, dots) is refused,
@@ -1075,12 +1095,11 @@ async def generate_with_llama_swap(batch_text, context_text, model, target_lang,
 
 async def process_single_chunk(index, batch, context_text, total_chunks, progress_counter, translator, target_lang,
                                previous_text=""):
-    async with sem: 
-        batch_text = "\n".join([f"[{idx}] {sub.text}" for idx, sub in batch])
-        previous = (f"PREVIOUS LINES (context only, do not translate):\n{previous_text}\n\n"
-                    if previous_text else "")
+    batch_text = "\n".join([f"[{idx}] {sub.text}" for idx, sub in batch])
+    previous = (f"PREVIOUS LINES (context only, do not translate):\n{previous_text}\n\n"
+                if previous_text else "")
 
-        prompt = f"""
+    prompt = f"""
         CONTEXT: The movie is about: {context_text[:2000]}...
         TASK: Translate to {target_lang}.
         
@@ -1093,28 +1112,31 @@ async def process_single_chunk(index, batch, context_text, total_chunks, progres
         {batch_text}
         """
 
-        if translator.backend == "gemini":
+    if translator.backend == "gemini":
+        async with backend_slot("gemini"):
             result_text = await generate_with_gemini(prompt, translator.model, index)
-        else:
+    else:
+        async with backend_slot(translator.backend):
             result_text = await generate_with_llama_swap(batch_text, context_text, translator.model, target_lang,
                                                          previous_text)
-            if result_text is None:
-                if not (translator.gemini_fallback and client is not None):
-                    logger.error(f"Failed chunk {index}: {translator.model} returned nothing")
-                    return None
-                logger.warning(f"{translator.model} failed for chunk {index}, falling back to Gemini")
+        if result_text is None:
+            if not (translator.gemini_fallback and client is not None):
+                logger.error(f"Failed chunk {index}: {translator.model} returned nothing")
+                return None
+            logger.warning(f"{translator.model} failed for chunk {index}, falling back to Gemini")
+            async with backend_slot("gemini"):
                 result_text = await generate_with_gemini(prompt, GEMINI_MODEL, index)
 
-        if result_text:
-            progress_counter['completed'] += 1
-            current = progress_counter['completed']
-            if progress_counter.get('report'):
-                progress_counter['report'](current / total_chunks)
-            if current % 10 == 0 or current == total_chunks:
-                bar = get_progress_bar(current, total_chunks)
-                logger.info(f"PROGRESS: {bar} ({current}/{total_chunks})")
+    if result_text:
+        progress_counter['completed'] += 1
+        current = progress_counter['completed']
+        if progress_counter.get('report'):
+            progress_counter['report'](current / total_chunks)
+        if current % 10 == 0 or current == total_chunks:
+            bar = get_progress_bar(current, total_chunks)
+            logger.info(f"PROGRESS: {bar} ({current}/{total_chunks})")
 
-        return result_text
+    return result_text
 
 async def translate_single_subtitle(en_sub_path: str, translator: Translator | None = None,
                                     target_lang: str = DEFAULT_TARGET_LANG, progress=None,
@@ -1154,7 +1176,8 @@ async def translate_single_subtitle(en_sub_path: str, translator: Translator | N
             add_to_queue(en_sub_path, target_lang)
         return outcome
 
-    logger.info(f"Translating {total_chunks} chunks (Concurrency: {CONCURRENCY_LIMIT})...")
+    concurrency = GEMINI_CONCURRENCY if translator.backend == "gemini" else LOCAL_CONCURRENCY
+    logger.info(f"Translating {total_chunks} chunks (Concurrency: {concurrency})...")
     full_text_preview = " ".join([s.text.replace("\n", " ") for s in subs[:500]])
 
     tasks = []
