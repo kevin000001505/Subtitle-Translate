@@ -28,8 +28,10 @@ from media_servers import MediaServerError, configured_servers
 from subtitle_fetch import OpenSubtitlesClient, OpenSubtitlesError
 from translate_gemma import (TEMPERATURE, TRANSLATE_GEMMA_MODEL, TranslateGemmaClient, list_models,
                              models_url as llama_swap_models_url, uses_translategemma_prompt)
-from subtitle_files import (DEFAULT_TARGET_LANG, LANGUAGES, SOURCE_LANG, canonical_lang, convert_source,
-                            is_source_subtitle, is_video_file, naming_status, output_subtitle_path,
+from subtitle_files import (DEFAULT_TARGET_LANG, LANGUAGES, SOURCE_LANG, ai_subtitle_path,
+                            canonical_lang, convert_source, done_subtitle_paths,
+                            existing_translation_paths, is_source_subtitle, is_video_file,
+                            naming_status, output_subtitle_path,
                             partial_subtitle_path, sidecar_langs, sidecar_named, sidecar_reading,
                             sidecar_subtitle_path, strip_source_suffix)
 
@@ -265,6 +267,12 @@ def ffsubsync_command(video_path: str, target_srt: str, priority: str) -> tuple[
     return ["ffsubsync", video_path, "-i", target_srt, "-o", target_srt], "audio"
 
 
+def subtitle_to_sync(video_path: str, lang: str) -> str | None:
+    """The `lang` subtitle a sync job aligns: this service's own translation when there is one,
+    otherwise the plain `<lang>.srt`, or None when the video has neither (done_subtitle_paths)."""
+    return _first_existing(done_subtitle_paths(video_path, lang))
+
+
 async def run_ffsubsync_with_progress(job_id: str, folder_path: str, priority: str,
                                      target_lang: str = DEFAULT_TARGET_LANG):
     """
@@ -305,8 +313,12 @@ async def run_ffsubsync_with_progress(job_id: str, folder_path: str, priority: s
         file_entry["status"] = "processing"
 
         video_path = os.path.join(folder_path, video_file)
-        target_srt = sidecar_subtitle_path(video_path, target_lang)
-        en_srt     = sidecar_subtitle_path(video_path, SOURCE_LANG)
+        target_srt = await in_media_pool(subtitle_to_sync, video_path, target_lang)
+        if target_srt is None:
+            file_entry["status"] = "failed"
+            file_entry["error"]  = f"No {target_lang}.srt to sync"
+            failed.append({"file": video_file, "error": file_entry["error"]})
+            continue
 
         cmd, file_entry["method"] = await in_media_pool(ffsubsync_command, video_path, target_srt, priority)
         logger.info(f"SYNC: {file_entry['method']}-ref mode for {video_file}")
@@ -546,8 +558,7 @@ def _sync_candidates(folder_path: str, target_lang: str) -> tuple[bool, int, lis
     _english_subtitles, video_files = _english_and_video_files(folder_path)
     files = []
     for video_file in sorted(video_files):
-        target_srt = sidecar_subtitle_path(os.path.join(folder_path, video_file), target_lang)
-        if os.path.exists(target_srt):
+        if subtitle_to_sync(os.path.join(folder_path, video_file), target_lang):
             files.append({"name": video_file, "status": "pending"})
         else:
             logger.warning(f"SYNC: No {target_lang}.srt for {video_file}, skipping")
@@ -1250,6 +1261,11 @@ async def translate_single_subtitle(en_sub_path: str, translator: Translator | N
     outcome.ok = True
     return outcome
 
+def _first_existing(paths) -> str | None:
+    """The first of these paths that exists, or None."""
+    return next((path for path in paths if os.path.exists(path)), None)
+
+
 async def process_movie(input_path: str, translator: Translator | None = None, target_lang: str = DEFAULT_TARGET_LANG):
     """
     Main entry point. Handles both single files and series folders.
@@ -1280,8 +1296,8 @@ async def process_movie(input_path: str, translator: Translator | None = None, t
         for srt_file in sorted(srt_files):
             base     = strip_source_suffix(srt_file)
             srt_path = os.path.join(movie_dir, srt_file)
-            out_path = output_subtitle_path(srt_path, target_lang)
-            if await in_media_pool(os.path.exists, out_path):
+            out_path = await in_media_pool(_first_existing, existing_translation_paths(srt_path, target_lang))
+            if out_path:
                 logger.info(f"EPISODE: Skipping {srt_file}, {os.path.basename(out_path)} already exists.")
                 processed_bases.add(base.lower())
                 continue
@@ -1294,8 +1310,9 @@ async def process_movie(input_path: str, translator: Translator | None = None, t
         # Process video files whose translation doesn't exist yet
         for video_file in sorted(video_files):
             base    = os.path.splitext(video_file)[0]
-            out_path = sidecar_subtitle_path(os.path.join(movie_dir, video_file), target_lang)
-            if await in_media_pool(os.path.exists, out_path):
+            out_path = await in_media_pool(_first_existing,
+                                           done_subtitle_paths(os.path.join(movie_dir, video_file), target_lang))
+            if out_path:
                 logger.info(f"EPISODE: Skipping {video_file}, {os.path.basename(out_path)} already exists.")
                 continue
             if base.lower() in processed_bases:
@@ -1329,8 +1346,8 @@ async def process_movie(input_path: str, translator: Translator | None = None, t
             return
 
         # Skip if the translation already exists for this specific file.
-        out_path = output_subtitle_path(en_sub_path, target_lang)
-        if await in_media_pool(os.path.exists, out_path):
+        out_path = await in_media_pool(_first_existing, existing_translation_paths(en_sub_path, target_lang))
+        if out_path:
             logger.info(f"SKIP: {out_path} already exists.")
             mark_done_in_queue(input_path, target_lang)
             return
@@ -1488,9 +1505,10 @@ async def run_translate_job(job, report) -> tuple[str, str]:
         return "failed", "English is the source language; pick another target"
     if not await in_media_pool(os.path.exists, video):
         return "failed", "Video file not found"
-    out_path = sidecar_subtitle_path(video, lang)
-    if await in_media_pool(os.path.exists, out_path) and not job["overwrite"]:
-        return "skipped", f"{os.path.basename(out_path)} already exists"
+    existing = await in_media_pool(_first_existing, done_subtitle_paths(video, lang))
+    if existing and not job["overwrite"]:
+        return "skipped", f"{os.path.basename(existing)} already exists"
+    out_path = ai_subtitle_path(video, lang)
 
     said_a_phase = False
 
@@ -1530,9 +1548,9 @@ async def run_translate_job(job, report) -> tuple[str, str]:
 
 async def run_sync_job(job, report) -> tuple[str, str]:
     video = job["video_path"]
-    target = sidecar_subtitle_path(video, job["target_lang"])
-    if not await in_media_pool(os.path.exists, target):
-        return "skipped", f"No {os.path.basename(target)} to sync"
+    target = await in_media_pool(subtitle_to_sync, video, job["target_lang"])
+    if target is None:
+        return "skipped", f"No {os.path.basename(sidecar_subtitle_path(video, job['target_lang']))} to sync"
     cmd, method = await in_media_pool(ffsubsync_command, video, target,
                                       job["params"].get("priority", "auto"))
     result = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True, timeout=1800)
@@ -2016,18 +2034,18 @@ def _subtitle_status(item, lang, targets, known_sidecars) -> str:
         return "running"
     if (path, lang) in targets.translated:
         return "done"
-    return "done" if _sidecar_subtitle_for(item, lang) in known_sidecars else "missing"
+    return "done" if any(p in known_sidecars for p in _done_sidecars_for(item, lang)) else "missing"
 
 
-def _sidecar_subtitle_for(item, lang) -> str | None:
-    """The one sidecar that can make this item done for this language: the
-    `<lang>.srt` next to its video, or None when the item has no file to put one
-    next to.
+def _done_sidecars_for(item, lang) -> tuple[str, ...]:
+    """The sidecars that can make this item done for this language (done_subtitle_paths): this
+    service's `(AI).<lang>.srt` and the plain `<lang>.srt` next to its video, or none when the item
+    has no file to put one next to.
 
-    The rule and the listing answer about this same path, so they cannot disagree:
-    a listing that named another path would answer missing for every item,
+    The rule and the listing answer about these same paths, so they cannot disagree:
+    a listing that named other paths would answer missing for every item,
     silently."""
-    return sidecar_subtitle_path(item.path, lang) if item.path else None
+    return done_subtitle_paths(item.path, lang) if item.path else ()
 
 
 @dataclass(frozen=True)
@@ -2190,16 +2208,21 @@ def _awaiting_scan_sidecar(item, lang, targets) -> str | None:
     that was already there, and a failed job saved nothing.
 
     Chosen from the item and the language, so the entry names the file a job for this title and
-    this language writes - `<video>.<lang>.srt` - and no other language's file appears for a page
-    that asked for a language no job ran for.
+    this language writes - `<video>.(AI).<lang>.srt` after a translate job, `<video>.<lang>.srt`
+    after a convert job - and no other language's file appears for a page that asked for a
+    language no job ran for.
 
-    None once the media server lists the file itself: the panel's listed sidecars already name it,
-    and a mark on top of that would say the server has not seen a file it has.
+    None once the media server lists either file itself: the title is done, the panel's listed
+    sidecars already name what makes it so, and a mark on top of that would say the server has
+    not seen a file it has.
     """
-    sidecar = _sidecar_subtitle_for(item, lang)
-    if sidecar is None or sidecar in item.subtitle_paths:
+    done = _done_sidecars_for(item, lang)
+    if not done or any(path in item.subtitle_paths for path in done):
         return None
-    return sidecar if (item.path, lang) in targets.translated else None
+    if (item.path, lang) not in targets.translated:
+        return None
+    ai_sidecar, plain_sidecar = done
+    return ai_sidecar if (item.path, lang) in targets.ai_written else plain_sidecar
 
 
 def _subtitle_entries(item, lang, targets, *, carry_awaiting_scan_mark: bool) -> list:
