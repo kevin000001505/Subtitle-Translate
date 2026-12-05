@@ -108,11 +108,15 @@ class TranslateGemmaClient:
                            target_lang: str, previous_text: str,
                            source_lang: str) -> tuple[str, dict]:
         if uses_translategemma_prompt(model):
+            # No context lines: the template has no way to mark them as context, so
+            # they were translated as material and the model lost track of which
+            # [ID] each line belonged to - text from them landed on the paragraph's
+            # own cues. Sent one paragraph at a time (main.request_chunks), it keeps
+            # every line on its own cue.
             url = f"{self.base_url}/v1/completions"
-            text = f"{previous_text}\n\n{batch_text}" if previous_text else batch_text
             payload = {
                 "model": model,
-                "prompt": translategemma_prompt(text, source_lang, target_lang),
+                "prompt": translategemma_prompt(batch_text, source_lang, target_lang),
                 "temperature": TEMPERATURE,
                 "max_tokens": MAX_TOKENS,
                 "stop": ["<end_of_turn>"],
