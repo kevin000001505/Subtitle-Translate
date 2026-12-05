@@ -668,6 +668,27 @@ def test_an_uncovered_paragraph_a_request_carries_is_sent_but_never_stored(libra
     assert [r["source"] for r in results_of(library, run)] == [source for _, source, _ in COVERED]
 
 
+def test_a_translategemma_run_asks_for_each_covered_paragraph_alone(library, llama):
+    """A translate job sends TranslateGemma one paragraph per request with no context
+    lines (main.sends_one_paragraph), so a run does too. The sample is still the
+    filled chunk a chat model is sent, so both are scored on the same paragraphs;
+    the two uncovered paragraphs at the end would be scored against nothing, so they
+    are not sent at all."""
+    case = a_case(library)
+
+    run = start_run(library, [case], models=[TRANSLATEGEMMA, QWEN])
+    run_all()
+
+    gemma = [r["json"]["prompt"].split(":\n\n\n", 1)[1].split("<end_of_turn>", 1)[0]
+             for r in llama.requests if "prompt" in r["json"]]
+    assert gemma == ["[0] Why are you here?", "[1] I came to listen.\n[2] And I am listening.",
+                     "[3] Then listen well.", "[4] I always do."]
+    rows = results_of(library, run)
+    assert [(r["paragraph"], r["request"]) for r in rows if r["model"] == "TranslateGemma-4B"] == [
+        (0, 0), (1, 1), (2, 2), (3, 3)]
+    assert [r["paragraph"] for r in rows if r["model"] == "qwen3-14b"] == [0, 1, 2, 3]
+
+
 def test_geminis_daily_limit_counts_a_runs_requests_not_the_paragraphs_it_scores(
         library, gemini, monkeypatch):
     """The daily limit counts calls, and a run spends one call per request rather than

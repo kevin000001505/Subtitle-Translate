@@ -495,6 +495,21 @@ def filled_paragraphs(paragraphs):
     return chunks
 
 
+def sends_one_paragraph(backend: str, model: str) -> bool:
+    """Whether this model is sent each paragraph as a request of its own rather than
+    a filled chunk. TranslateGemma is: handed a filled chunk of 40-odd `[ID]` lines
+    it puts text on the wrong cues, and handed one paragraph it does not."""
+    return backend == "llama-swap" and uses_translategemma_prompt(model)
+
+
+def request_chunks(paragraphs, backend: str, model: str):
+    """The cues of each request a translate job sends this model: one paragraph each
+    for a model that sends_one_paragraph, otherwise fill_chunks."""
+    if sends_one_paragraph(backend, model):
+        return list(paragraphs)
+    return fill_chunks(paragraphs)
+
+
 def fill_chunks(paragraphs):
     """Group consecutive paragraphs into the chunks the requests are made of:
     a paragraph joins the chunk before it while that chunk is still under
@@ -1142,7 +1157,7 @@ async def translate_single_subtitle(en_sub_path: str, translator: Translator | N
         outcome.reason = f"Could not read the English subtitle {os.path.basename(en_sub_path)}"
         return outcome
 
-    chunks = fill_chunks(get_smart_chunks(subs))
+    chunks = request_chunks(get_smart_chunks(subs), translator.backend, translator.model)
     total_chunks = len(chunks)
     
     # The daily limit counts Gemini calls, so it only binds when Gemini may be used.
@@ -1587,30 +1602,45 @@ async def run_benchmark_job(job, report) -> tuple[str, str]:
         if job["backend"] == "gemini" and get_calls_last_24h() >= DAILY_LIMIT:
             _gemini_blocked_until = time.time() + GEMINI_RETRY_SECONDS
             return "queued", "Waiting for Gemini's daily limit"
-        reply, retries = await _benchmark_reply(job, case, source, chunk)
-        # One reply, classified again for each paragraph it was supposed to carry: a
-        # paragraph that lost a line is unusable alone, and the retries that bought
-        # this reply belong to the request, so every row of it stores the same count.
-        for paragraph in chunk["paragraphs"]:
-            output, status = benchmark.evaluate_reply(paragraph, reply, parse_gemini_response)
-            if status == "unanswered":
-                unanswered += 1
-            stored += 1
-            saved = benchmark.add_result(DB_FILE, run_id=params["run"], case_id=case["id"],
-                                         backend=job["backend"], model=job["model"],
-                                         paragraph=paragraph["index"],
-                                         source_text=paragraph["source"],
-                                         reference_text=paragraph["reference"],
-                                         output=output, status=status, retries=retries,
-                                         request=chunk["index"])
-            if not saved:
-                return "failed", "This benchmark run has been deleted"
+        for request in _benchmark_requests(job, chunk):
+            reply, retries = await _benchmark_reply(job, case, source, request)
+            # One reply, classified again for each paragraph it was supposed to carry: a
+            # paragraph that lost a line is unusable alone, and the retries that bought
+            # this reply belong to the request, so every row of it stores the same count.
+            for paragraph in request["paragraphs"]:
+                output, status = benchmark.evaluate_reply(paragraph, reply, parse_gemini_response)
+                if status == "unanswered":
+                    unanswered += 1
+                stored += 1
+                saved = benchmark.add_result(DB_FILE, run_id=params["run"], case_id=case["id"],
+                                             backend=job["backend"], model=job["model"],
+                                             paragraph=paragraph["index"],
+                                             source_text=paragraph["source"],
+                                             reference_text=paragraph["reference"],
+                                             output=output, status=status, retries=retries,
+                                             request=request["index"])
+                if not saved:
+                    return "failed", "This benchmark run has been deleted"
         report(done / len(chunks))
     # One unreachable model fails only its own rows: the remaining models in the run
     # still execute their jobs and produce a comparison.
     if unanswered == stored:
         return "failed", f"{job['model']} did not answer any of {len(chunks)} requests"
     return "done", f"{stored} paragraphs with {job['model']}"
+
+
+def _benchmark_requests(job, chunk) -> list[dict]:
+    """The requests a run sends this model for one sampled chunk: the chunk itself,
+    or - for a model a translate job sends one paragraph at a time
+    (sends_one_paragraph) - each covered paragraph in it as a request of its own.
+
+    The chunk is still what is sampled, so every model in a run is scored on the same
+    paragraphs; only how they are asked for follows what a translate job sends. An
+    uncovered paragraph would be a request scored against nothing, so it is not sent."""
+    if not sends_one_paragraph(job["backend"], job["model"]):
+        return [chunk]
+    return [{"index": paragraph["index"], "cues": paragraph["cues"], "paragraphs": [paragraph]}
+            for paragraph in chunk["paragraphs"]]
 
 
 async def _benchmark_reply(job, case, source, request) -> tuple[str | None, int]:
