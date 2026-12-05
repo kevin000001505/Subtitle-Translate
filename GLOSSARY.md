@@ -136,11 +136,17 @@ a marked row names its file, its naming and its language exactly as an unmarked 
 _Avoid_: pending scan, waiting for Jellyfin, unsynced subtitle, ghost entry, stale entry
 
 **Paragraph**:
-A run of subtitle cues with no pause longer than `PARAGRAPH_GAP_MS` between them: one exchange of dialogue. A translate job sends one request per paragraph, so a conversation is translated whole. Only a paragraph longer than `PARAGRAPH_MAX_CHARS` is cut, at its longest pause; the code calls each request's cues a chunk.
+A run of subtitle cues with no pause longer than `PARAGRAPH_GAP_MS` between them: one exchange of dialogue. A paragraph is never split across requests, so a conversation is translated whole; only a paragraph longer than `PARAGRAPH_MAX_CHARS` is cut, at its longest pause. It is the unit a **chunk** is built from, and the unit a **benchmark run** samples and scores — a run sends the filled **chunk** a **translate job** sends and scores each covered paragraph inside it on its own cues (ADR 0003), so what one round trip asks for is a chunk while what a figure is recorded over is a paragraph. **Coverage** is per paragraph for the same reason: a paragraph is the largest unit a **reference subtitle** cue can be said to cover (ADR 0002).
 _Avoid_: batch, block
 
+**Chunk**:
+The cues of one request: consecutive whole **paragraphs**, filled to `PARAGRAPH_TARGET_CHARS` English characters and never over `PARAGRAPH_MAX_CHARS`. Most paragraphs are a line or two, so a chunk usually carries several of them — one round trip, one prompt preamble and (with Gemini) one of the day's calls for a whole scene rather than for each exchange. A **translate job**'s progress, its failure counts and its daily-limit check are all per chunk. `PARAGRAPH_TARGET_CHARS=0` puts one paragraph in each chunk.
+
+A **benchmark run** sends the same chunk a **translate job** would, and scores each **paragraph** in it that the **reference subtitle** covers (ADR 0003) — which is how a run sees whether a model holds the `[ID]` contract across a chunk's 40-odd lines rather than across one exchange. So a run's progress and its daily-limit check are per chunk as a job's are, while its stored rows and every figure it reports stay per paragraph. A paragraph the chunk carries that no reference cue overlaps is translated with the rest and then dropped: it cannot be scored against anything (ADR 0002).
+_Avoid_: batch, block, window
+
 **Context lines**:
-The `CONTEXT_LINES` English cues just before a paragraph, sent with it so its first line is not translated blind. They are English only, never earlier translations, so every paragraph's request can run at the same time. Whatever the model returns for them is dropped.
+The `CONTEXT_LINES` English cues just before a **chunk**, sent with it so its first line is not translated blind. They are English only, never earlier translations, so every chunk's request can run at the same time. Whatever the model returns for them is dropped.
 _Avoid_: lead-in, history
 
 **English source**:
@@ -220,6 +226,7 @@ _Avoid_: library cache, Jellyfin cache, snapshot
 ## Relationships
 
 - A **benchmark run** scores many models against many **test cases**
+- A **benchmark run** asks for one **chunk** per request and records a figure per **paragraph** inside it
 - A **test case** pairs one **source subtitle** with one **reference subtitle**
 - Registering a show creates one **test case** per episode that has both subtitles
 - A **benchmark run** writes no subtitle file, so it never produces a **listed sidecar**

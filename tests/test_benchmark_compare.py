@@ -34,7 +34,8 @@ def _input_lines(prompt: str) -> str:
     return prompt.split("INPUT:\n", 1)[1].strip()
 
 
-def test_several_models_can_be_selected_for_a_single_run(library, llama, gemini):
+def test_several_models_can_be_selected_for_a_single_run(
+        library, llama, gemini, one_request_per_paragraph):
     """Criterion 1: one POST /benchmark/runs accepts any number of models across
     backends and queues one job per case and model, returning all of them under
     one run id."""
@@ -61,7 +62,8 @@ def test_several_models_can_be_selected_for_a_single_run(library, llama, gemini)
     assert all(m["paragraphs"] == 3 for m in models), "2 of Arrival + 1 of Severance each"
 
 
-def test_every_model_in_a_run_receives_the_identical_paragraphs(library, llama, gemini):
+def test_every_model_in_a_run_receives_the_identical_paragraphs(
+        library, llama, gemini, one_request_per_paragraph):
     """Criterion 2: every model in a run is sent the exact same sampled paragraphs,
     asserted directly from the outbound requests recorded by the fakes."""
     arrival, severance = two_cases_of_unequal_size(library)
@@ -113,7 +115,8 @@ def test_the_results_table_orders_models_by_corpus_level_chrf_descending(library
         assert [c["case"] for c in m["cases"]] == ["Arrival", "Severance S01E01"]
 
 
-def test_past_runs_are_listed_newest_first_and_persist_until_deleted(library, llama):
+def test_past_runs_are_listed_newest_first_and_persist_until_deleted(
+        library, llama, one_request_per_paragraph):
     """Criterion 4: past runs remain listed and readable across backend restarts
     until explicitly deleted."""
     llama.answers = PERFECT
@@ -133,7 +136,8 @@ def test_past_runs_are_listed_newest_first_and_persist_until_deleted(library, ll
     assert models_of(library, second)[0]["chrf"] == 100.0
 
 
-def test_a_run_can_be_deleted_without_affecting_other_runs_or_cases(library, llama):
+def test_a_run_can_be_deleted_without_affecting_other_runs_or_cases(
+        library, llama, one_request_per_paragraph):
     """Criterion 5: DELETE /benchmark/runs/{id} removes the run and its results,
     returns 404 on a missing id, and leaves other runs and test cases intact."""
     llama.answers = PERFECT
@@ -168,7 +172,8 @@ def test_deleting_a_run_while_its_jobs_are_queued_leaves_no_orphan_results(libra
     assert library.client.get(f"/benchmark/runs/{run}").status_code == 404
 
 
-def test_an_unreachable_model_fails_only_its_own_rows_and_others_still_report_figures(library, llama):
+def test_an_unreachable_model_fails_only_its_own_rows_and_others_still_report_figures(
+        library, llama):
     """Criterion 6 (spec story 33): one broken model returning errors fails only its
     own job rows; the other models still finish and report their full figures."""
     llama.model_answers = {"qwen3-14b": {**PERFECT, **NEAR}}
@@ -226,7 +231,7 @@ def test_unreachable_gemini_fails_only_its_own_row_while_daily_limit_still_waits
 
 
 def test_deleting_a_run_mid_job_stops_writing_and_leaves_no_orphan_rows(
-        library, llama, monkeypatch):
+        library, llama, monkeypatch, one_request_per_paragraph):
     """If a run is deleted while one of its jobs is mid-loop, subsequent paragraph
     writes see the deletion atomically, abort the job, and leave zero orphan rows
     in benchmark_results."""
@@ -258,13 +263,17 @@ def test_deleting_a_run_mid_job_stops_writing_and_leaves_no_orphan_rows(
 
 
 def test_gemini_benchmark_job_requeues_when_sample_exceeds_remaining_daily_budget(
-        library, gemini, monkeypatch):
+        library, gemini, monkeypatch, one_request_per_paragraph):
     """When remaining budget is above LIMIT_HEADROOM so the job is claimed, but
-    smaller than the sample size, run_benchmark_job re-queues instead of exceeding
-    DAILY_LIMIT."""
+    smaller than the number of requests the run would send, run_benchmark_job
+    re-queues instead of exceeding DAILY_LIMIT.
+
+    One request per paragraph here, so the four sampled paragraphs are four calls.
+    A run normally fills each request with whole paragraphs and spends fewer calls
+    than it stores rows, which is the point of counting requests (ADR 0003)."""
     monkeypatch.setattr(main, "DAILY_LIMIT", 103)
     monkeypatch.setattr(main, "LIMIT_HEADROOM", 1)
-    monkeypatch.setattr(main, "get_calls_last_24h", lambda: 101)  # 2 left, > headroom, < 4 paragraphs
+    monkeypatch.setattr(main, "get_calls_last_24h", lambda: 101)  # 2 left, > headroom, < 4 requests
     case = a_case(library)
 
     start_run(library, [case], models=[GEMINI], size=4)

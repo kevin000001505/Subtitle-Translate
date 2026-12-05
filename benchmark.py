@@ -360,29 +360,88 @@ def _cue_count(text: str) -> int:
 
 # ================= THE RUN: ITS SAMPLE, ITS PROMPT, ITS RESULTS =================
 
-def sample(source, reference_text: str, paragraphs, size: int = DEFAULT_SAMPLE_SIZE) -> list[dict]:
-    """The paragraphs this run translates: `size` of the source's paragraphs that
-    hold an overlapping reference cue, evenly spaced across the region the reference
-    covers, with the source and reference text of each.
+def _scored_paragraph(reference, index: int, paragraph) -> dict:
+    """One paragraph as a run stores it: where it sits in the source, its cues, its
+    own text, and whatever the reference says across its span."""
+    return {"index": index, "cues": paragraph,
+            "source": _cue_text(sub for _, sub in paragraph),
+            "reference": _cue_text(_overlapping(reference, paragraph))}
 
-    A paragraph with no reference cue is left out, not sampled and scored against
-    nothing: there is no evidence there. Selection is by position alone, so the same
-    case and the same size always choose the same paragraphs - a repeat run changes
-    the model, never the material.
+
+def requests(source, reference_text: str, paragraphs, chunks,
+             size: int = DEFAULT_SAMPLE_SIZE) -> list[dict]:
+    """The requests this run sends: `size` paragraphs' worth of the filled chunks a
+    translate job would send, evenly spaced across the region the reference covers,
+    each carrying the paragraphs inside it that the reference covers and that are
+    therefore scored.
+
+    A chunk here is production's own grouping, passed in as `chunks`
+    (main.filled_paragraphs) for the same reason `paragraphs` is: there is one
+    notion of a request's chunk and a benchmark does not invent another. So a run
+    asks a model for exactly what a job asks it for, and ADR 0002's open consequence
+    - that a run never saw a model hold the `[ID]` contract over 40-odd lines - is
+    closed.
+
+    `size` still bounds the paragraphs a run stores, not the requests it sends: a
+    chunk carries a dozen paragraphs, so a run of a given size now sends a handful
+    of job-sized requests where it used to send `size` tiny ones. Fewer places in
+    the title, more evidence at each, and the corpus a figure is taken over stays
+    the size it always was - which is what keeps a run's cost and its figures
+    comparable with every run before it (ADR 0003).
+
+    A chunk is indivisible, so the budget is a ceiling the chunks have to fit under
+    rather than a count to hit exactly, and a run always sends at least one request:
+    when even one chunk holds more covered paragraphs than `size`, that chunk is
+    still sent whole and the run stores more than `size` rows.
+
+    Selection is by position alone, so the same case and the same size always choose
+    the same chunks - a repeat run changes the model, never the material. A chunk
+    with no covered paragraph is never a candidate, and an uncovered paragraph
+    inside a chosen chunk is sent with it - the chunk has to be job-shaped or it
+    measures nothing - and then dropped rather than stored: a paragraph with no
+    reference cue cannot be scored against anything, which is ADR 0002's rule and
+    the reason the scored unit stays a paragraph.
 
     This is NOT the coverage sample: that one spans the whole runtime on purpose
-    (see coverage). `reference` is the case's own snapshot text, never the file on
+    (see coverage). `reference_text` is the case's own snapshot, never the file on
     disk, so a reference replaced since registration cannot move a score.
-
-    `paragraphs` is the service's paragraph grouping, passed in because it lives in
-    main: there is one notion of a paragraph and a benchmark does not invent another.
     """
     reference = pysubs2.SSAFile.from_string(reference_text)
-    covered = [(index, paragraph) for index, paragraph in enumerate(paragraphs(source))
-               if _is_covered(reference, paragraph)]
-    return [{"index": index, "cues": paragraph, "source": _cue_text(sub for _, sub in paragraph),
-             "reference": _cue_text(_overlapping(reference, paragraph))}
-            for index, paragraph in _evenly_spaced(covered, size)]
+    grouped = list(paragraphs(source))
+    candidates, first = [], 0
+    for group in chunks(grouped):
+        held = range(first, first + len(group))
+        first += len(group)
+        scored = [index for index in held if _is_covered(reference, grouped[index])]
+        if scored:
+            candidates.append((held, scored, group))
+    return [{"index": held[0],
+             "cues": [cue for paragraph in group for cue in paragraph],
+             "paragraphs": [_scored_paragraph(reference, index, grouped[index])
+                            for index in scored]}
+            for held, scored, group in _within_budget(candidates, size)]
+
+
+def _within_budget(candidates, size: int) -> list:
+    """As many evenly spaced candidate chunks as `size` stored paragraphs pays for,
+    and never fewer than one.
+
+    Chunks hold different numbers of covered paragraphs, so this grows the spread
+    one chunk at a time and keeps the last one that fits rather than solving for the
+    closest total: a budget, not an optimum. Each spread is `_evenly_spaced` over
+    all the candidates, so widening it re-spreads across the whole covered region
+    instead of walking forward from the first chunk - a run must not sample the
+    opening of a title and stop.
+    """
+    if not candidates:
+        return []
+    kept = _evenly_spaced(candidates, 1)
+    for count in range(2, len(candidates) + 1):
+        spread = _evenly_spaced(candidates, count)
+        if sum(len(scored) for _, scored, _ in spread) > size:
+            break
+        kept = spread
+    return kept
 
 
 def _overlapping(reference, paragraph):
@@ -438,10 +497,13 @@ def prompt(batch_text: str, source_lang: str, target_lang: str, previous_text: s
                          previous=previous, batch=batch_text)
 
 
-def batch_text(paragraph: dict) -> str:
-    """One paragraph as the model is given it: the `[ID] text` lines production sends,
-    with the cue ids the reply is read back by."""
-    return "\n".join(f"[{index}] {sub.text}" for index, sub in paragraph["cues"])
+def batch_text(request: dict) -> str:
+    """One request's chunk as the model is given it: the `[ID] text` lines production
+    sends, with the cue ids the reply is read back by.
+
+    A chunk holds several paragraphs, so these are the lines of all of them at once -
+    which is what makes a reply that renumbers or merges them visible at all."""
+    return "\n".join(f"[{index}] {sub.text}" for index, sub in request["cues"])
 
 
 def evaluate_reply(paragraph: dict, reply: str | None, parse) -> tuple[str, str]:
@@ -454,10 +516,16 @@ def evaluate_reply(paragraph: dict, reply: str | None, parse) -> tuple[str, str]
       - 'unusable': reply lacked one or more visible [ID] lines it was given
       - 'echoed': reply returned the source untranslated
 
+    Called once per covered paragraph of a request with that request's one reply:
+    each paragraph is classified on the cue ids it holds, so one paragraph losing a
+    line is unusable alone while its neighbours in the same reply keep their own
+    status and their own figure. Everything the reply translated that this paragraph
+    does not hold is dropped from `output` and never stored - the context lines, and
+    the other paragraphs of the chunk.
+
     Per-paragraph classification is deliberately new work rather than reusing
     TranslationOutcome: that type counts chunks across a whole file and thresholds
-    echo over every cue, so it cannot answer for one paragraph. Context lines the
-    reply also translated are dropped, never stored in output."""
+    echo over every cue, so it cannot answer for one paragraph."""
     if reply is None:
         return "", "unanswered"
     translated = parse(reply)
@@ -484,18 +552,26 @@ def _init_runs(db_file):
             id INTEGER PRIMARY KEY, created_at REAL NOT NULL, sample_size INTEGER NOT NULL,
             prompt TEXT NOT NULL, temperature REAL NOT NULL)""")
         # One row per paragraph a model was given: the material, what came back, its
-        # contract-failure classification, retries consumed, and its own chrF when it
-        # satisfied the output contract. Scores (#66), rankings (#67), and contract
-        # failure counts (#68) are read off these rows, so none need a re-run.
+        # contract-failure classification, the request whose reply it was read out of,
+        # retries consumed, and its own chrF when it satisfied the output contract.
+        # Scores (#66), rankings (#67), and contract failure counts (#68) are read off
+        # these rows, so none need a re-run.
+        #
+        # `request` is the index of the first paragraph of the chunk this row's reply
+        # answered, so several rows share one. It is what tells a figure per request
+        # from a figure per paragraph - retries are per request (ADR 0003) - and it is
+        # also how a reader tells which side of that change a stored run is on: NULL
+        # on every row written while a run sent one paragraph per request.
         conn.execute("""CREATE TABLE IF NOT EXISTS benchmark_results (
             id INTEGER PRIMARY KEY, run_id INTEGER NOT NULL, case_id INTEGER NOT NULL,
             backend TEXT NOT NULL, model TEXT NOT NULL, paragraph INTEGER NOT NULL,
             source_text TEXT NOT NULL, reference_text TEXT NOT NULL, output TEXT NOT NULL,
             chrf REAL, status TEXT NOT NULL DEFAULT 'ok', retries INTEGER NOT NULL DEFAULT 0,
-            created_at REAL NOT NULL,
+            request INTEGER, created_at REAL NOT NULL,
             UNIQUE (run_id, case_id, backend, model, paragraph))""")
         # Migrate databases created by earlier slices (#65 had no chrf; #66/#67 had no
-        # status or retries). CREATE TABLE IF NOT EXISTS leaves existing tables untouched.
+        # status or retries; everything before ADR 0003 had no request).
+        # CREATE TABLE IF NOT EXISTS leaves existing tables untouched.
         columns = {row[1] for row in conn.execute("PRAGMA table_info(benchmark_results)")}
         if "chrf" not in columns:
             conn.execute("ALTER TABLE benchmark_results ADD COLUMN chrf REAL")
@@ -503,6 +579,8 @@ def _init_runs(db_file):
             conn.execute("ALTER TABLE benchmark_results ADD COLUMN status TEXT NOT NULL DEFAULT 'ok'")
         if "retries" not in columns:
             conn.execute("ALTER TABLE benchmark_results ADD COLUMN retries INTEGER NOT NULL DEFAULT 0")
+        if "request" not in columns:
+            conn.execute("ALTER TABLE benchmark_results ADD COLUMN request INTEGER")
 
 
 def start_run(db_file, *, sample_size: int, prompt: str, temperature: float) -> int:
@@ -519,10 +597,18 @@ def start_run(db_file, *, sample_size: int, prompt: str, temperature: float) -> 
 
 
 def add_result(db_file, *, run_id, case_id, backend, model, paragraph,
-               source_text, reference_text, output, status: str = "ok", retries: int = 0) -> bool:
+               source_text, reference_text, output, status: str = "ok", retries: int = 0,
+               request: int | None = None) -> bool:
     """Store what one model said about one paragraph. Returns False without writing
     if the run has been deleted meanwhile, so deleting a run mid-job leaves no
     orphan rows behind.
+
+    The row stays per paragraph however large the request was: one reply over a
+    filled chunk writes a row for each covered paragraph it carried, each with its
+    own status and its own chrF, and all of them naming the same `request` and
+    carrying that request's `retries`. A row is then honest read on its own - it
+    says what its own answer cost - and `_summary` counts each request once
+    (ADR 0003).
 
     Written as each paragraph comes back rather than at the end, so a run cut short
     by a restart keeps every paragraph it had already finished. A paragraph answered
@@ -537,10 +623,10 @@ def add_result(db_file, *, run_id, case_id, backend, model, paragraph,
             return False
         conn.execute(
             "INSERT OR REPLACE INTO benchmark_results (run_id, case_id, backend, model, paragraph,"
-            " source_text, reference_text, output, chrf, status, retries, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " source_text, reference_text, output, chrf, status, retries, request, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (run_id, case_id, backend, model, paragraph, source_text, reference_text,
-             output, score, status, retries, time.time()))
+             output, score, status, retries, request, time.time()))
         return True
 
 
@@ -585,6 +671,25 @@ def run_exists(db_file, run_id) -> bool:
         return conn.execute("SELECT 1 FROM benchmark_runs WHERE id = ?", (run_id,)).fetchone() is not None
 
 
+def mixes_request_shapes(db_file, run_id) -> bool:
+    """Whether this run already holds a paragraph that was answered one-per-request,
+    before a request became a filled chunk (ADR 0003).
+
+    A run queues one job per case and model at once, and a restart fails only the
+    job that was running: the rest stay queued and resume on whatever code comes
+    back up. So a run begun before this change and finished after it would hold
+    `sample_size` paragraphs for its first model and every covered paragraph of a
+    handful of chunks for the others, and `_models` would rank those unequal pools
+    against each other as though they were one comparison. A job that would add the
+    second shape to such a run is failed instead of silently poisoning the run's
+    figures.
+    """
+    with _connect(db_file) as conn:
+        return conn.execute(
+            "SELECT 1 FROM benchmark_results WHERE run_id = ? AND request IS NULL LIMIT 1",
+            (run_id,)).fetchone() is not None
+
+
 def remove_run(db_file, run_id) -> bool:
     """Forget this run and every paragraph it collected. False when no such run exists."""
     with _connect(db_file) as conn:
@@ -593,6 +698,12 @@ def remove_run(db_file, run_id) -> bool:
 
 
 def _run(row) -> dict:
+    """One run as it is listed or read: what it was made with, and how many
+    paragraphs it holds.
+
+    `paragraphs` counts stored rows and is not `sample_size`. `sample_size` is the
+    ceiling a run's chunks had to fit under, and a chunk is indivisible, so a run
+    that sent one over-full chunk holds more rows than its size (ADR 0003)."""
     record = {"id": row["id"], "created_at": row["created_at"], "sample_size": row["sample_size"],
               "prompt": row["prompt"], "temperature": row["temperature"]}
     if "paragraphs" in row.keys():
@@ -602,14 +713,18 @@ def _run(row) -> dict:
 
 def _result(row) -> dict:
     """One paragraph of a run, as the operator reads it: the material, the model,
-    what that model made of it, its contract status, retries consumed, and chrF.
+    what that model made of it, its contract status, the request it was answered in,
+    retries consumed, and chrF.
 
     `chrf` is None for a contract failure (excluded from scoring) or for a
-    paragraph stored before the figures existed."""
+    paragraph stored before the figures existed. `retries` is the request's, so
+    paragraphs that shared a reply report the same number and the run's own figure
+    counts it once. `request` is None for a paragraph stored before a run sent
+    filled chunks (ADR 0003)."""
     return {"case_id": row["case_id"], "case": row["case_title"], "backend": row["backend"],
             "model": row["model"], "paragraph": row["paragraph"], "source": row["source_text"],
             "reference": row["reference_text"], "output": row["output"], "chrf": row["chrf"],
-            "status": row["status"], "retries": row["retries"]}
+            "status": row["status"], "retries": row["retries"], "request": row["request"]}
 
 
 # ================= THE FIGURES: CHRF OVER THE STORED ROWS =================
@@ -666,15 +781,39 @@ def _summary(rows) -> dict:
 
     Only rows with status == 'ok' contribute to chrF: a model with some failures
     still reports a corpus chrF over the paragraphs it did answer, and a model with
-    none reports chrf=None beside its failure counts."""
+    none reports chrf=None beside its failure counts.
+
+    `paragraphs` counts rows and is no longer a run's sample_size: a request is a
+    filled chunk and every covered paragraph in it is stored (ADR 0003)."""
     ok_rows = [row for row in rows if row["status"] == "ok"]
     return {
         "paragraphs": len(rows),
         "scored": len(ok_rows),
         "chrf": corpus_chrf(_scored(ok_rows)) if ok_rows else None,
         "contract_failures": _contract_failures(rows),
-        "retries": sum(row["retries"] for row in rows),
+        "retries": _retries(rows),
     }
+
+
+def _retries(rows) -> int:
+    """Retries consumed over these rows, counting each request once.
+
+    A retry is a round trip spent twice, and a round trip is a request - not a
+    paragraph. Every paragraph of a filled chunk carries that chunk's count so a
+    row read alone still says what its answer cost, which means summing the column
+    would multiply one retry by the paragraphs that rode along. Rows written before
+    a run sent filled chunks have request = None and were a request each, so they
+    are counted by their own paragraph (ADR 0003)."""
+    per_request = {}
+    for row in rows:
+        request = row["request"]
+        key = (row["case_id"], request if request is not None else ("paragraph", row["paragraph"]))
+        # max, not assignment: a chunk's rows carry the same count when they were
+        # written in one pass, but a run resumed under a different
+        # PARAGRAPH_TARGET_CHARS can leave one key's rows split between two
+        # attempts, and the larger count is the one that was really spent.
+        per_request[key] = max(per_request.get(key, 0), row["retries"])
+    return sum(per_request.values())
 
 
 def _model_figures(backend: str, model: str, rows) -> dict:

@@ -738,7 +738,8 @@ function renderRuns(runs) {
         const detail = el('span', { className: 'candidate-naming' });
         detail.append(el('span', { className: 'muted',
                                    textContent: `${r.paragraphs} paragraph${r.paragraphs === 1 ? '' : 's'}`
-                                              + ` · sample ${r.sample_size}/case · temperature ${r.temperature}` }),
+                                              + ` · ${r.sample_size}/case in whole chunks`
+                                              + ` · temperature ${r.temperature}` }),
                       el('button', { className: 'link', textContent: 'Read',
                                      onclick: () => openRun(r.id) }),
                       el('button', { className: 'link', textContent: 'Delete',
@@ -762,8 +763,8 @@ async function openRun(id) {
         return;
     }
     const models = body.models.map(m => m.model);
-    $('run-meta').textContent = `${body.results.length} paragraph(s) · sample of up to `
-        + `${body.sample_size} · temperature ${body.temperature} · ${models.join(', ') || 'no model answered'}`;
+    $('run-meta').textContent = `${body.results.length} paragraph(s) · ${body.sample_size}/case in whole chunks`
+        + ` · temperature ${body.temperature} · ${models.join(', ') || 'no model answered'}`;
     renderRunFigures(body.models, body.temperature);
     renderRunRows(body.results);
 }

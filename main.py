@@ -198,6 +198,14 @@ ECHO_MIN_CUES = 3      # unchanged lines needed before a partly unchanged file c
 # A paragraph longer than this (English characters) is cut at its longest
 # pause, so one request fits the model's context (llama-server -c / --parallel).
 MAX_CHUNK_CHARS = int(os.getenv("PARAGRAPH_MAX_CHARS", "4000"))
+# How full a request's chunk is filled: consecutive paragraphs are sent
+# together until the chunk holds this many English characters. Most paragraphs
+# are a line or two, so one paragraph per request left a 4000-character budget
+# carrying a couple of hundred characters and spent a whole round trip, a
+# prompt preamble and (with Gemini) one of the day's calls on it. Raise it
+# towards MAX_CHUNK_CHARS for fewer, larger requests; 0 sends one paragraph
+# per request, as before.
+CHUNK_TARGET_CHARS = int(os.getenv("PARAGRAPH_TARGET_CHARS", "2000"))
 # English cues before a paragraph sent with it as context, so its first line
 # is not translated blind. Their translations are dropped.
 CONTEXT_LINES = int(os.getenv("CONTEXT_LINES", "4"))
@@ -465,6 +473,40 @@ def _fit_chunk(cues):
     cut = max(range(1, len(cues)),
               key=lambda k: (cues[k][1].start - cues[k - 1][1].end, -abs(k - middle)))
     return _fit_chunk(cues[:cut]) + _fit_chunk(cues[cut:])
+
+
+def filled_paragraphs(paragraphs):
+    """The same grouping as fill_chunks, but with each chunk left as the list of
+    whole paragraphs it holds instead of one flat run of cues.
+
+    This is the shape a caller needs when it has something to say about the
+    paragraphs inside a chunk rather than about the chunk as a whole: a benchmark
+    run sends the chunk and scores each paragraph in it separately (ADR 0003), and
+    it cannot find the paragraph boundaries again once the cues are flat."""
+    chunks, filled = [], 0
+    for paragraph in paragraphs:
+        chars = _chunk_chars(paragraph)
+        if chunks and filled < CHUNK_TARGET_CHARS and filled + chars <= MAX_CHUNK_CHARS:
+            chunks[-1].append(paragraph)
+            filled += chars
+        else:
+            chunks.append([paragraph])
+            filled = chars
+    return chunks
+
+
+def fill_chunks(paragraphs):
+    """Group consecutive paragraphs into the chunks the requests are made of:
+    a paragraph joins the chunk before it while that chunk is still under
+    CHUNK_TARGET_CHARS and the two together fit MAX_CHUNK_CHARS.
+
+    A paragraph is never split across requests and never reordered, so a
+    conversation is still translated whole; the gain is that the short ones
+    ride along instead of each paying for a request of its own. A chunk cut
+    out of an over-long paragraph by _fit_chunk is already near the maximum,
+    so nothing is appended to it."""
+    return [[cue for paragraph in group for cue in paragraph]
+            for group in filled_paragraphs(paragraphs)]
 
 
 def context_before(subs, chunk):
@@ -1100,7 +1142,7 @@ async def translate_single_subtitle(en_sub_path: str, translator: Translator | N
         outcome.reason = f"Could not read the English subtitle {os.path.basename(en_sub_path)}"
         return outcome
 
-    chunks = get_smart_chunks(subs)
+    chunks = fill_chunks(get_smart_chunks(subs))
     total_chunks = len(chunks)
     
     # The daily limit counts Gemini calls, so it only binds when Gemini may be used.
@@ -1486,20 +1528,32 @@ async def run_sync_job(job, report) -> tuple[str, str]:
 
 async def run_benchmark_job(job, report) -> tuple[str, str]:
     """Translate this case's sample with one model and store what came back, one
-    paragraph at a time.
+    request at a time and one row per paragraph.
 
     No subtitle file is written anywhere: the output goes into the run's own rows.
     That is the whole point of a benchmark run - it cannot overwrite the reference
     it depends on, and with no file and no badge op (jobs: badge_targets) it leaves
     every badge exactly as it was.
 
-    Each paragraph is stored as it comes back rather than all of them at the end, so
-    a run cut short by a restart keeps the paragraphs it had already finished and
-    only the unfinished row is marked."""
+    A request is the filled chunk a translate job would send, and every covered
+    paragraph inside it is scored on its own cues (ADR 0003): the call budget is
+    still one per request, and what the run gains is seeing whether the model keeps
+    40-odd lines numbered and in order rather than two.
+
+    Each request's paragraphs are stored as its reply comes back rather than all of
+    them at the end, so a run cut short by a restart keeps the paragraphs it had
+    already finished and only the unfinished row is marked."""
     global _gemini_blocked_until
     params = job["params"]
     if not benchmark.run_exists(DB_FILE, params["run"]):
         return "failed", "This benchmark run has been deleted"
+    # A run queued before requests became filled chunks and resumed after it would
+    # rank its first model over sample_size paragraphs and the rest over every
+    # covered paragraph of a few chunks - unequal pools pooled into one corpus chrF
+    # (ADR 0003). Fail this job rather than add the second shape to that run.
+    if benchmark.mixes_request_shapes(DB_FILE, params["run"]):
+        return "failed", ("This run was started before a request became a filled chunk; "
+                          "start a new run to compare models")
     if job["backend"] == "gemini" and client is None:
         return "failed", f"{job['model']} needs Gemini, but GEMINI_API_KEY is not set"
     case = benchmark.case(DB_FILE, params["case"])
@@ -1511,38 +1565,56 @@ async def run_benchmark_job(job, report) -> tuple[str, str]:
         logger.warning(f"BENCHMARK {case['title']}: {e}")
         source_path = sidecar_named(case["video_path"], case["source_naming"])
         return "failed", f"Could not read {os.path.basename(source_path)}"
-    sampled = benchmark.sample(source, case["reference_text"], get_smart_chunks, params["size"])
-    if not sampled:
+    # get_smart_chunks AND filled_paragraphs: a run sends the chunk a translate job
+    # sends, and scores each covered paragraph inside it (ADR 0003). The grouping is
+    # still passed in rather than reinvented here - the paragraph and the chunk are
+    # production's, and a benchmark defines neither of its own. What stays paragraph-
+    # based is the sampled and scored unit (ADR 0002): a case's reference may cover as
+    # few as MIN_COVERAGE of its paragraphs, so an uncovered paragraph the chunk
+    # carries is translated with it and then dropped rather than scored against
+    # nothing.
+    # Named chunks rather than requests because `requests` is the HTTP library here.
+    chunks = benchmark.requests(source, case["reference_text"], get_smart_chunks,
+                                filled_paragraphs, params["size"])
+    if not chunks:
         return "failed", "No paragraph of this case has a reference cue to score against"
-    if job["backend"] == "gemini" and (get_calls_last_24h() + len(sampled)) > DAILY_LIMIT:
+    # One call per request, not per paragraph: a request carries several of them.
+    if job["backend"] == "gemini" and (get_calls_last_24h() + len(chunks)) > DAILY_LIMIT:
         _gemini_blocked_until = time.time() + GEMINI_RETRY_SECONDS
         return "queued", "Waiting for Gemini's daily limit"
-    unanswered = 0
-    for done, paragraph in enumerate(sampled, start=1):
+    unanswered = stored = 0
+    for done, chunk in enumerate(chunks, start=1):
         if job["backend"] == "gemini" and get_calls_last_24h() >= DAILY_LIMIT:
             _gemini_blocked_until = time.time() + GEMINI_RETRY_SECONDS
             return "queued", "Waiting for Gemini's daily limit"
-        reply, retries = await _benchmark_reply(job, case, source, paragraph)
-        output, status = benchmark.evaluate_reply(paragraph, reply, parse_gemini_response)
-        if status == "unanswered":
-            unanswered += 1
-        saved = benchmark.add_result(DB_FILE, run_id=params["run"], case_id=case["id"],
-                                     backend=job["backend"], model=job["model"],
-                                     paragraph=paragraph["index"], source_text=paragraph["source"],
-                                     reference_text=paragraph["reference"],
-                                     output=output, status=status, retries=retries)
-        if not saved:
-            return "failed", "This benchmark run has been deleted"
-        report(done / len(sampled))
+        reply, retries = await _benchmark_reply(job, case, source, chunk)
+        # One reply, classified again for each paragraph it was supposed to carry: a
+        # paragraph that lost a line is unusable alone, and the retries that bought
+        # this reply belong to the request, so every row of it stores the same count.
+        for paragraph in chunk["paragraphs"]:
+            output, status = benchmark.evaluate_reply(paragraph, reply, parse_gemini_response)
+            if status == "unanswered":
+                unanswered += 1
+            stored += 1
+            saved = benchmark.add_result(DB_FILE, run_id=params["run"], case_id=case["id"],
+                                         backend=job["backend"], model=job["model"],
+                                         paragraph=paragraph["index"],
+                                         source_text=paragraph["source"],
+                                         reference_text=paragraph["reference"],
+                                         output=output, status=status, retries=retries,
+                                         request=chunk["index"])
+            if not saved:
+                return "failed", "This benchmark run has been deleted"
+        report(done / len(chunks))
     # One unreachable model fails only its own rows: the remaining models in the run
     # still execute their jobs and produce a comparison.
-    if unanswered == len(sampled):
-        return "failed", f"{job['model']} did not answer any of {len(sampled)} paragraphs"
-    return "done", f"{len(sampled)} paragraphs with {job['model']}"
+    if unanswered == stored:
+        return "failed", f"{job['model']} did not answer any of {len(chunks)} requests"
+    return "done", f"{stored} paragraphs with {job['model']}"
 
 
-async def _benchmark_reply(job, case, source, paragraph) -> tuple[str | None, int]:
-    """Send one paragraph to one model and return (reply_or_None, retries_used).
+async def _benchmark_reply(job, case, source, request) -> tuple[str | None, int]:
+    """Send one request's chunk to one model and return (reply_or_None, retries_used).
 
     Every model is sent the benchmark's own prompt, Gemini included: what differs
     per backend is only how it is sent. Production cannot do this, which is why the
@@ -1553,14 +1625,14 @@ async def _benchmark_reply(job, case, source, paragraph) -> tuple[str | None, in
     TranslateGemma is the one exception, and keeps the template its chat format
     requires on its own endpoint: handed this prompt, its template could not read
     it, and it would be measured as it will never be used."""
-    batch = benchmark.batch_text(paragraph)
-    previous = context_before(source, paragraph["cues"])
+    batch = benchmark.batch_text(request)
+    previous = context_before(source, request["cues"])
     if job["backend"] == "llama-swap" and uses_translategemma_prompt(job["model"]):
         return await translate_gemma_client.translate_counted(batch, "", job["model"], case["target_lang"],
                                                               previous, case["source_lang"])
     prompt = benchmark.prompt(batch, case["source_lang"], case["target_lang"], previous)
     if job["backend"] == "gemini":
-        return await _generate_with_gemini_counted(prompt, job["model"], paragraph["index"],
+        return await _generate_with_gemini_counted(prompt, job["model"], request["index"],
                                                    temperature=TEMPERATURE)
     return await translate_gemma_client.send_prompt_counted(prompt, job["model"])
 
@@ -2258,6 +2330,9 @@ async def register_benchmark_cases(req: CaseRequest):
             continue
         source_naming, target_naming = candidate["source"]["naming"], candidate["target"]["naming"]
         try:
+            # Paragraphs, not filled chunks: coverage asks what share of the source the
+            # reference has anything to say about, and measured over chunks it reads ~1.0
+            # whatever the reference is (ADR 0002).
             read = await in_media_pool(benchmark.read_pair, item.path, source_naming, target_naming,
                                        get_smart_chunks)
         except (OSError, ValueError, pysubs2.exceptions.Pysubs2Error) as e:

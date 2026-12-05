@@ -217,7 +217,8 @@ def test_source_reference_and_output_are_read_side_by_side_per_paragraph(library
         for index, source, reference in COVERED]
 
 
-def test_every_non_translategemma_model_receives_the_same_prompt(library, llama, gemini):
+def test_every_non_translategemma_model_receives_the_same_prompt(
+        library, llama, gemini, one_request_per_paragraph):
     """Criterion 3: a gap between two models' figures has to be the models.
 
     Production cannot give them one prompt. It builds Gemini's inline in the
@@ -238,7 +239,8 @@ def test_every_non_translategemma_model_receives_the_same_prompt(library, llama,
         ("qwen3-14b", 0), ("qwen3-14b", 3), ("gemini-2.5-flash-lite", 0), ("gemini-2.5-flash-lite", 3)}
 
 
-def test_a_translategemma_model_gets_its_own_template_on_its_own_endpoint(library, llama):
+def test_a_translategemma_model_gets_its_own_template_on_its_own_endpoint(
+        library, llama, one_request_per_paragraph):
     """Criterion 4: TranslateGemma is measured as it will actually be used.
 
     Its chat template reads fields outside the OpenAI format, so it is written out
@@ -296,7 +298,7 @@ def paragraphs_of(lib, run_id) -> list[int]:
     return [r["paragraph"] for r in results_of(lib, run_id)]
 
 
-def test_the_same_case_and_sample_size_pick_the_same_paragraphs(library):
+def test_the_same_case_and_sample_size_pick_the_same_paragraphs(library, one_request_per_paragraph):
     """Criterion 6: re-running a comparison must change the models and nothing else.
 
     The four covered paragraphs are 0, 1, 2 and 3, so a sample of two is the first
@@ -333,7 +335,7 @@ def test_no_sampled_paragraph_falls_outside_the_region_the_reference_covers(libr
     assert [row["source"] for row in rows] == [source for _, source, _ in COVERED]
 
 
-def test_the_sample_size_defaults_to_thirty_and_is_set_per_run(library):
+def test_the_sample_size_defaults_to_thirty_and_is_set_per_run(library, one_request_per_paragraph):
     """The default sample is 30 paragraphs; a case that holds fewer covered
     paragraphs gives all of them, and a run can ask for fewer."""
     case = a_case(library)
@@ -349,7 +351,8 @@ def test_the_sample_size_defaults_to_thirty_and_is_set_per_run(library):
     assert len(results_of(library, small)) == 2
 
 
-def test_the_run_appears_in_the_jobs_panel_with_progress(library, monkeypatch):
+def test_the_run_appears_in_the_jobs_panel_with_progress(
+        library, monkeypatch, one_request_per_paragraph):
     """Criterion 8: a comparison is watched from the jobs panel, not from the logs.
 
     A benchmark row is a job like any other - it is queued behind whatever the queue
@@ -392,7 +395,8 @@ def test_a_run_leaves_the_media_folder_and_every_badge_exactly_as_they_were(libr
     assert len(results_of(library, run)) == 4, "the run did happen"
 
 
-def test_a_run_interrupted_by_a_restart_keeps_what_it_finished_and_marks_the_rest(library):
+def test_a_run_interrupted_by_a_restart_keeps_what_it_finished_and_marks_the_rest(
+        library, one_request_per_paragraph):
     """Criterion 10: a long comparison is not thrown away by a restart.
 
     Each paragraph is stored as it comes back, so the model that finished is still
@@ -414,8 +418,8 @@ def test_a_run_interrupted_by_a_restart_keeps_what_it_finished_and_marks_the_res
     assert {r["model"] for r in results_of(library, run)} == {"qwen3-14b"}
 
 
-def test_a_run_including_gemini_waits_for_the_daily_limit_instead_of_failing(library, gemini,
-                                                                            monkeypatch):
+def test_a_run_including_gemini_waits_for_the_daily_limit_instead_of_failing(
+        library, gemini, monkeypatch, one_request_per_paragraph):
     """Criterion 11: a comparison that includes Gemini completes later rather than
     being discarded.
 
@@ -436,7 +440,8 @@ def test_a_run_including_gemini_waits_for_the_daily_limit_instead_of_failing(lib
     assert {r["backend"] for r in results_of(library, run)} == {"llama-swap"}
 
 
-def test_a_run_records_the_prompt_and_the_temperature_it_used(library, llama, gemini):
+def test_a_run_records_the_prompt_and_the_temperature_it_used(
+        library, llama, gemini, one_request_per_paragraph):
     """The figures come from sampled output, so what the run was made with is stored
     with it: near-identical scores at this temperature are not a ranking, and a run
     from last month is only comparable against today's if both prompts are known.
@@ -489,7 +494,8 @@ def test_a_run_with_a_gemini_model_is_refused_while_gemini_is_not_configured(lib
     assert library.client.get("/jobs").json()["jobs"] == []
 
 
-def test_a_case_removed_after_its_run_was_queued_fails_only_its_own_row(library):
+def test_a_case_removed_after_its_run_was_queued_fails_only_its_own_row(
+        library, one_request_per_paragraph):
     """A case can be removed while its run is still waiting in the queue. The row
     says so and the rest of the run goes on: one missing case must not cost the
     others."""
@@ -541,7 +547,8 @@ Why are you here?
     assert results_of(library, run) == []
 
 
-def test_a_run_reads_the_source_subtitle_in_the_media_pool(media_stall, library, monkeypatch):
+def test_a_run_reads_the_source_subtitle_in_the_media_pool(
+        media_stall, library, monkeypatch, one_request_per_paragraph):
     """A run opens one file: the case's source subtitle, because only the reference
     was snapshotted.
 
@@ -577,7 +584,8 @@ def test_a_run_reads_the_source_subtitle_in_the_media_pool(media_stall, library,
         (0, "zh-TW: Why are you here?")]
 
 
-def test_a_sampled_paragraph_is_sent_with_the_lines_before_it_as_context(library, llama):
+def test_a_sampled_paragraph_is_sent_with_the_lines_before_it_as_context(
+        library, llama, one_request_per_paragraph):
     """Context lines (GLOSSARY) matter more here than in a translate job: a run's
     paragraphs are scattered across the title, so without the cues just before one
     its first line is translated blind.
@@ -597,3 +605,159 @@ def test_a_sampled_paragraph_is_sent_with_the_lines_before_it_as_context(library
     assert second.index("PREVIOUS LINES (context only") < second.index("INPUT:\n")
     assert [r["output"] for r in results_of(library, run)] == [
         "zh-TW: Why are you here?", "zh-TW: I always do."]
+
+
+# ================= THE REQUEST: A FILLED CHUNK, SCORED PER PARAGRAPH =================
+# A translate job fills each request's chunk with consecutive whole paragraphs up to
+# PARAGRAPH_TARGET_CHARS (GLOSSARY: Chunk). A run sends that same chunk and scores
+# every covered paragraph inside it on its own cues (ADR 0003), so a run measures
+# whether a model holds the `[ID]` contract across a request the size a job sends.
+# SOURCE_SRT is 140-odd characters all told, so its six paragraphs fill one chunk -
+# which is why the tests above about one paragraph per request take the
+# one_request_per_paragraph fixture, and these do not.
+
+
+def inputs_of(llama) -> list[str]:
+    """The INPUT block of each request a run sent, as the model was given it: one
+    entry per request, so the length is how many round trips the run spent."""
+    return [request_text(r["json"]).split("INPUT:\n", 1)[1].strip() for r in llama.requests]
+
+
+def test_a_run_sends_the_filled_chunk_a_translate_job_would_send(library, llama):
+    """A run's request is a job's request. Every paragraph of this source rides in
+    one chunk, exactly as `fill_chunks` would assemble it for a translate job, so
+    the model is asked to keep seven lines numbered and in order in one reply
+    instead of one or two.
+
+    That is the whole point: the `unusable` and `echoed` categories are
+    length-sensitive, and a run that asked for 140 characters at a time could never
+    show a model dropping a line across 2000 (ADR 0002's open consequence)."""
+    case = a_case(library)
+
+    run = start_run(library, [case])
+    run_all()
+
+    assert inputs_of(llama) == [
+        "[0] Why are you here?\n[1] I came to listen.\n[2] And I am listening.\n"
+        "[3] Then listen well.\n[4] I always do.\n[5] The ship is leaving.\n[6] Then we run."]
+    assert [(r["paragraph"], r["output"]) for r in results_of(library, run)] == [
+        (0, "zh-TW: Why are you here?"),
+        (1, "zh-TW: I came to listen.\nzh-TW: And I am listening."),
+        (2, "zh-TW: Then listen well."),
+        (3, "zh-TW: I always do."),
+    ]
+
+
+def test_an_uncovered_paragraph_a_request_carries_is_sent_but_never_stored(library, llama):
+    """The chunk is job-shaped, so it carries whatever paragraphs come next in the
+    source - including the two this case's reference stops short of. Those are
+    translated along with the rest and then dropped: a paragraph with no reference
+    cue cannot be scored against anything, and ADR 0002 keeps it out of the chrF
+    pair rather than scoring it against nothing.
+
+    So the request grows to a job's size while the stored rows stay exactly the
+    paragraphs that have reference cover."""
+    case = a_case(library)
+
+    run = start_run(library, [case])
+    run_all()
+
+    sent, = inputs_of(llama)
+    assert "[5] The ship is leaving." in sent and "[6] Then we run." in sent
+    assert paragraphs_of(library, run) == [0, 1, 2, 3], "the two uncovered paragraphs are not rows"
+    assert [r["source"] for r in results_of(library, run)] == [source for _, source, _ in COVERED]
+
+
+def test_geminis_daily_limit_counts_a_runs_requests_not_the_paragraphs_it_scores(
+        library, gemini, monkeypatch):
+    """The daily limit counts calls, and a run spends one call per request rather than
+    one per scored paragraph. One call is left here and this run needs exactly one, so
+    it runs; counting the four paragraphs it goes on to store would hold it back for a
+    limit it never reaches.
+
+    LIMIT_HEADROOM is the job queue's own separate gate - it starts no Gemini job at
+    all while fewer than that many calls remain - and it is lowered here so the run's
+    own check is the only thing deciding."""
+    monkeypatch.setattr(main, "LIMIT_HEADROOM", 0)
+    monkeypatch.setattr(main, "get_calls_last_24h", lambda: main.DAILY_LIMIT - 1)
+    case = a_case(library)
+
+    run = start_run(library, [case], models=[GEMINI])
+    run_all()
+
+    assert [(j["model"], j["status"]) for j in library.client.get("/jobs").json()["jobs"]] == [
+        ("gemini-2.5-flash-lite", "done")]
+    assert len(gemini.prompts) == 1, "one request, not one per paragraph"
+    assert paragraphs_of(library, run) == [0, 1, 2, 3]
+
+
+# `size` is a ceiling on the paragraphs a run stores, not on the requests it sends. A
+# chunk is indivisible, so a run fits whole chunks under that ceiling and spreads them
+# across the covered region (ADR 0003). These two tests use a source built to a known
+# chunk shape, because SOURCE_SRT is one chunk whatever the budget.
+
+def long_pair(paragraphs: int = 24, chars: int = 250) -> tuple[str, str]:
+    """A source of `paragraphs` one-cue paragraphs of `chars` characters each, and a
+    reference covering every one of them.
+
+    At the default PARAGRAPH_TARGET_CHARS of 2000 a chunk fills after eight of these
+    paragraphs, so 24 of them are exactly three chunks of eight - the shape both tests
+    below count on. Every gap is over PARAGRAPH_GAP_MS, so a cue is a paragraph here.
+    """
+    def stamp(ms: int) -> str:
+        return f"00:{ms // 60000:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+    def srt(offset: int, text) -> str:
+        return "".join(
+            f"{i + 1}\n"
+            f"{stamp(i * 10000 + offset)} --> {stamp(i * 10000 + offset + 2000)}\n"
+            f"{text(i)}\n\n"
+            for i in range(paragraphs))
+    return (srt(0, lambda i: f"Line {i} " + "a" * (chars - len(f"Line {i} "))),
+            srt(100, lambda i: f"參考 {i}"))
+
+
+def requests_of(lib, run_id) -> list[int]:
+    """The request each stored paragraph was answered in, in reading order: one value
+    per row, and the same value for every paragraph that shared a reply."""
+    return [r["request"] for r in results_of(lib, run_id)]
+
+
+def test_a_run_fits_whole_chunks_under_its_paragraph_budget(library, llama):
+    """`size` bounds the paragraphs a run stores, as it always did. This source is three
+    chunks of eight covered paragraphs; a budget of 20 pays for two of them and not for
+    the third, so the run stores 16 rows and spends two requests rather than 20.
+
+    The two it sends are the first and the last, not the first two: the spread is taken
+    across the whole covered region every time it widens, because a run that sampled the
+    opening of a title and stopped would say nothing about the rest of it."""
+    source, reference = long_pair()
+    case = a_case(library, source=source, reference=reference)
+
+    run = start_run(library, [case], size=20)
+    run_all()
+
+    assert len(llama.requests) == 2, "two chunks, not twenty paragraphs"
+    assert paragraphs_of(library, run) == list(range(0, 8)) + list(range(16, 24))
+    assert requests_of(library, run) == [0] * 8 + [16] * 8
+    assert len(results_of(library, run)) <= 20, "the budget is a ceiling"
+
+
+def test_a_single_chunk_larger_than_the_budget_is_still_sent_whole(library, llama):
+    """A chunk cannot be split, so the budget has a floor of one request: a run that
+    could not afford even its first chunk would otherwise store nothing and report that
+    the case has no reference cover, which is false.
+
+    So a budget below one chunk's worth buys exactly one chunk, and the run stores more
+    paragraphs than its size. That is the one case where a run's `paragraphs` count
+    exceeds its `sample_size`."""
+    source, reference = long_pair()
+    case = a_case(library, source=source, reference=reference)
+
+    run = start_run(library, [case], size=5)
+    run_all()
+
+    assert len(llama.requests) == 1
+    assert paragraphs_of(library, run) == list(range(0, 8)), "eight stored against a budget of five"
+    assert [(j["status"], j["message"]) for j in library.client.get("/jobs").json()["jobs"]] == [
+        ("done", "8 paragraphs with qwen3-14b")]

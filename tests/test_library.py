@@ -769,7 +769,7 @@ def test_a_failed_refresh_is_logged_and_shown(library):
     assert any("refresh failed" in r.getMessage() for r in records)
 
 
-def test_a_partly_failed_translation_fails_and_writes_nothing(library, llama, monkeypatch):
+def test_a_partly_failed_translation_fails_and_writes_nothing(library, llama, monkeypatch, one_request_per_paragraph):
     original = llama.post
     calls = {"n": 0}
 
@@ -852,7 +852,7 @@ def test_an_unreachable_server_while_queueing_is_a_502(library):
     assert response.status_code == 502
 
 
-def test_progress_is_reported_while_translating(library, monkeypatch):
+def test_progress_is_reported_while_translating(library, monkeypatch, one_request_per_paragraph):
     seen = []
     real_update = jobs.update
     monkeypatch.setattr(main.jobs, "update", lambda db, jid, **f: (seen.append(f.get("progress")), real_update(db, jid, **f)))
@@ -866,8 +866,12 @@ def test_progress_is_reported_while_translating(library, monkeypatch):
 
 
 def over_the_limit(monkeypatch):
-    """Enough headroom for the worker to start a Gemini job, too little for the file."""
+    """Enough headroom for the worker to start a Gemini job, too little for the file.
+
+    The paragraphs are left one per request (CHUNK_TARGET_CHARS = 0): filling
+    would send these one-cue paragraphs as a single chunk, well under the limit."""
     monkeypatch.setattr(main, "get_calls_last_24h", lambda: main.DAILY_LIMIT - 101)
+    monkeypatch.setattr(main, "CHUNK_TARGET_CHARS", 0)
     monkeypatch.setattr(main, "get_smart_chunks", lambda subs: [[(i, s)] for i, s in enumerate(subs)] * 60)
 
 
@@ -942,7 +946,7 @@ def test_replies_without_any_usable_line_are_reported_as_unusable(library, llama
     assert not (library.movie / "Arrival.zh-TW.srt").exists()
 
 
-def test_a_chunk_whose_reply_has_no_usable_line_fails_the_job(library, llama, monkeypatch):
+def test_a_chunk_whose_reply_has_no_usable_line_fails_the_job(library, llama, monkeypatch, one_request_per_paragraph):
     import translate_gemma
     original = llama.post
 
@@ -1026,7 +1030,7 @@ def test_a_reply_numbered_from_one_fails_the_job(library, llama, monkeypatch):
     assert not (library.movie / "Arrival.zh-TW.srt").exists()
 
 
-def test_a_reply_with_ids_from_outside_the_chunk_never_overwrites_other_lines(media, llama, monkeypatch):
+def test_a_reply_with_ids_from_outside_the_chunk_never_overwrites_other_lines(media, llama, monkeypatch, one_request_per_paragraph):
     # Two chunks (a gap over 2 s): chunk 1's reply, applied last, also claims chunk 0's line.
     reply_with(monkeypatch, llama, lambda text: text + "\n[0] hijacked" if "[1]" in text else text)
     two_chunks = SAMPLE_SRT.replace("00:00:03,000 --> 00:00:04,000", "00:00:30,000 --> 00:00:31,000")
@@ -1069,7 +1073,7 @@ def test_the_model_list_does_not_wait_for_media_server_lookups(library, monkeypa
     assert library.client.get("/models").json()["local"][0]["id"] == "m"
 
 
-def test_a_mostly_unanswered_job_names_the_model(library, llama, monkeypatch):
+def test_a_mostly_unanswered_job_names_the_model(library, llama, monkeypatch, one_request_per_paragraph):
     import translate_gemma
     original = llama.post
 
@@ -1141,7 +1145,7 @@ def test_a_reply_that_leaves_out_empty_cues_still_translates(library, llama, mon
         ["zh-TW: Alpha", "", "zh-TW: Bravo"]
 
 
-def test_unanswered_and_unusable_chunks_are_both_reported(library, llama, monkeypatch):
+def test_unanswered_and_unusable_chunks_are_both_reported(library, llama, monkeypatch, one_request_per_paragraph):
     import translate_gemma
     original = llama.post
     three = "".join(f"{i + 1}\n00:{i:02d}:00,000 --> 00:{i:02d}:01,000\nLine {i}\n\n" for i in range(3))
@@ -1197,7 +1201,7 @@ def test_a_model_that_echoes_the_english_fails_the_job(library, llama, monkeypat
     assert (library.movie / "Arrival.zh-TW.srt").read_text() == "good translation"
 
 
-def test_an_unanswered_chunk_of_empty_cues_never_gives_a_negative_count(library, llama, monkeypatch):
+def test_an_unanswered_chunk_of_empty_cues_never_gives_a_negative_count(library, llama, monkeypatch, one_request_per_paragraph):
     import translate_gemma
     original = llama.post
     blank_then_line = "1\n00:00:01,000 --> 00:00:02,000\n\n\n2\n00:00:30,000 --> 00:00:31,000\nHello\n"
@@ -1267,7 +1271,7 @@ def test_a_file_with_no_visible_text_is_not_reported_as_echoed(library):
     assert "unchanged" not in library.client.get("/jobs").json()["jobs"][0]["message"]
 
 
-def test_a_model_that_echoes_most_of_the_file_fails_the_job(library, llama, monkeypatch):
+def test_a_model_that_echoes_most_of_the_file_fails_the_job(library, llama, monkeypatch, one_request_per_paragraph):
     many = "".join(f"{i + 1}\n00:{i:02d}:00,000 --> 00:{i:02d}:01,000\nLine {i}\n\n" for i in range(20))
     (library.movie / "Arrival.en.srt").write_text(many)
     reply_with(monkeypatch, llama, lambda text: text if "Line 0" in text else text.replace("zh-TW: ", ""))
@@ -1279,7 +1283,7 @@ def test_a_model_that_echoes_most_of_the_file_fails_the_job(library, llama, monk
     assert not (library.movie / "Arrival.zh-TW.srt").exists()
 
 
-def test_a_file_with_a_small_majority_echoed_still_fails(library, llama, monkeypatch):
+def test_a_file_with_a_small_majority_echoed_still_fails(library, llama, monkeypatch, one_request_per_paragraph):
     many = "".join(f"{i + 1}\n00:{i:02d}:00,000 --> 00:{i:02d}:01,000\nLine {i}\n\n" for i in range(20))
     (library.movie / "Arrival.en.srt").write_text(many)
     keep = {f"Line {i}" for i in range(9)}          # 9 translated, 11 echoed
@@ -1302,7 +1306,7 @@ def test_a_short_mostly_music_file_translates(library, llama, monkeypatch):
     assert library.client.get("/jobs").json()["jobs"][0]["status"] == "done"
 
 
-def test_failed_chunks_are_reported_ahead_of_an_echo(library, llama, monkeypatch):
+def test_failed_chunks_are_reported_ahead_of_an_echo(library, llama, monkeypatch, one_request_per_paragraph):
     many = "".join(f"{i + 1}\n00:{i:02d}:00,000 --> 00:{i:02d}:01,000\nLine {i}\n\n" for i in range(6))
     (library.movie / "Arrival.en.srt").write_text(many)
     reply_with(monkeypatch, llama,
@@ -1314,7 +1318,7 @@ def test_failed_chunks_are_reported_ahead_of_an_echo(library, llama, monkeypatch
     assert "1 of 6 chunks came back" in message
 
 
-def test_a_file_with_exactly_half_unchanged_translates(library, llama, monkeypatch):
+def test_a_file_with_exactly_half_unchanged_translates(library, llama, monkeypatch, one_request_per_paragraph):
     many = "".join(f"{i + 1}\n00:{i:02d}:00,000 --> 00:{i:02d}:01,000\nLine {i}\n\n" for i in range(6))
     (library.movie / "Arrival.en.srt").write_text(many)
     reply_with(monkeypatch, llama,

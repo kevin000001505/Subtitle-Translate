@@ -364,13 +364,70 @@ def test_a_long_conversation_with_no_pause_is_one_request(media, llama):
     assert len(lines(media / "Movie.zh-TW.srt")) == 100
 
 
-def test_a_pause_between_paragraphs_starts_a_new_request(media, llama):
+def test_a_pause_between_paragraphs_starts_a_new_request(media, llama, one_request_per_paragraph):
     (media / "Movie.en.srt").write_text(srt((1, 2, "Hi."), (2.5, 3.5, "Hey."), (10, 11, "Later.")))
 
     translate(media)
 
     assert [conftest.chunk_lines(r["json"]).split() for r in llama.requests] == [
         ["[0]", "Hi.", "[1]", "Hey."], ["[2]", "Later."]]
+
+
+def test_short_paragraphs_travel_together_in_one_request(media, llama):
+    """A chunk is filled to CHUNK_TARGET_CHARS, so the paragraphs of a whole
+    scene go in one request instead of one each: a pause still ends a
+    paragraph, but a paragraph of a few words no longer buys a round trip of
+    its own. These three lines are 20 characters, far under the target."""
+    (media / "Movie.en.srt").write_text(srt((1, 2, "Hi."), (2.5, 3.5, "Hey."), (10, 11, "Later.")))
+
+    translate(media)
+
+    assert [conftest.chunk_lines(r["json"]).split() for r in llama.requests] == [
+        ["[0]", "Hi.", "[1]", "Hey.", "[2]", "Later."]]
+    assert [t for _, _, t in lines(media / "Movie.zh-TW.srt")] == [
+        "zh-TW: Hi.", "zh-TW: Hey.", "zh-TW: Later."]
+
+
+def test_filling_stops_at_the_target_and_the_next_paragraph_starts_a_request(media, llama, monkeypatch):
+    # Seven characters a cue ("Line 0" and a newline), so the third cue takes
+    # the chunk past a target of 20 and the fourth starts the next request.
+    monkeypatch.setattr(main, "CHUNK_TARGET_CHARS", 20)
+    monkeypatch.setattr(main, "CONTEXT_LINES", 0)
+    (media / "Movie.en.srt").write_text(srt(*[(i * 10, i * 10 + 2, f"Line {i}") for i in range(6)]))
+
+    translate(media)
+
+    assert [conftest.chunk_lines(r["json"]).strip() for r in llama.requests] == [
+        "[0] Line 0\n[1] Line 1\n[2] Line 2", "[3] Line 3\n[4] Line 4\n[5] Line 5"]
+
+
+def test_a_paragraph_is_never_split_by_the_filling(media, llama, monkeypatch):
+    """Filling only ever adds whole paragraphs: an exchange that is already
+    past the target is still sent in one piece (only MAX_CHUNK_CHARS cuts a
+    paragraph), and the paragraph after it waits for the next request."""
+    monkeypatch.setattr(main, "CHUNK_TARGET_CHARS", 10)
+    monkeypatch.setattr(main, "CONTEXT_LINES", 0)
+    (media / "Movie.en.srt").write_text(srt((1, 2, "Line 0"), (2.5, 3.5, "Line 1"),
+                                            (4, 5, "Line 2"), (30, 31, "Line 3")))
+
+    translate(media)
+
+    assert [conftest.chunk_lines(r["json"]).strip() for r in llama.requests] == [
+        "[0] Line 0\n[1] Line 1\n[2] Line 2", "[3] Line 3"]
+
+
+def test_filling_never_takes_a_chunk_over_the_maximum(media, llama, monkeypatch):
+    # A target over the maximum must not win: four cues of seven characters fit
+    # 30, a fifth would not.
+    monkeypatch.setattr(main, "CHUNK_TARGET_CHARS", 4000)
+    monkeypatch.setattr(main, "MAX_CHUNK_CHARS", 30)
+    monkeypatch.setattr(main, "CONTEXT_LINES", 0)
+    (media / "Movie.en.srt").write_text(srt(*[(i * 10, i * 10 + 2, f"Line {i}") for i in range(5)]))
+
+    translate(media)
+
+    assert [conftest.chunk_lines(r["json"]).strip() for r in llama.requests] == [
+        "[0] Line 0\n[1] Line 1\n[2] Line 2\n[3] Line 3", "[4] Line 4"]
 
 
 def test_a_paragraph_too_long_for_one_request_is_cut_at_its_longest_pause(media, llama, monkeypatch):
@@ -386,7 +443,7 @@ def test_a_paragraph_too_long_for_one_request_is_cut_at_its_longest_pause(media,
         "[0] Line zero\n[1] Line one", "[2] Line two\n[3] Line three"]
 
 
-def test_translategemma_gets_the_english_lines_before_the_paragraph(media, llama):
+def test_translategemma_gets_the_english_lines_before_the_paragraph(media, llama, one_request_per_paragraph):
     (media / "Movie.en.srt").write_text(srt((1, 2, "Where is he?"), (2.5, 3.5, "Upstairs."),
                                             (10, 11, "Him?")))
 
@@ -399,7 +456,7 @@ def test_translategemma_gets_the_english_lines_before_the_paragraph(media, llama
         "zh-TW: Where is he?", "zh-TW: Upstairs.", "zh-TW: Him?"]
 
 
-def test_only_the_last_few_lines_with_text_are_sent_as_context(media, llama, monkeypatch):
+def test_only_the_last_few_lines_with_text_are_sent_as_context(media, llama, monkeypatch, one_request_per_paragraph):
     monkeypatch.setattr(main, "CONTEXT_LINES", 2)
     (media / "Movie.en.srt").write_text(srt((1, 2, "One."), (2.5, 3.5, "Two."), (4, 5, "Three."),
                                             (5.5, 6, "<i></i>"), (20, 21, "Four.")))
@@ -409,7 +466,7 @@ def test_only_the_last_few_lines_with_text_are_sent_as_context(media, llama, mon
     assert ":\n\n\n[1] Two.\n[2] Three.\n\n[4] Four.<end_of_turn>" in llama.requests[1]["json"]["prompt"]
 
 
-def test_a_chat_model_gets_the_previous_lines_as_context_only(media, llama):
+def test_a_chat_model_gets_the_previous_lines_as_context_only(media, llama, one_request_per_paragraph):
     (media / "Movie.en.srt").write_text(srt((1, 2, "Where is he?"), (10, 11, "Him?")))
 
     run_process_movie(media, translator=main.Translator("llama-swap", "qwen3-14b"))
@@ -418,7 +475,7 @@ def test_a_chat_model_gets_the_previous_lines_as_context_only(media, llama):
     assert user == "PREVIOUS LINES (context only, do not translate):\n[0] Where is he?\n\nINPUT:\n[1] Him?"
 
 
-def test_gemini_gets_the_previous_lines_as_context_only(media, gemini):
+def test_gemini_gets_the_previous_lines_as_context_only(media, gemini, one_request_per_paragraph):
     (media / "Movie.en.srt").write_text(srt((1, 2, "Where is he?"), (10, 11, "Him?")))
 
     run_process_movie(media, translator=main.Translator("gemini", "gemini-2.5-flash-lite"))
