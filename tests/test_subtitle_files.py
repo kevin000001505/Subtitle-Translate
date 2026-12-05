@@ -1,13 +1,13 @@
 import pytest
 
-from subtitle_files import (NAMING_UNRECOGNISED, canonical_lang, is_source_subtitle,
-                            output_subtitle_path, partial_subtitle_path, sidecar_reading,
+from subtitle_files import (NAMING_UNRECOGNISED, ai_subtitle_path, canonical_lang, done_subtitle_paths,
+                            is_source_subtitle, output_subtitle_path, partial_subtitle_path, sidecar_reading,
                             sidecar_subtitle_path)
 
 
 @pytest.mark.parametrize("lang", ["zh-TW", "ja"])
-def test_the_translation_of_an_english_srt_sits_next_to_the_video(lang):
-    assert output_subtitle_path("/media/M/Movie.en.srt", lang) == f"/media/M/Movie.{lang}.srt"
+def test_the_translation_of_an_english_srt_sits_next_to_the_video_with_the_ai_mark(lang):
+    assert output_subtitle_path("/media/M/Movie.en.srt", lang) == f"/media/M/Movie.(AI).{lang}.srt"
 
 
 @pytest.mark.parametrize("lang", ["zh-TW", "ja"])
@@ -24,6 +24,18 @@ def test_a_videos_subtitle_is_named_after_the_video(lang):
     assert sidecar_subtitle_path("/media/S/S01E01.mkv", lang) == f"/media/S/S01E01.{lang}.srt"
 
 
+@pytest.mark.parametrize("lang", ["zh-TW", "ja"])
+def test_a_videos_ai_translation_is_named_after_the_video_with_the_mark_as_its_own_part(lang):
+    """Jellyfin lists a sidecar only when a dot follows the video's name, and shows a part it does
+    not read as a language as the subtitle's title: "(AI) - Chinese (Traditional)"."""
+    assert ai_subtitle_path("/media/S/S01E01.mkv", lang) == f"/media/S/S01E01.(AI).{lang}.srt"
+
+
+def test_either_the_ai_translation_or_a_plain_sidecar_makes_a_video_done():
+    assert done_subtitle_paths("/media/M/Movie.mkv", "zh-TW") == (
+        "/media/M/Movie.(AI).zh-TW.srt", "/media/M/Movie.zh-TW.srt")
+
+
 @pytest.mark.parametrize("code, canonical", [
     ("zh-tw", "zh-TW"),
     ("ZH-HANT-tw", "zh-Hant-TW"),
@@ -36,8 +48,8 @@ def test_language_codes_get_bcp47_casing(code, canonical):
     assert canonical_lang(code) == canonical
 
 
-def test_an_upper_case_EN_source_gets_the_plain_target_name():
-    assert output_subtitle_path("/media/M/Movie.EN.srt", "ja") == "/media/M/Movie.ja.srt"
+def test_an_upper_case_EN_source_gets_the_same_ai_name():
+    assert output_subtitle_path("/media/M/Movie.EN.srt", "ja") == "/media/M/Movie.(AI).ja.srt"
 
 
 def test_an_extraction_writes_to_a_partial_next_to_the_english_source():
@@ -52,6 +64,7 @@ def test_a_partial_is_not_a_source_subtitle(path):
 
 
 @pytest.mark.parametrize("source, naming, langs, marker, ai", [
+    ("/media/M/Movie.en.srt", ".(AI).ja.srt", ("ja",), None, True),     # the usual case
     ("/media/M/Movie.srt", None, ("ja",), None, True),                 # named no language
     ("/media/M/Movie.cht.srt", ".cht(AI).ja.srt", ("ja",), "cht", True),   # the mark hangs off the source
     ("/media/M/Movie.ass", ".ass.ja.srt", ("ja",), "ass", True),           # held in another format

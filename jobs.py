@@ -8,13 +8,14 @@ Shift timing is marked failed there too: no runner takes it.
 import json
 import sqlite3
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 ACTIVE = ("queued", "running")
 _ACTIVE_SQL = f"status IN {ACTIVE}"
 _TRANSLATED_STATUSES = ("done", "skipped")
-# The ops whose finished job produced this language's sidecar: a translate job wrote it, and a
-# convert job wrote the same file out of a Chinese subtitle already beside the video. A sync job
+# The ops whose finished job produced this language's sidecar: a translate job wrote the
+# `(AI).<lang>.srt`, and a convert job wrote the plain `<lang>.srt` out of a Chinese subtitle
+# already beside the video. A sync job
 # changed a subtitle that was already there, so it produced none.
 _SIDECAR_WRITING_OPS = ("translate", "convert")
 # The ops a badge reads: the ones that write or rewrite the sidecar a badge answers
@@ -32,9 +33,13 @@ class BadgeTargets:
     translated - a job that produced this language's sidecar finished for it, which
     a translate job and a convert job both do: the badge answers done, before the
     media server has rescanned the item. A badge takes this one
-    value, so the two sets cannot be swapped or reach the rule apart."""
+    value, so the two sets cannot be swapped or reach the rule apart.
+    ai_written - the part of translated a translate job finished for: the sidecar it wrote, or
+    found, is this service's own `(AI).<lang>.srt` rather than the plain `<lang>.srt` a convert
+    job writes (ADR 0005)."""
     active: set[tuple[str, str]]
     translated: set[tuple[str, str]]
+    ai_written: set[tuple[str, str]] = field(default_factory=set)
 
 _COLUMNS = ("id", "op", "server", "item_id", "title", "video_path", "target_lang",
             "backend", "model", "overwrite", "params", "status", "progress",
@@ -162,14 +167,16 @@ def badge_targets(db_file) -> BadgeTargets:
     any other op leaves every badge as it was."""
     with _connect(db_file) as conn:
         rows = conn.execute("SELECT video_path, target_lang, op, status FROM jobs").fetchall()
-    active, translated = set(), set()
+    active, translated, ai_written = set(), set(), set()
     for r in rows:
         pair = (r["video_path"], r["target_lang"])
         if r["op"] in _BADGE_OPS and r["status"] in ACTIVE:
             active.add(pair)
         elif r["op"] in _SIDECAR_WRITING_OPS and r["status"] in _TRANSLATED_STATUSES:
             translated.add(pair)
-    return BadgeTargets(active, translated)
+            if r["op"] == "translate":
+                ai_written.add(pair)
+    return BadgeTargets(active, translated, ai_written)
 
 
 def clear_finished(db_file):

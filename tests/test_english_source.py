@@ -14,15 +14,15 @@ def test_a_job_extracts_the_english_from_the_video_when_there_is_no_en_srt(libra
     queue(library, items=[{"kind": "movie", "id": "m1"}])
     run_all()
 
-    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt (English: extracted from the video)")
-    assert folder_view(library.movie) == ["Arrival.en.srt", "Arrival.mkv", "Arrival.zh-TW.srt"]
+    assert job_view(library) == ("done", "Wrote Arrival.(AI).zh-TW.srt (English: extracted from the video)")
+    assert folder_view(library.movie) == ["Arrival.(AI).zh-TW.srt", "Arrival.en.srt", "Arrival.mkv"]
 
 
 def test_a_job_with_an_existing_en_srt_says_it_used_it(library):
     queue(library, items=[{"kind": "movie", "id": "m1"}])
     run_all()
 
-    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt (English: existing .en.srt)")
+    assert job_view(library) == ("done", "Wrote Arrival.(AI).zh-TW.srt (English: existing .en.srt)")
 
 
 def test_a_video_with_no_subtitle_track_fails_and_leaves_no_en_srt(library, make_mkv):
@@ -43,5 +43,5 @@ def test_a_partial_left_by_a_killed_extraction_is_gone_after_the_next_job(librar
     queue(library, items=[{"kind": "movie", "id": "m1"}])
     run_all()
 
-    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt (English: extracted from the video)")
-    assert folder_view(library.movie) == ["Arrival.en.srt", "Arrival.mkv", "Arrival.zh-TW.srt"]
+    assert job_view(library) == ("done", "Wrote Arrival.(AI).zh-TW.srt (English: extracted from the video)")
+    assert folder_view(library.movie) == ["Arrival.(AI).zh-TW.srt", "Arrival.en.srt", "Arrival.mkv"]

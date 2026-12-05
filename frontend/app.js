@@ -420,11 +420,11 @@ function subtitleInventory(entries) {
     return 'no subtitle file beside it, and no subtitle track inside the video';
 }
 
-// A badge counts only the file this app would write for the toolbar's language, so a panel can show
+// A badge counts only the files that make a title done for the toolbar's language (ADR 0005), so a panel can show
 // a `missing` badge beside a subtitle it does count as nothing. That reads as a contradiction unless
 // the panel says what the badge counts.
 function badgeCountsOnly() {
-    return el('p', { className: 'panel-note', textContent: `The badge counts only the ${state.lang}.srt this app writes.` });
+    return el('p', { className: 'panel-note', textContent: `The badge counts only the (AI).${state.lang}.srt this app writes and a plain ${state.lang}.srt.` });
 }
 
 // The whole of a movie's panel body: why this app cannot reach the title when it cannot, what the

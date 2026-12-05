@@ -37,7 +37,7 @@ def test_a_legacy_sync_keeps_waiting_longer_than_a_page_ever_did(media_stall, li
     This /sync is still waiting after 2 * MEDIA_WAIT_SECONDS, longer than that page
     ever waited, and it answers with its usual body once the folder does, not with
     an error: its job then aligns the subtitle it came for."""
-    target = library.movie / "Arrival.zh-TW.srt"
+    target = library.movie / "Arrival.(AI).zh-TW.srt"
     target.write_text(SAMPLE_SRT)
     media_stall.stall()
 
@@ -77,7 +77,7 @@ def test_the_backend_answers_while_the_legacy_flows_wait_for_the_media_folder(me
     start, so the test drives one pass of it (`run_next_queued_job`, the function
     its loop calls each pass) as a task on the same event loop, as the job tests
     do for the job worker."""
-    target = library.movie / "Arrival.zh-TW.srt"
+    target = library.movie / "Arrival.(AI).zh-TW.srt"
     main.add_to_queue(str(library.show))             # queued at the Gemini limit
     media_stall.stall()
 
@@ -101,7 +101,7 @@ def test_the_backend_answers_while_the_legacy_flows_wait_for_the_media_folder(me
 
     assert target.read_text() != SAMPLE_SRT, "the requested movie never translated"
     assert [s.text for s in pysubs2.load(str(target))] == ["zh-TW: Hello", "zh-TW: Goodbye"]
-    episode = library.show / "S01E01.zh-TW.srt"
+    episode = library.show / "S01E01.(AI).zh-TW.srt"
     assert [s.text for s in pysubs2.load(str(episode))] == ["zh-TW: Hello", "zh-TW: Goodbye"]
     assert main.pop_from_queue() is None, "the queued path is still in the legacy queue"
 
@@ -112,7 +112,7 @@ def test_every_legacy_flow_waits_for_the_media_folder_while_the_backend_answers(
     reach the media folder. Each of them waits there, and only it waits: the
     backend answers every other request, and after the folder answers each flow
     gives its usual answer."""
-    target = library.movie / "Arrival.zh-TW.srt"
+    target = library.movie / "Arrival.(AI).zh-TW.srt"
     target.write_text(SAMPLE_SRT)
     main.add_to_queue(str(library.show))
     media_stall.stall()
@@ -144,7 +144,7 @@ def test_every_legacy_flow_waits_for_the_media_folder_while_the_backend_answers(
     assert ["ffsubsync", str(library.movie / "Arrival.en.srt"), "-i", str(target), "-o", str(target)] \
         in ffsubsync, "the /sync flow never reached ffsubsync"
     assert answers["translate"].json()["status"] == "processing_async"
-    assert [s.text for s in pysubs2.load(str(library.show / "S01E01.zh-TW.srt"))] == \
+    assert [s.text for s in pysubs2.load(str(library.show / "S01E01.(AI).zh-TW.srt"))] == \
         ["zh-TW: Hello", "zh-TW: Goodbye"], "the queued path never translated"
     assert main.pop_from_queue() is None, "the queued path is still in the legacy queue"
 
@@ -159,7 +159,7 @@ def test_a_legacy_translate_waits_for_the_media_folder_when_it_reads_and_writes_
     `stall(checks=False)` holds the subtitle opens and leaves the folder listing
     answering, so the two flows are sitting on the subtitles. A flow that only
     listed the folder would answer here."""
-    target = library.movie / "Arrival.zh-TW.srt"
+    target = library.movie / "Arrival.(AI).zh-TW.srt"
     main.add_to_queue(str(library.show))
     media_stall.stall(checks=False)
 
@@ -175,6 +175,6 @@ def test_a_legacy_translate_waits_for_the_media_folder_when_it_reads_and_writes_
     run_scenario(scenario())
 
     assert [s.text for s in pysubs2.load(str(target))] == ["zh-TW: Hello", "zh-TW: Goodbye"]
-    episode = library.show / "S01E01.zh-TW.srt"
+    episode = library.show / "S01E01.(AI).zh-TW.srt"
     assert [s.text for s in pysubs2.load(str(episode))] == ["zh-TW: Hello", "zh-TW: Goodbye"]
     assert main.pop_from_queue() is None, "the queued path is still in the legacy queue"

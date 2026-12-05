@@ -121,7 +121,7 @@ def test_a_movies_panel_lists_the_file_beside_it_and_the_track_inside_its_video(
     assert "file" in panel_words(view)
     assert "Stream #2 (subrip)" in panel_words(view)
     assert "inside the video" in panel_words(view)
-    assert "The badge counts only the zh-TW.srt this app writes." in panel_words(view)
+    assert "The badge counts only the (AI).zh-TW.srt this app writes and a plain zh-TW.srt." in panel_words(view)
 
 
 def test_a_panel_shows_the_word_bazarr_put_beside_a_language_and_the_names_this_app_wrote():

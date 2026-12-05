@@ -53,7 +53,7 @@ def test_the_extraction_message_is_cleared_before_translation(library, make_mkv,
     progress = first_with(seen, "progress")
     assert cleared is not None and progress is not None
     assert cleared < progress, "the job still showed the extraction phase while it translated"
-    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt (English: extracted from the video)")
+    assert job_view(library) == ("done", "Wrote Arrival.(AI).zh-TW.srt (English: extracted from the video)")
 
 
 def test_a_job_that_does_not_extract_says_nothing_about_extracting(library, monkeypatch):

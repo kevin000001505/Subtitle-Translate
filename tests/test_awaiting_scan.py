@@ -45,27 +45,27 @@ def awaiting(lib, name="Arrival", lang="zh-TW") -> list:
 
 def test_a_finished_translate_jobs_sidecar_awaits_the_scan(library):
     """Criterion 1 and 6: the queue says a translate job finished for Arrival, and Jellyfin has
-    listed no `Arrival.zh-TW.srt`. The panel still names the file the job wrote - its naming, its
+    listed no `Arrival.(AI).zh-TW.srt`. The panel still names the file the job wrote - its naming, its
     one language, `matched` - and marks it as awaiting the scan, in path order beside the sidecar
     the server did list. The badge answers done on the same record, so the card and its panel say
     the same thing about the same file."""
     finished_job(library, "translate")
 
     assert panel(library) == [
+        ("sidecar", "Arrival.(AI).zh-TW.srt", backend_path(library, f"{ARRIVAL}.(AI).zh-TW.srt"),
+         ".(AI).zh-TW.srt", "matched", ["zh-TW"]),
         ("sidecar", "Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt",
          "matched", ["en"]),
-        ("sidecar", "Arrival.zh-TW.srt", backend_path(library, f"{ARRIVAL}.zh-TW.srt"), ".zh-TW.srt",
-         "matched", ["zh-TW"]),
         ARRIVAL_EMBEDDED_TRACK,
     ]
-    assert awaiting(library) == ["Arrival.zh-TW.srt"]
+    assert awaiting(library) == ["Arrival.(AI).zh-TW.srt"]
     assert statuses(library)["Arrival"][0] == "done"
 
 
 def test_a_finished_convert_jobs_sidecar_awaits_the_scan(library):
-    """Criterion 2: a convert job wrote the same file a translate job writes, out of a Chinese
-    sidecar already beside the video, and the queue's record says the same thing about it. The
-    panel marks `Arrival.zh-TW.srt` as awaiting the scan exactly as it marks the one a translate
+    """Criterion 2: a convert job wrote the plain `Arrival.zh-TW.srt` out of a Chinese sidecar
+    already beside the video - not the `(AI)` file a translate job writes - and the queue's record
+    says so. The panel marks that file as awaiting the scan exactly as it marks the one a translate
     job wrote, because both jobs produced this title's sidecar and neither has been rescanned."""
     server_lists(library, f"{ARRIVAL}.cht.srt")
     finished_job(library, "convert")
@@ -102,7 +102,7 @@ def test_a_sidecar_the_server_has_listed_carries_no_awaiting_mark(library):
 
 def test_a_sidecar_the_server_listed_somewhere_else_is_not_the_file_the_job_wrote(library):
     """Criterion 3 read against the badge's own rule: Jellyfin listed `Subs/Arrival.zh-TW.srt`,
-    which is not the `<video>.zh-TW.srt` a job writes. The badge answers done from the queue for
+    which is not the `<video>.(AI).zh-TW.srt` a translate job writes. The badge answers done from the queue for
     that one file and nothing else, so the panel holds the same two facts: the file under `Subs/`
     is listed with no naming of the video, and the file the job wrote carries the mark. Two rows
     of one name, because they are two files, and the row's title says which is which."""
@@ -110,16 +110,16 @@ def test_a_sidecar_the_server_listed_somewhere_else_is_not_the_file_the_job_wrot
     finished_job(library, "translate")
 
     assert panel(library) == [
+        ("sidecar", "Arrival.(AI).zh-TW.srt", backend_path(library, f"{ARRIVAL}.(AI).zh-TW.srt"),
+         ".(AI).zh-TW.srt", "matched", ["zh-TW"]),
         ("sidecar", "Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt",
          "matched", ["en"]),
-        ("sidecar", "Arrival.zh-TW.srt", backend_path(library, f"{ARRIVAL}.zh-TW.srt"), ".zh-TW.srt",
-         "matched", ["zh-TW"]),
         ("sidecar", "Arrival.zh-TW.srt",
          backend_path(library, f"{os.path.dirname(ARRIVAL)}/Subs/Arrival.zh-TW.srt"),
          None, "unrecognised", []),
         ARRIVAL_EMBEDDED_TRACK,
     ]
-    assert awaiting(library) == ["Arrival.zh-TW.srt"]
+    assert awaiting(library) == ["Arrival.(AI).zh-TW.srt"]
     assert statuses(library)["Arrival"][0] == "done"
 
 
@@ -167,12 +167,12 @@ def test_a_job_that_found_the_sidecar_already_there_still_marks_it(library):
     the file, whatever put it there."""
     finished_job(library, "translate", status="skipped")
 
-    assert awaiting(library) == ["Arrival.zh-TW.srt"]
+    assert awaiting(library) == ["Arrival.(AI).zh-TW.srt"]
     assert panel(library) == [
+        ("sidecar", "Arrival.(AI).zh-TW.srt", backend_path(library, f"{ARRIVAL}.(AI).zh-TW.srt"),
+         ".(AI).zh-TW.srt", "matched", ["zh-TW"]),
         ("sidecar", "Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt",
          "matched", ["en"]),
-        ("sidecar", "Arrival.zh-TW.srt", backend_path(library, f"{ARRIVAL}.zh-TW.srt"), ".zh-TW.srt",
-         "matched", ["zh-TW"]),
         ARRIVAL_EMBEDDED_TRACK,
     ]
     assert statuses(library)["Arrival"][0] == "done"
@@ -219,11 +219,11 @@ def test_a_job_queued_again_keeps_the_mark_of_the_one_that_finished(library):
     add_job(library, "translate", library.movie / "Arrival.mkv", "m1", "Arrival")   # queued again
 
     assert statuses(library)["Arrival"][0] == "running"
-    assert awaiting(library) == ["Arrival.zh-TW.srt"]
+    assert awaiting(library) == ["Arrival.(AI).zh-TW.srt"]
 
 
 def test_the_awaiting_entry_names_the_language_the_job_ran_for(library):
-    """Criterion 6: this job ran for `ja`, so the file it wrote is `Arrival.ja.srt`, and only the
+    """Criterion 6: this job ran for `ja`, so the file it wrote is `Arrival.(AI).ja.srt`, and only the
     page that asked for `ja` names it - matched for ja, and marked as awaiting the scan. The
     `zh-TW` page lists no such file, because no job wrote one: an entry is a fact about the job's
     language, while the rest of the list is a fact about the folder."""
@@ -236,13 +236,13 @@ def test_the_awaiting_entry_names_the_language_the_job_ran_for(library):
     ]
     assert awaiting(library) == []
     assert panel(library, lang="ja") == [
+        ("sidecar", "Arrival.(AI).ja.srt", backend_path(library, f"{ARRIVAL}.(AI).ja.srt"),
+         ".(AI).ja.srt", "matched", ["ja"]),
         ("sidecar", "Arrival.en.srt", backend_path(library, f"{ARRIVAL}.en.srt"), ".en.srt",
          "matched", ["en"]),
-        ("sidecar", "Arrival.ja.srt", backend_path(library, f"{ARRIVAL}.ja.srt"), ".ja.srt", "matched",
-         ["ja"]),
         ARRIVAL_EMBEDDED_TRACK,
     ]
-    assert awaiting(library, lang="ja") == ["Arrival.ja.srt"]
+    assert awaiting(library, lang="ja") == ["Arrival.(AI).ja.srt"]
 
 
 def test_a_title_whose_video_no_path_map_reaches_lists_what_the_server_named_and_carries_no_mark(library):

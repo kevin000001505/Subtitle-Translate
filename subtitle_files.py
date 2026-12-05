@@ -71,11 +71,36 @@ def partial_subtitle_path(final_path: str) -> str:
     return f"{final_path}.partial"
 
 
+def ai_subtitle_path(video_path: str, lang: str = DEFAULT_TARGET_LANG) -> str:
+    """`Video.(AI).<lang>.srt` next to the video: the translation a translate job writes (ADR 0005).
+
+    The mark is its own dotted part, so Jellyfin still matches the file to the video, reads `<lang>`
+    as its language and shows the mark as the subtitle's title: "(AI) - Chinese (Traditional)".
+    Jellyfin does not list `Video(AI).<lang>.srt` at all: the video's name must be followed by a dot."""
+    return f"{os.path.splitext(video_path)[0]}.{SUBTITLE_AI_MARK}{subtitle_suffix(lang)}"
+
+
+def done_subtitle_paths(video_path: str, lang: str = DEFAULT_TARGET_LANG) -> tuple[str, str]:
+    """The sidecars that make a video done for `lang`: this service's own translation, then the plain
+    `Video.<lang>.srt` that Bazarr, a download or a convert job puts there. Either one is enough, so a
+    translate job skips a video that has either, and a badge answers done for either."""
+    return ai_subtitle_path(video_path, lang), sidecar_subtitle_path(video_path, lang)
+
+
+def existing_translation_paths(source_sub_path: str, lang: str = DEFAULT_TARGET_LANG) -> tuple[str, ...]:
+    """The files whose presence means `source_sub_path` needs no translating into `lang`: where its
+    translation is written and, for an `.en.srt`, the plain `<lang>.srt` beside it (done_subtitle_paths)."""
+    written = output_subtitle_path(source_sub_path, lang)
+    if is_source_subtitle(source_sub_path):
+        return written, f"{strip_source_suffix(source_sub_path)}{subtitle_suffix(lang)}"
+    return (written,)
+
+
 def output_subtitle_path(source_sub_path: str, lang: str = DEFAULT_TARGET_LANG) -> str:
     """Where the translation of `source_sub_path` is written, and where an
     existing translation is looked for before translating again."""
     if is_source_subtitle(source_sub_path):
-        return f"{strip_source_suffix(source_sub_path)}{subtitle_suffix(lang)}"
+        return f"{strip_source_suffix(source_sub_path)}.{SUBTITLE_AI_MARK}{subtitle_suffix(lang)}"
     if source_sub_path.endswith(".srt"):
         return f"{source_sub_path[:-len('.srt')]}(AI){subtitle_suffix(lang)}"
     return f"{source_sub_path}{subtitle_suffix(lang)}"
@@ -185,10 +210,11 @@ def sidecar_script(spelling: str | None) -> str | None:
     return SIDECAR_SCRIPTS.get(langs[0])
 
 
-# The mark a translate job puts in the name of the subtitle it wrote: `Movie(AI).zh-TW.srt` when
-# the subtitle it translated named no language, `Movie.cht(AI).ja.srt` when it named one. It sits
-# between the video's name and the language the job wrote, so a name carries it either as its own
-# part or glued onto the end of the part before that language.
+# The mark a translate job puts in the name of the subtitle it wrote: `Movie.(AI).zh-TW.srt` for
+# the translation of `Movie.en.srt`, `Movie(AI).zh-TW.srt` when the subtitle it translated named no
+# language, `Movie.cht(AI).ja.srt` when it named one. It sits between the video's name and the
+# language the job wrote, so a name carries it either as its own part or glued onto the end of the
+# part before that language.
 SUBTITLE_AI_MARK = "(AI)"
 _AI_MARK_LOWER = SUBTITLE_AI_MARK.lower()      # a name spells the mark any way
 
