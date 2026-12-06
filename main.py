@@ -26,7 +26,8 @@ import jobs
 import benchmark
 from media_servers import MediaServerError, configured_servers
 from subtitle_fetch import OpenSubtitlesClient, OpenSubtitlesError
-from translate_gemma import (TEMPERATURE, TRANSLATE_GEMMA_MODEL, TranslateGemmaClient, list_models,
+from translate_gemma import (DEFAULT_PARALLEL_REQUESTS, TEMPERATURE, TRANSLATE_GEMMA_MODEL,
+                             TranslateGemmaClient, list_models,
                              models_url as llama_swap_models_url, uses_translategemma_prompt)
 from subtitle_files import (DEFAULT_TARGET_LANG, LANGUAGES, SOURCE_LANG, ai_subtitle_path,
                             canonical_lang, convert_source, done_subtitle_paths,
@@ -378,6 +379,7 @@ def init_db():
                  (id INTEGER PRIMARY KEY, path TEXT, status TEXT, added_at REAL)''')
     c.execute('''CREATE TABLE IF NOT EXISTS history
                  (id INTEGER PRIMARY KEY, path TEXT, operation TEXT, timestamp REAL)''')
+    c.execute('''CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)''')
     queue_columns = [row[1] for row in c.execute("PRAGMA table_info(job_queue)")]
     if "target_lang" not in queue_columns:
         c.execute(f"ALTER TABLE job_queue ADD COLUMN target_lang TEXT NOT NULL DEFAULT '{DEFAULT_TARGET_LANG}'")
@@ -385,6 +387,35 @@ def init_db():
     conn.close()
     jobs.init(DB_FILE)
     benchmark.init(DB_FILE)
+
+PARALLEL_REQUESTS_KEY = "local_parallel_requests"
+MAX_PARALLEL_REQUESTS = 64
+
+
+def saved_parallel_requests() -> int:
+    """The number of requests the page last chose to send the local model at once,
+    else LOCAL_PARALLEL_REQUESTS (4 when unset)."""
+    conn = sqlite3.connect(DB_FILE, timeout=10)
+    try:
+        row = conn.execute("SELECT value FROM settings WHERE key = ?", (PARALLEL_REQUESTS_KEY,)).fetchone()
+    finally:
+        conn.close()
+    try:
+        return min(max(int(row[0]), 1), MAX_PARALLEL_REQUESTS) if row else DEFAULT_PARALLEL_REQUESTS
+    except ValueError:
+        return DEFAULT_PARALLEL_REQUESTS
+
+
+def save_parallel_requests(value: int) -> None:
+    conn = sqlite3.connect(DB_FILE, timeout=10)
+    try:
+        conn.execute("INSERT INTO settings (key, value) VALUES (?, ?)"
+                     " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                     (PARALLEL_REQUESTS_KEY, str(value)))
+        conn.commit()
+    finally:
+        conn.close()
+
 
 def log_api_call():
     try:
@@ -1180,7 +1211,9 @@ async def translate_single_subtitle(en_sub_path: str, translator: Translator | N
             add_to_queue(en_sub_path, target_lang)
         return outcome
 
-    logger.info(f"Translating {total_chunks} chunks (Concurrency: {CONCURRENCY_LIMIT})...")
+    concurrency = (CONCURRENCY_LIMIT if translator.backend == "gemini"
+                   else min(CONCURRENCY_LIMIT, translate_gemma_client.parallel.limit))
+    logger.info(f"Translating {total_chunks} chunks (Concurrency: {concurrency})...")
     full_text_preview = " ".join([s.text.replace("\n", " ") for s in subs[:500]])
 
     tasks = []
@@ -1377,6 +1410,7 @@ async def queue_monitor():
 async def lifespan(app: FastAPI):
     # Startup
     init_db()
+    await translate_gemma_client.parallel.set_limit(saved_parallel_requests())
     asyncio.create_task(queue_monitor())
     asyncio.create_task(job_worker())
     yield
@@ -2309,6 +2343,31 @@ def config_endpoint():
         "default_lang": DEFAULT_TARGET_LANG,
         "default_model": TRANSLATE_GEMMA_MODEL,
     }
+
+
+class SettingsRequest(BaseModel):
+    # How many requests go to the local model at once, across every job and benchmark.
+    local_parallel_requests: int = Field(ge=1, le=MAX_PARALLEL_REQUESTS)
+
+
+def _settings() -> dict:
+    return {"local_parallel_requests": translate_gemma_client.parallel.limit,
+            "max_local_parallel_requests": MAX_PARALLEL_REQUESTS}
+
+
+@app.get("/settings")
+def settings_endpoint():
+    return _settings()
+
+
+@app.put("/settings")
+async def update_settings(req: SettingsRequest):
+    """Takes effect at once, for requests already queued too: lowering it lets no new
+    request start until enough of those in flight have finished."""
+    save_parallel_requests(req.local_parallel_requests)
+    await translate_gemma_client.parallel.set_limit(req.local_parallel_requests)
+    logger.info(f"SETTINGS: local model gets at most {req.local_parallel_requests} requests at once")
+    return _settings()
 
 
 @app.get("/models")

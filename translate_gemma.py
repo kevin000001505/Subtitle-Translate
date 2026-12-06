@@ -22,6 +22,16 @@ _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
 TEMPERATURE = 0.2
 MAX_TOKENS = 4096
 
+# How long one request to the local model may take. A local model answers a long
+# paragraph slowly, and a request waiting behind others in llama-server's slots
+# counts its wait too, so this is far longer than a hosted API needs. Gemini keeps
+# its own client's timeout.
+LOCAL_TIMEOUT_SECONDS = float(os.getenv("LOCAL_TIMEOUT_SECONDS", "600"))
+# How many requests may be in flight to the local model at once, across every job
+# and benchmark. Too many at once can crash llama-server, so it starts low; the page
+# changes it while the app runs (main.py keeps the choice).
+DEFAULT_PARALLEL_REQUESTS = max(1, int(os.getenv("LOCAL_PARALLEL_REQUESTS", "4")))
+
 
 def uses_translategemma_prompt(model: str) -> bool:
     """TranslateGemma gets its own fixed prompt (translategemma_prompt); every
@@ -92,6 +102,53 @@ def list_models(http=requests) -> list[dict]:
     return sorted(models, key=lambda m: m["name"].lower())
 
 
+class RequestLimit:
+    """At most `limit` requests in flight at once. The limit can change while
+    requests are in flight or waiting: a lower one lets no new request start until
+    enough have finished, a higher one lets waiting requests start at once."""
+
+    def __init__(self, limit: int):
+        self._limit = limit
+        self._active = 0
+        self._changed: asyncio.Condition | None = None
+        self._loop = None
+
+    @property
+    def limit(self) -> int:
+        return self._limit
+
+    @property
+    def active(self) -> int:
+        return self._active
+
+    def _condition(self) -> asyncio.Condition:
+        # Made inside the event loop that serves the requests: a condition is
+        # bound to the loop it first waits in.
+        loop = asyncio.get_running_loop()
+        if self._changed is None or self._loop is not loop:
+            self._changed, self._loop = asyncio.Condition(), loop
+        return self._changed
+
+    async def set_limit(self, limit: int) -> None:
+        changed = self._condition()
+        async with changed:
+            self._limit = limit
+            changed.notify_all()
+
+    async def __aenter__(self):
+        changed = self._condition()
+        async with changed:
+            await changed.wait_for(lambda: self._active < self._limit)
+            self._active += 1
+        return self
+
+    async def __aexit__(self, *exc):
+        changed = self._condition()
+        async with changed:
+            self._active -= 1
+            changed.notify_all()
+
+
 class TranslateGemmaClient:
     def __init__(self):
         self.base_url = base_url()
@@ -103,6 +160,7 @@ class TranslateGemmaClient:
         self._last_request_time = 0.0
         self._min_interval = 0.1  # 100ms between requests to avoid overwhelming local server
         self._rate_lock = asyncio.Lock()
+        self.parallel = RequestLimit(DEFAULT_PARALLEL_REQUESTS)
 
     def _translate_request(self, batch_text: str, context_text: str, model: str,
                            target_lang: str, previous_text: str,
@@ -213,17 +271,20 @@ class TranslateGemmaClient:
         A reasoning model's <think> block is dropped."""
         for attempt in range(3):
             try:
-                # Rate limiting — serialize the pre-call wait across coroutines
-                async with self._rate_lock:
-                    elapsed = time.time() - self._last_request_time
-                    if elapsed < self._min_interval:
-                        await asyncio.sleep(self._min_interval - elapsed)
-                    self._last_request_time = time.time()
+                # A slot is held only while the request is out, not over the
+                # back-off between attempts.
+                async with self.parallel:
+                    # Rate limiting — serialize the pre-call wait across coroutines
+                    async with self._rate_lock:
+                        elapsed = time.time() - self._last_request_time
+                        if elapsed < self._min_interval:
+                            await asyncio.sleep(self._min_interval - elapsed)
+                        self._last_request_time = time.time()
 
-                response = await asyncio.to_thread(
-                    requests.post, url,
-                    headers=self.headers, json=payload, timeout=120,
-                )
+                    response = await asyncio.to_thread(
+                        requests.post, url,
+                        headers=self.headers, json=payload, timeout=LOCAL_TIMEOUT_SECONDS,
+                    )
 
                 if response.status_code != 200:
                     logger.warning(f"TranslateGemma error: {response.status_code} - {response.text[:200]}")
