@@ -210,6 +210,36 @@ async function loadModels() {
     updateBenchmarkButton();
 }
 
+async function loadSettings() {
+    const input = $('parallel');
+    const show = settings => {
+        input.max = settings.max_local_parallel_requests;
+        input.value = settings.local_parallel_requests;
+        input.dataset.saved = settings.local_parallel_requests;
+    };
+    try {
+        show(await api('/settings'));
+    } catch (e) {
+        input.disabled = true;
+        return;
+    }
+    input.onchange = async () => {
+        const value = Number(input.value);
+        if (!Number.isInteger(value) || value < 1 || value > Number(input.max)) {
+            input.value = input.dataset.saved;
+            toast(`Pick a whole number from 1 to ${input.max}`);
+            return;
+        }
+        try {
+            show(await api('/settings', { method: 'PUT', body: JSON.stringify({ local_parallel_requests: value }) }));
+            toast(`The local model now gets at most ${value} request${value === 1 ? '' : 's'} at once`);
+        } catch (e) {
+            input.value = input.dataset.saved;
+            toast(`Could not change it: ${e.message}`);
+        }
+    };
+}
+
 function renderBenchmarkModels(body, fallbackKey) {
     // The Benchmark tab compares several models in one run, so it gets a multi-select
     // picker while Translate keeps its single select.
@@ -259,6 +289,8 @@ function setOp(op) {
         }
     }
     const benchmarking = op === 'benchmark';
+    // Only translating and benchmarking send requests to a model.
+    $('parallel-field').classList.toggle('hidden', op === 'sync');
     $('run-row').classList.toggle('hidden', benchmarking);
     $('grid').classList.toggle('hidden', benchmarking);
     $('benchmark').classList.toggle('hidden', !benchmarking);
@@ -1340,6 +1372,7 @@ async function init() {
     setOp('translate');
 
     loadModels();
+    loadSettings();
     loadLibrary();
     refreshJobs();
 }
