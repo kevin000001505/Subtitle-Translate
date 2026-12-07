@@ -1227,8 +1227,14 @@ def get_progress_bar(current, total, length=20):
     bar = "█" * filled_length + "-" * (length - filled_length)
     return f"[{bar}] {int(percent * 100)}%"
 
+# The brackets a model writes an ID in. A model answering in Chinese sometimes reaches for the
+# fullwidth forms along with the fullwidth punctuation it is already writing - translategemma-27b-i8
+# answered one 86 EIGHTY-SIX chunk with the right translation under the ID `【80】`, which an
+# ASCII-only pattern read as no translation at all, failing the whole episode.
+_OPEN_BRACKETS = r"[\[\u3010\uff3b]"
+_CLOSE_BRACKETS = r"[\]\u3011\uff3d]"
 _ID_BLOCK_RE = re.compile(
-    r'\[(\d+)\][ \t]*(.*?)(?=(?:\r?\n)\s*\[\d+\]|\Z)',
+    rf'{_OPEN_BRACKETS}(\d+){_CLOSE_BRACKETS}[ \t]*(.*?)(?=(?:\r?\n)\s*{_OPEN_BRACKETS}\d+{_CLOSE_BRACKETS}|\Z)',
     re.DOTALL,
 )
 
@@ -1287,6 +1293,52 @@ async def generate_with_llama_swap(batch_text, context_text, model, target_lang,
             await asyncio.sleep((attempt + 1) * 2)
     return None
 
+_LATIN_RUN_RE = re.compile(r"[A-Za-z]+")
+
+
+def reads_as_translation(text: str, source: str) -> bool:
+    """Whether this text could be `source` translated, rather than the model talking about it.
+
+    Two things have to hold. It is written in another script - at least one character outside Latin
+    and ASCII - which is what a translation into Chinese, Japanese, Korean or Thai is and what
+    "Here is your translation, enjoy!", "no ids here" and the English handed back unchanged are
+    not. And every Latin word in it is one the source line already had, so a name the translation
+    keeps is fine (`Kitty，...` answering a line about Kitty) while a word the model brought along
+    itself is not.
+
+    For a target language written in Latin letters the first test is never true, which is the safe
+    way round: the chunk is asked again instead of having the model's own remarks written into the
+    subtitle."""
+    if not text.strip():
+        return False
+    if not any(ord(ch) > 0x2fff for ch in text):
+        return False
+    had = set(_LATIN_RUN_RE.findall(source))
+    return all(word in had for word in _LATIN_RUN_RE.findall(text))
+
+
+def parse_reply(batch, raw_text) -> dict:
+    """What this reply translated, as `{cue index: text}`, for the chunk it answers.
+
+    A model asked about one line often answers with the line alone and no ID in front of it: there
+    was only ever one thing to answer, and the format rule is the kind of instruction a model drops
+    first. The reply is then that cue's translation, with nothing to guess about - and read any
+    other way it is a chunk with no usable translation, which fails the whole file under
+    require_all. Six 86 EIGHTY-SIX episodes failed on exactly that, each on a one-cue chunk, while
+    the other 25 one-cue chunks of the same episode came back with their ID and were fine.
+
+    `reads_as_translation` is what keeps the rule from being a licence to write anything: a reply
+    with no ID that is not a translation at all leaves the chunk failed, as it was before.
+
+    A chunk of two or more cues gets no such benefit: a reply with no IDs gives nothing to say
+    which line is which, and guessing an order would put the wrong words under the wrong faces."""
+    parsed = parse_gemini_response(raw_text) if raw_text else {}
+    if not parsed and len(batch) == 1 and raw_text and reads_as_translation(raw_text,
+                                                                            batch[0][1].plaintext):
+        return {batch[0][0]: raw_text.strip()}
+    return parsed
+
+
 def reply_covers(batch, raw_text) -> bool:
     """Whether this reply carries a translation of every cue the chunk was sent.
 
@@ -1296,7 +1348,7 @@ def reply_covers(batch, raw_text) -> bool:
     return the lines it managed, which under require_all fails the whole file."""
     if not raw_text:
         return False
-    parsed = parse_gemini_response(raw_text)
+    parsed = parse_reply(batch, raw_text)
     return all(parsed.get(idx, "").strip() for idx, _ in batch)
 
 
@@ -1434,7 +1486,7 @@ async def translate_single_subtitle(en_sub_path: str, translator: Translator | N
     for batch, raw_text in zip(chunks, results):
         ids = {idx for idx, _ in batch}
         source = {idx: sub.text.strip() for idx, sub in batch}
-        parsed = parse_gemini_response(raw_text) if raw_text else {}
+        parsed = parse_reply(batch, raw_text)
         usable.append({i: t for i, t in parsed.items() if i in ids})
         translated = {i for i, t in parsed.items() if t.strip()}
         visible += len(source)
