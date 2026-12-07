@@ -1169,7 +1169,7 @@ def test_a_reply_that_leaves_out_empty_cues_still_translates(library, llama, mon
     import pysubs2
     assert library.client.get("/jobs").json()["jobs"][0]["status"] == "done"
     assert [s.text for s in pysubs2.load(str(library.movie / "Arrival.(AI).zh-TW.srt"))] == \
-        ["zh-TW: Alpha", "", "zh-TW: Bravo"]
+        ["zh-TW: Alpha", "zh-TW: Bravo"], "the empty cue is in no chunk, so it is in no saved file"
 
 
 def test_unanswered_and_unusable_chunks_are_both_reported(library, llama, monkeypatch, one_request_per_paragraph):
@@ -1280,8 +1280,26 @@ def test_the_waiting_note_never_replaces_another_message(library):
 
 
 def test_a_lone_cue_that_stays_the_same_in_translation_is_fine(library, llama, monkeypatch):
-    # "♪" more than 2 s from its neighbours is a chunk of its own; it stays "♪" in Chinese.
-    reply_with(monkeypatch, llama, lambda text: text.replace("zh-TW: ♪", "♪"))
+    # A short line that reads the same in Chinese is a chunk of its own here, and one unchanged cue
+    # is not an echoed file.
+    reply_with(monkeypatch, llama, lambda text: text.replace("zh-TW: OK", "OK"))
+    (library.movie / "Arrival.en.srt").write_text(
+        "1\n00:00:01,000 --> 00:00:02,000\nHello\n\n2\n00:00:30,000 --> 00:00:31,000\nOK\n")
+    queue(library, items=[{"kind": "movie", "id": "m1"}])
+    run_all()
+
+    import pysubs2
+    assert library.client.get("/jobs").json()["jobs"][0]["status"] == "done"
+    assert [s.text for s in pysubs2.load(str(library.movie / "Arrival.(AI).zh-TW.srt"))] == ["zh-TW: Hello", "OK"]
+
+
+def test_a_music_note_cue_is_left_out_of_the_saved_file(library, llama):
+    """A cue with no letters in it is in no chunk, and so in no saved file.
+
+    It costs the file its music marks, which is the price of the rule that drops typesetting: in
+    the 86 EIGHTY-SIX S01E12 dialogue track 1282 of the 4152 held-back cues carry no ASS override
+    tag at all and are still single letters of a sign, so nothing in a cue's text separates a mark
+    worth keeping from a fragment that would flicker over the dialogue."""
     (library.movie / "Arrival.en.srt").write_text(
         "1\n00:00:01,000 --> 00:00:02,000\nHello\n\n2\n00:00:30,000 --> 00:00:31,000\n♪\n")
     queue(library, items=[{"kind": "movie", "id": "m1"}])
@@ -1289,7 +1307,7 @@ def test_a_lone_cue_that_stays_the_same_in_translation_is_fine(library, llama, m
 
     import pysubs2
     assert library.client.get("/jobs").json()["jobs"][0]["status"] == "done"
-    assert [s.text for s in pysubs2.load(str(library.movie / "Arrival.(AI).zh-TW.srt"))] == ["zh-TW: Hello", "♪"]
+    assert [s.text for s in pysubs2.load(str(library.movie / "Arrival.(AI).zh-TW.srt"))] == ["zh-TW: Hello"]
 
 
 def test_a_file_with_no_visible_text_is_not_reported_as_echoed(library):
