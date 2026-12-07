@@ -14,6 +14,7 @@ import asyncio
 import functools
 import re
 import json
+import collections
 import uuid
 import subprocess
 from contextlib import asynccontextmanager
@@ -198,6 +199,19 @@ LIMIT_HEADROOM = 100   # queued Gemini work starts only while more calls than th
 # exchange of dialogue, translated together in one request.
 GAP_THRESHOLD_MS = int(os.getenv("PARAGRAPH_GAP_MS", "2000"))
 ECHO_MIN_CUES = 3      # unchanged lines needed before a partly unchanged file counts as echoed
+# What a cue's visible text needs before a model is asked to translate it. `is_translatable` says
+# why there are two tests rather than one letter count.
+MIN_TRANSLATABLE_LETTERS = 2
+# A song is typeset a syllable at a time in romaji, one cue per syllable and two layers deep.
+# Nothing in one such cue separates it from a real short line by length alone - "wa" and "Hi" are
+# both two letters - so two things do: case, which `reads_as_syllable` reads off the cue, and
+# repetition, which `karaoke_tokens` reads off the file for a song typeset in capitals. A syllable
+# is no longer than KARAOKE_MAX_LETTERS; one repeated KARAOKE_MIN_REPEATS times is no real line.
+KARAOKE_MIN_REPEATS = 8
+KARAOKE_MAX_LETTERS = 4
+# The marks a line of speech carries that a typeset fragment does not. The dashes are here because
+# a cut-off line ("Well-") is speech and carries nothing else to say so.
+TRANSLATABLE_PUNCTUATION = ".?!,;:'\"\u2026\u2019\u2014\u2013"
 # A paragraph longer than this (English characters) is cut at its longest
 # pause, so one request fits the model's context (llama-server -c / --parallel).
 MAX_CHUNK_CHARS = int(os.getenv("PARAGRAPH_MAX_CHARS", "4000"))
@@ -489,13 +503,86 @@ def get_history(limit: int = 200):
     conn.close()
     return [{"path": r[0], "operation": r[1], "timestamp": r[2]} for r in rows]
 
+def is_translatable(sub) -> bool:
+    """Whether this cue, read on its own, carries text a model can translate.
+
+    A typeset track carries the episode's dialogue mixed into its typesetting, and the typesetting
+    is what breaks a translate job: a sign is drawn a letter at a time, one cue per letter. The
+    86 EIGHTY-SIX S01E12 dialogue track holds 4465 cues this way around some 400 lines of speech.
+    Sent to a model they break the file twice over - they inflate a request past the reply it will
+    write, so the answer arrives truncated and its chunk counts as failed, and the fragments handed
+    back unchanged (there being nothing to translate in "t") count as echoed English, which fails a
+    whole file on its own.
+
+    MIN_TRANSLATABLE_LETTERS letters is the whole test here: two, not one, so a contraction ("I'm")
+    is not thrown out for holding no two letters in a row, while a single letter, a lone "♪" and a
+    bare number are. What this cannot see is karaoke, where every cue is a real two-letter token;
+    `reads_as_syllable` and `karaoke_tokens` answer that, and `translatable_cues` applies all
+    three."""
+    return sum(ch.isalpha() for ch in sub.plaintext) >= MIN_TRANSLATABLE_LETTERS
+
+
+def _is_bare_short(text: str) -> bool:
+    """Whether this text is one bare token no longer than a syllable: no space and no punctuation
+    to say it is speech, and at most KARAOKE_MAX_LETTERS letters."""
+    return (" " not in text
+            and not any(ch in TRANSLATABLE_PUNCTUATION for ch in text)
+            and sum(ch.isalpha() for ch in text) <= KARAOKE_MAX_LETTERS)
+
+
+def reads_as_syllable(text: str) -> bool:
+    """Whether this text is a romaji syllable of typeset karaoke rather than a line of speech.
+
+    Bare, no longer than a syllable, and all lower case. The case is what carries the distinction:
+    an English subtitle writes even its shortest line with a capital or a mark - "Hi", "No.", "OK" -
+    while a song typeset syllable by syllable is written as it is sung, in lower case. On these
+    episodes this separates the two completely: of the cues it keeps, not one is a bare short token,
+    and of the 652 it drops from S01E12 every one is romaji.
+
+    The cost is a cue that really is one bare lower-case short word ("no" written without a mark),
+    which stays English. That is worth it: letting one song through costs the episode its whole
+    subtitle, and these files hold two of them."""
+    return _is_bare_short(text) and text == text.lower()
+
+
+def karaoke_tokens(subs) -> set:
+    """The visible texts this file repeats so often, so short and so bare that they are a song
+    typeset syllable by syllable, whatever case it was typeset in.
+
+    `reads_as_syllable` already answers the lower-case kind, which is what these episodes carry.
+    This is the second arm, for a song typeset with capitals, where only the file can tell: a
+    syllable comes back KARAOKE_MIN_REPEATS times or more, while a real short line is said once or
+    twice. Deliberately narrow, so a name called out all episode ("Teppy") is too long to be read
+    this way and a short line said twice stays in."""
+    counts = collections.Counter(sub.plaintext.strip() for sub in subs)
+    return {text for text, seen in counts.items()
+            if seen >= KARAOKE_MIN_REPEATS and _is_bare_short(text)}
+
+
+def translatable_cues(subs) -> list:
+    """The `(index, cue)` pairs of this file a model should be asked about: the cues
+    `is_translatable` keeps, less every one that reads as typeset karaoke."""
+    karaoke = karaoke_tokens(subs)
+    return [(i, sub) for i, sub in enumerate(subs)
+            if is_translatable(sub)
+            and not reads_as_syllable(sub.plaintext.strip())
+            and sub.plaintext.strip() not in karaoke]
+
+
 def get_smart_chunks(subs):
     """Split the cues into paragraphs: runs of cues with no pause longer than
     GAP_THRESHOLD_MS. Each paragraph is one chunk, so a conversation is
     translated whole. Only a paragraph over MAX_CHUNK_CHARS is cut, at its
-    longest pause."""
+    longest pause.
+
+    Only the cues `translatable_cues` keeps are grouped. Everything else - a typesetting fragment, an
+    empty cue, a lone music note - is left out of every chunk, so no request carries it and no
+    check ever expects a translation of it. Such a cue keeps its English text in the saved file,
+    which is what it already was: the sign it belongs to is drawn, not spoken. Dropping them also
+    groups the paragraphs on the dialogue's own pauses, where before a stream of letters under a
+    sign bridged the gap between two conversations and merged them into one."""
     paragraphs = []
-    for i, sub in enumerate(subs):
+    for i, sub in translatable_cues(subs):
         if paragraphs and sub.start - paragraphs[-1][-1][1].end <= GAP_THRESHOLD_MS:
             paragraphs[-1].append((i, sub))
         else:
@@ -568,10 +655,15 @@ def fill_chunks(paragraphs):
 
 
 def context_before(subs, chunk):
-    """The `[ID] text` lines of the CONTEXT_LINES cues with visible text just
-    before chunk, oldest first."""
+    """The `[ID] text` lines of the CONTEXT_LINES translatable cues just
+    before chunk, oldest first.
+
+    The same cues a chunk is built out of, for the same reason: four letters of a sign being drawn
+    tell a model nothing about the line it is about to translate, and they crowd out the speech
+    that would have."""
     first = chunk[0][0]
-    earlier = [(i, subs[i]) for i in range(first - 1, -1, -1) if subs[i].plaintext.strip()]
+    chosen = {i for i, _ in translatable_cues(subs)}
+    earlier = [(i, subs[i]) for i in range(first - 1, -1, -1) if i in chosen]
     return "\n".join(f"[{i}] {sub.text}" for i, sub in reversed(earlier[:CONTEXT_LINES]))
 
 
@@ -695,11 +787,72 @@ def _run_ffmpeg_extraction(cmd: list[str], duration_us: float | None,
     return exit_code, "\n".join(other_output)
 
 
+# What a track's Title says when it carries only signs, songs or forced lines rather than the
+# episode's dialogue. Fansub and Bluray remuxes name these tracks in the open ("Signs & Songs@EMBER",
+# "English (Signs/Songs)", "Forced"), and the Title is the only thing that tells them apart: a
+# typesetting track's cue count is no help, because one animates a sign a letter at a time and can
+# hold more cues than the dialogue beside it (the 86 EIGHTY-SIX S01E12 remux holds 4167 against
+# 4465). Extracting one gives a translate job 3500 cues of single letters and `{\an8}` tags with no
+# sentence in them, which no model can answer and which is nobody's subtitle.
+SIGNS_TITLE_RE = re.compile(r"\b(signs?|songs?|forced|typeset\w*)\b", re.IGNORECASE)
+
+
+def names_signs_only(stream: dict) -> bool:
+    """Whether this probed track's own Title says it carries only signs, songs or forced lines.
+
+    The Title is free text whoever made the file typed (GLOSSARY), so this reads it as a hint and
+    never as a language: a track with no Title names nothing and is read as full dialogue."""
+    return bool(SIGNS_TITLE_RE.search(stream.get("tags", {}).get("title", "")))
+
+
+def _stream_cue_count(stream: dict) -> int:
+    """How many cues a probed track holds, as the `NUMBER_OF_FRAMES` tag mkvmerge writes counts them.
+
+    Only a tie-breaker between two full tracks, never a test of what a track is. A file written by
+    another muxer carries no such tag, and every track then counts 0, which leaves the tracks in
+    probe order - the order this function's caller used before it read cue counts at all."""
+    try:
+        return int(stream.get("tags", {}).get("NUMBER_OF_FRAMES", 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def pick_subtitle_stream(streams: list[dict]) -> dict | None:
+    """The track a translate job extracts its English source from, or None when there is none.
+
+    English first - the job translates out of English - and, among the English tracks, a track whose
+    Title does not say it is signs, songs or forced, because that is the one with the episode's
+    dialogue in it. Several such tracks (dialogue beside an SDH track) go by cue count, the fullest
+    first, and tracks the muxer left uncounted stay in probe order.
+
+    A video whose every English track names itself signs-only still returns one: a release that
+    carries nothing else (86 EIGHTY-SIX S01E01-E11 ships one "English Signs" track) has its dates and
+    place names translated, as it did before this choice existed. The caller says so in the log, so a
+    file of a dozen cues is not a mystery. With no English track at all the first subtitle track is
+    returned, which is the fallback this function replaced."""
+    english = [s for s in streams
+               if s.get("tags", {}).get("language", "").lower() in ("eng", "en")]
+    pool = english or streams
+    if not pool:
+        return None
+    candidates = [s for s in pool if not names_signs_only(s)] or pool
+    return max(candidates, key=lambda s: _stream_cue_count(s))
+
+
+def _stream_label(stream: dict) -> str:
+    """A probed track as a log line names it: its index, and its own Title where it has one."""
+    title = stream.get("tags", {}).get("title")
+    return f"stream #{stream.get('index')}" + (f" ({title})" if title else "")
+
+
 async def extract_english_sub_from_mkv(mkv_path: str,
                                        on_phase: Callable[[str], None] | None = None) -> str | None:
     """
     Extract English subtitle from a specific MKV file.
     Returns the path to the extracted .en.srt file, or None if failed.
+
+    `pick_subtitle_stream` chooses the track, so a video carrying a signs-and-songs track beside its
+    dialogue extracts the dialogue.
 
     ffmpeg writes to `<video>.en.srt.partial`, which becomes `<video>.en.srt` only when ffmpeg
     succeeded and wrote a subtitle. A partial left by a killed run is removed before extracting,
@@ -738,21 +891,20 @@ async def extract_english_sub_from_mkv(mkv_path: str,
         streams = probe.get("streams", [])
         duration_us = _format_duration_us(probe)
 
-        # Find English subtitle stream by language tag
-        eng_stream = None
-        for stream in streams:
-            lang = stream.get("tags", {}).get("language", "").lower()
-            if lang in ("eng", "en"):
-                eng_stream = stream
-                break
-        # Fall back to first subtitle stream if no language tag found
-        if eng_stream is None and streams:
-            eng_stream = streams[0]
-            logger.warning(f"EXTRACT: No English tag found in {os.path.basename(mkv_path)}, using first subtitle stream")
-
+        eng_stream = pick_subtitle_stream(streams)
         if eng_stream is None:
             logger.warning(f"EXTRACT: No subtitle streams found in {mkv_path}")
             return None
+
+        name = os.path.basename(mkv_path)
+        if eng_stream.get("tags", {}).get("language", "").lower() not in ("eng", "en"):
+            logger.warning(f"EXTRACT: No English tag found in {name}, "
+                           f"using {_stream_label(eng_stream)}")
+        elif names_signs_only(eng_stream):
+            logger.warning(f"EXTRACT: {name} carries no full English track; extracting "
+                           f"{_stream_label(eng_stream)}, so expect signs and songs only")
+        else:
+            logger.info(f"EXTRACT: Using {_stream_label(eng_stream)} of {name}")
 
         # Extract to the partial. `-f srt` is needed because ffmpeg picks the format from the
         # output extension, and `.partial` names no format it knows.
@@ -1201,7 +1353,19 @@ async def translate_single_subtitle(en_sub_path: str, translator: Translator | N
 
     chunks = request_chunks(get_smart_chunks(subs), translator.backend, translator.model)
     total_chunks = len(chunks)
-    
+    sent = sum(len(batch) for batch in chunks)
+    if sent < len(subs):
+        # A typeset track is mostly fragments, so say what was left out: it is the difference
+        # between a short result and a broken one, and the log is where that is read afterwards.
+        logger.info(f"Skipping {len(subs) - sent} of {len(subs)} cues with nothing to translate "
+                    f"(typesetting fragments, empty cues); sending {sent}")
+    if not chunks:
+        logger.error(f"FAILED: no cue of {en_sub_path} has text to translate; nothing saved")
+        outcome.reason = (f"{os.path.basename(en_sub_path)} has no line to translate: its "
+                          f"{len(subs)} cues are empty or typesetting fragments")
+        return outcome
+
+
     # The daily limit counts Gemini calls, so it only binds when Gemini may be used.
     may_use_gemini = translator.backend == "gemini" or translator.gemini_fallback
     if may_use_gemini and (get_calls_last_24h() + total_chunks) > DAILY_LIMIT:
@@ -1227,18 +1391,18 @@ async def translate_single_subtitle(en_sub_path: str, translator: Translator | N
     results = await asyncio.gather(*tasks)
 
     # A reply may only touch its own chunk's lines. It counts as a full
-    # translation only when every cue with visible English text gets
-    # non-empty text (not merged, not blanked, not renumbered from 1); cues
-    # with no visible text (empty, or styling only) may be left out. Single
-    # cues may stay the same ("OK", a name, "♪"), but a file where every
-    # visible cue, or most of them and at least ECHO_MIN_CUES, come back
+    # translation only when every translatable cue it was sent gets
+    # non-empty text (not merged, not blanked, not renumbered from 1); a cue
+    # left out of every chunk (`translatable_cues`) is in no reply and
+    # expected in none, which is why every cue of a batch counts here. Single cues may stay the same ("OK", a name), but a file where
+    # every such cue, or most of them and at least ECHO_MIN_CUES, come back
     # unchanged was echoed, not translated. The legacy path still saves
     # partial chunks.
     usable = []
     visible = unchanged = 0
     for batch, raw_text in zip(chunks, results):
         ids = {idx for idx, _ in batch}
-        source = {idx: sub.text.strip() for idx, sub in batch if sub.plaintext.strip()}
+        source = {idx: sub.text.strip() for idx, sub in batch}
         parsed = parse_gemini_response(raw_text) if raw_text else {}
         usable.append({i: t for i, t in parsed.items() if i in ids})
         translated = {i for i, t in parsed.items() if t.strip()}
