@@ -573,6 +573,28 @@ def translatable_cues(subs) -> list:
             and sub.plaintext.strip() not in karaoke]
 
 
+# The marks a reply may carry around a syllable it did not translate: the ASCII ones the source
+# had and the fullwidth ones a model writes in their place.
+_SYLLABLE_MARKS = TRANSLATABLE_PUNCTUATION + "\uff0c\u3002\uff01\uff1f\uff1b\uff1a\u300c\u300d\u3001\uff08\uff09"
+
+
+def stayed_a_typeset_syllable(text: str) -> bool:
+    """Whether this cue came back from the model still a syllable of typeset romaji.
+
+    `reads_as_syllable` keeps these out of the requests already, but only while nothing punctuates
+    them: a song typeset `ki,` and `ki!` carries the marks of the line it was cut from. Reading
+    those marks as evidence of speech is what lets `do.`, `to?` and `it?` through - real lines cut
+    mid-sentence - and in 86 EIGHTY-SIX S01 there are 56 of those against 14 of the song, so the
+    marks stay evidence of speech and the reply decides instead. A real line comes back in the
+    target's script; there is nothing in `ki` to translate, so it comes back as it went and is
+    dropped here rather than left to flicker over the dialogue."""
+    core = "".join(ch for ch in text if ch not in _SYLLABLE_MARKS).strip()
+    letters = sum(ch.isalpha() for ch in core)
+    return (bool(core) and " " not in core and core == core.lower()
+            and 0 < letters <= KARAOKE_MAX_LETTERS
+            and not any(ord(ch) > 0x2fff for ch in core))
+
+
 def get_smart_chunks(subs):
     """Split the cues into paragraphs: runs of cues with no pause longer than
     GAP_THRESHOLD_MS. Each paragraph is one chunk, so a conversation is
@@ -1527,10 +1549,14 @@ async def translate_single_subtitle(en_sub_path: str, translator: Translator | N
     # 3760 fragments in one 86 EIGHTY-SIX episode, 1636 of them overlapping a translated line. The
     # typesetting stays available in the video's own signs track.
     held_back = [i for i in range(len(subs)) if i not in sent_cue_ids]
-    if held_back:
-        for i in reversed(held_back):
+    still_syllables = [i for i in sorted(sent_cue_ids)
+                       if stayed_a_typeset_syllable(subs[i].plaintext)]
+    drop = sorted(set(held_back) | set(still_syllables), reverse=True)
+    if drop:
+        for i in drop:
             del subs[i]
-        logger.info(f"Left {len(held_back)} cues with nothing to translate out of the saved file")
+        logger.info(f"Left {len(drop)} cues out of the saved file: {len(held_back)} with nothing to "
+                    f"translate, {len(still_syllables)} that came back untranslated syllables")
 
     # Apply timing offset to ALL subtitles so every line is shifted consistently,
     # including any lines the translation skipped or left untouched.

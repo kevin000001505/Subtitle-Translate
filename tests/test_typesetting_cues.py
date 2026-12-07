@@ -241,3 +241,50 @@ def test_holding_fragments_back_shrinks_the_request(media, llama):
 
     assert sent(llama) == [["[0]", "Hold", "the", "line.", "[301]", "We", "are", "falling", "back."]]
     assert len(lines(media / "Movie.(AI).zh-TW.srt")) == 2, "300 letters left out of the file too"
+
+
+# ---------- a syllable the marks around it got sent anyway ----------
+
+def test_a_syllable_that_came_back_untranslated_is_dropped():
+    """`ki,` and `ki！` are what S01E23 saved 14 of: typeset romaji that reached the model because
+    it was punctuated, and came back as it went because there is nothing in it to translate."""
+    for text in ("ki,", "ki!", "ki，", "ki！", "wa.", "（ra）"):
+        assert main.stayed_a_typeset_syllable(text), text
+
+
+def test_a_line_that_came_back_translated_is_kept():
+    for text in ("守住陣線", "好。", "是嗎？", "Kitty，守住陣線"):
+        assert not main.stayed_a_typeset_syllable(text), text
+
+
+def test_a_short_line_an_english_subtitle_capitalised_is_kept():
+    """The same signal `reads_as_syllable` uses: a subtitle gives even its shortest line a capital,
+    so an untranslated "OK" or "Yeah." is a line the model skipped, not typesetting."""
+    for text in ("OK", "Yeah.", "No.", "Shin!", "Hi"):
+        assert not main.stayed_a_typeset_syllable(text), text
+
+
+def test_a_phrase_is_kept_however_short():
+    for text in ("so what?", "not yet", "i do."):
+        assert not main.stayed_a_typeset_syllable(text), text
+
+
+def test_a_real_short_line_left_in_english_is_dropped_too():
+    """What the rule costs, said plainly: a lowercase line cut mid-sentence that the model left
+    untranslated is indistinguishable from a syllable and goes with it. Across every 86 EIGHTY-SIX
+    file saved so far that is 0 cues against 14 of the song, because a real line comes back
+    translated - but it is the trade, and it is why the test is on the reply and not the source."""
+    assert main.stayed_a_typeset_syllable("to.")
+
+
+def test_a_song_syllable_the_model_echoes_is_left_out_of_the_saved_file(media, llama):
+    """End to end: the syllables are punctuated, so they are sent and `is_translatable` keeps them;
+    the reply decides, and the dialogue around them is unaffected."""
+    song = [(10 + i * 0.4, 10.3 + i * 0.4, t) for i, t in enumerate(["ki,", "ki!", "ra,", "ra!"])]
+    llama.answers = {t: t for _, _, t in song}
+    llama.answers["Hold the line."] = "守住陣線"
+    (media / "Movie.en.srt").write_text(srt((1, 2, "Hold the line."), *song))
+
+    run_process_movie(media, translator=CHAT)
+
+    assert lines(media / "Movie.(AI).zh-TW.srt") == [shifted(1, 2, "守住陣線")]
