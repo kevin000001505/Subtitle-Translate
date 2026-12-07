@@ -147,21 +147,34 @@ def test_the_letters_of_a_typeset_sign_are_never_sent_to_the_model(media, llama)
     assert sent(llama) == [["[0]", "Hold", "the", "line.", "[9]", "We", "are", "falling", "back."]]
 
 
-def test_a_cue_the_job_held_back_keeps_its_english_in_the_saved_file(media, llama):
-    """The sign is drawn, not spoken: its cues stay in the file at their own timings, carrying the
-    English they came with, so nothing of the episode is dropped and the file still lines up with
-    the video.
+def test_a_cue_the_job_held_back_is_left_out_of_the_saved_file(media, llama):
+    """The sign is drawn, not spoken, and the saved file carries only what was translated.
 
-    The `{\\an8}` each one was written with is not in the saved file, because SRT has no way to
-    carry an ASS override and pysubs2 leaves it out on save. That is how every cue is written,
-    translated or held back, and was so before any of these cues were held back."""
+    Keeping the English looked harmless while each letter sat under the `{\\an8}` tag that put it
+    beside the sign - but SRT cannot carry an ASS override, so pysubs2 drops the tag on save and
+    every letter falls to the bottom of the screen, where it flickers over the dialogue. One 86
+    EIGHTY-SIX episode saved that way held 378 translated lines against 3760 loose letters, 1636 of
+    them overlapping a line of speech. The typesetting is still in the video's own signs track."""
     (media / "Movie.en.srt").write_text(srt((1, 2, "Hold the line."), *SIGN))
 
     run_process_movie(media, translator=CHAT)
 
+    assert lines(media / "Movie.(AI).zh-TW.srt") == [shifted(1, 2, "zh-TW: Hold the line.")]
+
+
+def test_a_cue_the_model_handed_back_unchanged_still_keeps_its_place(media, llama):
+    """Only a cue no request carried is dropped. A cue that was asked about and came back as the
+    English it was sent is a line of speech the model did nothing with, not typesetting: it stays,
+    so the line is there to read and nothing silently disappears from the episode."""
+    llama.answers = {"Hold the line.": "Hold the line."}
+    (media / "Movie.en.srt").write_text(srt((1, 2, "Hold the line."), *SIGN,
+                                            (30, 31, "We are falling back.")))
+
+    run_process_movie(media, translator=CHAT)
+
     assert lines(media / "Movie.(AI).zh-TW.srt") == [
-        shifted(1, 2, "zh-TW: Hold the line."),
-        *[shifted(a, b, letter) for (a, b, _), letter in zip(SIGN, "TERMINAL")],
+        shifted(1, 2, "Hold the line."),
+        shifted(30, 31, "zh-TW: We are falling back."),
     ]
 
 
@@ -227,4 +240,4 @@ def test_holding_fragments_back_shrinks_the_request(media, llama):
     run_process_movie(media, translator=CHAT)
 
     assert sent(llama) == [["[0]", "Hold", "the", "line.", "[301]", "We", "are", "falling", "back."]]
-    assert len(lines(media / "Movie.(AI).zh-TW.srt")) == 302
+    assert len(lines(media / "Movie.(AI).zh-TW.srt")) == 2, "300 letters left out of the file too"

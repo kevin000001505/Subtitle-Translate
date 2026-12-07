@@ -209,6 +209,10 @@ MIN_TRANSLATABLE_LETTERS = 2
 # is no longer than KARAOKE_MAX_LETTERS; one repeated KARAOKE_MIN_REPEATS times is no real line.
 KARAOKE_MIN_REPEATS = 8
 KARAOKE_MAX_LETTERS = 4
+# How many times one chunk is asked for before the job gives up on it. A reply that arrives but
+# leaves some of the cues it was sent untranslated fails the whole file under require_all, and one
+# such reply in 65 threw 64 good chunks away; asking again costs one request and usually answers.
+CHUNK_ATTEMPTS = int(os.getenv("CHUNK_ATTEMPTS", "3"))
 # The marks a line of speech carries that a typeset fragment does not. The dashes are here because
 # a cut-off line ("Well-") is speech and carries nothing else to say so.
 TRANSLATABLE_PUNCTUATION = ".?!,;:'\"\u2026\u2019\u2014\u2013"
@@ -577,8 +581,9 @@ def get_smart_chunks(subs):
 
     Only the cues `translatable_cues` keeps are grouped. Everything else - a typesetting fragment, an
     empty cue, a lone music note - is left out of every chunk, so no request carries it and no
-    check ever expects a translation of it. Such a cue keeps its English text in the saved file,
-    which is what it already was: the sign it belongs to is drawn, not spoken. Dropping them also
+    check ever expects a translation of it. Such a cue is also left out of the saved file
+    (`translate_single_subtitle`), because the sign it belongs to is drawn, not spoken, and an SRT
+    cannot carry the positioning that kept it out of the dialogue's way. Dropping them also
     groups the paragraphs on the dialogue's own pauses, where before a stream of letters under a
     sign bridged the gap between two conversations and merged them into one."""
     paragraphs = []
@@ -1282,6 +1287,19 @@ async def generate_with_llama_swap(batch_text, context_text, model, target_lang,
             await asyncio.sleep((attempt + 1) * 2)
     return None
 
+def reply_covers(batch, raw_text) -> bool:
+    """Whether this reply carries a translation of every cue the chunk was sent.
+
+    The same test the aggregate loop in `translate_single_subtitle` applies, read one chunk at a
+    time so a chunk that falls short can be asked again while the others are still in flight. A
+    reply that arrives is not a reply that answers: the model can stop early on a long chunk and
+    return the lines it managed, which under require_all fails the whole file."""
+    if not raw_text:
+        return False
+    parsed = parse_gemini_response(raw_text)
+    return all(parsed.get(idx, "").strip() for idx, _ in batch)
+
+
 async def process_single_chunk(index, batch, context_text, total_chunks, progress_counter, translator, target_lang,
                                previous_text=""):
     async with sem: 
@@ -1302,9 +1320,9 @@ async def process_single_chunk(index, batch, context_text, total_chunks, progres
         {batch_text}
         """
 
-        if translator.backend == "gemini":
-            result_text = await generate_with_gemini(prompt, translator.model, index)
-        else:
+        async def ask():
+            if translator.backend == "gemini":
+                return await generate_with_gemini(prompt, translator.model, index)
             result_text = await generate_with_llama_swap(batch_text, context_text, translator.model, target_lang,
                                                          previous_text)
             if result_text is None:
@@ -1313,6 +1331,18 @@ async def process_single_chunk(index, batch, context_text, total_chunks, progres
                     return None
                 logger.warning(f"{translator.model} failed for chunk {index}, falling back to Gemini")
                 result_text = await generate_with_gemini(prompt, GEMINI_MODEL, index)
+            return result_text
+
+        # A reply that never arrives is already retried inside generate_with_llama_swap; this
+        # retries the other failure, a reply that arrives covering only some of the cues it was
+        # sent. Both fail the file the same way under require_all, so both are worth asking twice.
+        for attempt in range(1, CHUNK_ATTEMPTS + 1):
+            result_text = await ask()
+            if result_text is None or reply_covers(batch, result_text):
+                break
+            if attempt < CHUNK_ATTEMPTS:
+                logger.warning(f"Chunk {index} came back without a translation of every line it was "
+                               f"sent (attempt {attempt} of {CHUNK_ATTEMPTS}); asking again")
 
         if result_text:
             progress_counter['completed'] += 1
@@ -1353,6 +1383,7 @@ async def translate_single_subtitle(en_sub_path: str, translator: Translator | N
 
     chunks = request_chunks(get_smart_chunks(subs), translator.backend, translator.model)
     total_chunks = len(chunks)
+    sent_cue_ids = {idx for batch in chunks for idx, _ in batch}
     sent = sum(len(batch) for batch in chunks)
     if sent < len(subs):
         # A typeset track is mostly fragments, so say what was left out: it is the difference
@@ -1436,6 +1467,18 @@ async def translate_single_subtitle(en_sub_path: str, translator: Translator | N
         # skip check would then block every retry.
         logger.error(f"FAILED: no line of {en_sub_path} was translated; nothing saved")
         return outcome
+
+    # A cue no chunk carried has nothing to say in the target language: it is a letter of a sign
+    # the video draws itself, or an empty styling cue. Keeping its English text looked harmless
+    # while it sat under an `{\an8}` tag beside the sign, but an SRT cannot carry that tag, so on
+    # save every one of them drops to the bottom of the screen and flickers over the dialogue -
+    # 3760 fragments in one 86 EIGHTY-SIX episode, 1636 of them overlapping a translated line. The
+    # typesetting stays available in the video's own signs track.
+    held_back = [i for i in range(len(subs)) if i not in sent_cue_ids]
+    if held_back:
+        for i in reversed(held_back):
+            del subs[i]
+        logger.info(f"Left {len(held_back)} cues with nothing to translate out of the saved file")
 
     # Apply timing offset to ALL subtitles so every line is shifted consistently,
     # including any lines the translation skipped or left untouched.
