@@ -1228,29 +1228,31 @@ def test_a_model_that_echoes_the_english_fails_the_job(library, llama, monkeypat
     assert (library.movie / "Arrival.(AI).zh-TW.srt").read_text() == "good translation"
 
 
-def test_an_unanswered_chunk_of_empty_cues_never_gives_a_negative_count(library, llama, monkeypatch, one_request_per_paragraph):
+def test_an_empty_cue_is_in_no_chunk_and_gives_no_negative_count(library, llama, monkeypatch, one_request_per_paragraph):
+    """An empty cue is in no chunk at all (`main.is_translatable`), so this file's one real line is
+    its one request and the counts the message is built from stay coherent.
+
+    What this guards is a negative count. The empty cue used to be a chunk of its own, and a chunk
+    holding nothing translatable that went unanswered could print "-1" in the job's message. No such
+    chunk is made now, so the case cannot arise rather than being handled. An unanswered chunk
+    counted beside an unusable one is `test_unanswered_and_unusable_chunks_are_both_reported`."""
     import translate_gemma
     original = llama.post
     blank_then_line = "1\n00:00:01,000 --> 00:00:02,000\n\n\n2\n00:00:30,000 --> 00:00:31,000\nHello\n"
     (library.movie / "Arrival.en.srt").write_text(blank_then_line)
 
-    def first_unanswered(url, headers=None, json=None, timeout=None):
-        if "Hello" not in chunk_lines(json):
-            llama.status_code = 500
-            try:
-                return original(url, headers=headers, json=json, timeout=timeout)
-            finally:
-                llama.status_code = 200
+    def unusable(url, headers=None, json=None, timeout=None):
+        assert "Hello" in chunk_lines(json), "the empty cue was sent as a request of its own"
         response = original(url, headers=headers, json=json, timeout=timeout)
         response._content = "no ids"
         return response
-    monkeypatch.setattr(translate_gemma.requests, "post", first_unanswered)
+    monkeypatch.setattr(translate_gemma.requests, "post", unusable)
     queue(library, items=[{"kind": "movie", "id": "m1"}])
     run_all()
 
     message = library.client.get("/jobs").json()["jobs"][0]["message"]
-    assert "-1" not in message and "1 of 2 chunks came back with missing" in message
-    assert "did not answer" not in message          # the unanswered chunk held only an empty cue
+    assert "-1" not in message and "1 of 1 chunks came back with missing" in message
+    assert "did not answer" not in message          # every chunk was answered, just not usably
 
 
 def test_the_waiting_note_clears_when_the_limit_does(library, gemini, monkeypatch):

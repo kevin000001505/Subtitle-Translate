@@ -231,7 +231,13 @@ def test_missing_lines_takes_precedence_over_echo_on_the_same_paragraph(
 def test_non_letter_cues_and_empty_styling_cues_do_not_trigger_false_failures(
         library, llama, monkeypatch, one_request_per_paragraph):
     """A lone music note ('♪') staying '♪' is not an echo, and an empty/styling-only
-    cue omitted by the model is not unusable."""
+    cue omitted by the model is not unusable.
+
+    Neither reaches a model any more: `main.is_translatable` keeps a cue of fewer than two letters
+    out of every chunk, so the '♪' and the `<i></i>` are never asked about and can fail nothing.
+    That is why one paragraph is scored here and not two - the '♪' was a paragraph of its own,
+    eight seconds before the dialogue - and why 'Hello.' and 'Goodbye.' are scored as one: with the
+    styling cue between them left out they sit 1.5 s apart, inside GAP_THRESHOLD_MS."""
     source = """1
 00:00:01,000 --> 00:00:02,000
 ♪
@@ -271,8 +277,7 @@ Goodbye.
     run_all()
 
     rows = results_of(library, run)
-    assert [(r["paragraph"], r["status"], r["chrf"]) for r in rows] == [
-        (0, "ok", 100.0), (1, "ok", 100.0)]
+    assert [(r["paragraph"], r["status"], r["chrf"]) for r in rows] == [(0, "ok", 100.0)]
     model, = models_of(library, run)
     assert model["contract_failures"] == {"total": 0, "unusable": 0, "unanswered": 0, "echoed": 0}
 

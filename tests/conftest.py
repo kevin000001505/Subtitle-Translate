@@ -421,15 +421,32 @@ def make_mkv(tmp_path):
     if shutil.which("ffmpeg") is None:
         pytest.skip("ffmpeg not installed")
 
-    def make(path, subtitle=True, large=False):
-        """`large=True` writes a video of at least 128 KB: the smallest file OpenSubtitles can hash."""
+    def make(path, subtitle=True, large=False, tracks=None):
+        """`large=True` writes a video of at least 128 KB: the smallest file OpenSubtitles can hash.
+
+        `tracks` writes several subtitle tracks instead of the one English track, in the order given,
+        each as `(language, title, srt_text)` - a remux carries a signs-and-songs track beside its
+        dialogue, and which one a job extracts is the whole question in such a file. `title` may be
+        None for a track the muxer left unnamed, and `srt_text` defaults to SAMPLE_SRT; give each
+        track its own text where a test has to say which one was extracted."""
         source = "testsrc=s=160x120:d=5" if large else "color=c=black:s=16x16:d=5"
         cmd = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", source]
-        if subtitle:
-            srt = tmp_path / "source.srt"
-            srt.write_text(SAMPLE_SRT)
-            cmd += ["-i", str(srt), "-map", "0", "-map", "1", "-c:v", "ffv1", "-c:s", "srt",
-                    "-metadata:s:s:0", "language=eng"]
+        if tracks is None and subtitle:
+            tracks = [("eng", None, SAMPLE_SRT)]
+        if tracks:
+            for i, track in enumerate(tracks):
+                lang, title, text = (list(track) + [SAMPLE_SRT])[:3]
+                srt = tmp_path / f"source{i}.srt"
+                srt.write_text(text or SAMPLE_SRT)
+                cmd += ["-i", str(srt)]
+            cmd += ["-map", "0"] + [arg for i in range(len(tracks))
+                                    for arg in ("-map", str(i + 1))]
+            cmd += ["-c:v", "ffv1", "-c:s", "srt"]
+            for i, track in enumerate(tracks):
+                lang, title = (list(track) + [None, None])[:2]
+                cmd += [f"-metadata:s:s:{i}", f"language={lang}"]
+                if title:
+                    cmd += [f"-metadata:s:s:{i}", f"title={title}"]
         else:
             cmd += ["-map", "0", "-c:v", "ffv1"]
         subprocess.run(cmd + ["-y", str(path)], check=True)
