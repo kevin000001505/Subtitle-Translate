@@ -1354,12 +1354,14 @@ def reply_covers(batch, raw_text) -> bool:
 
 async def process_single_chunk(index, batch, context_text, total_chunks, progress_counter, translator, target_lang,
                                previous_text=""):
-    async with sem: 
-        batch_text = "\n".join([f"[{idx}] {sub.text}" for idx, sub in batch])
-        previous = (f"PREVIOUS LINES (context only, do not translate):\n{previous_text}\n\n"
-                    if previous_text else "")
+    async with sem:
+        async def ask(cues):
+            """Ask for these cues, as one request."""
+            batch_text = "\n".join([f"[{idx}] {sub.text}" for idx, sub in cues])
+            previous = (f"PREVIOUS LINES (context only, do not translate):\n{previous_text}\n\n"
+                        if previous_text else "")
 
-        prompt = f"""
+            prompt = f"""
         CONTEXT: The movie is about: {context_text[:2000]}...
         TASK: Translate to {target_lang}.
         
@@ -1372,7 +1374,6 @@ async def process_single_chunk(index, batch, context_text, total_chunks, progres
         {batch_text}
         """
 
-        async def ask():
             if translator.backend == "gemini":
                 return await generate_with_gemini(prompt, translator.model, index)
             result_text = await generate_with_llama_swap(batch_text, context_text, translator.model, target_lang,
@@ -1385,18 +1386,37 @@ async def process_single_chunk(index, batch, context_text, total_chunks, progres
                 result_text = await generate_with_gemini(prompt, GEMINI_MODEL, index)
             return result_text
 
-        # A reply that never arrives is already retried inside generate_with_llama_swap; this
-        # retries the other failure, a reply that arrives covering only some of the cues it was
-        # sent. Both fail the file the same way under require_all, so both are worth asking twice.
+        # A reply that never arrives is already retried inside generate_with_llama_swap. This
+        # handles the other failure: a reply that arrives having translated only some of the cues
+        # it was sent, because the model stopped early. The lines it did deliver are kept and only
+        # the rest are asked for again, so a long chunk is finished by a small second request
+        # instead of being thrown away - and with it, under require_all, the whole episode. 86
+        # EIGHTY-SIX S01E16's chunk 39 answered 21 of its 27 cues on nine attempts out of nine,
+        # always stopping at the same place, so asking the same 27 again never finished it.
+        have = {}
+        result_text = None
         for attempt in range(1, CHUNK_ATTEMPTS + 1):
-            result_text = await ask()
-            if result_text is None or reply_covers(batch, result_text):
+            missing = [(idx, sub) for idx, sub in batch if not have.get(idx, "").strip()]
+            if not missing:
+                break
+            result_text = await ask(missing)
+            if result_text is None:
+                break
+            wanted = {idx for idx, _ in missing}
+            have.update({idx: text for idx, text in parse_reply(missing, result_text).items()
+                         if idx in wanted and text.strip()})
+            if all(have.get(idx, "").strip() for idx, _ in batch):
                 break
             if attempt < CHUNK_ATTEMPTS:
-                logger.warning(f"Chunk {index} came back without a translation of every line it was "
-                               f"sent (attempt {attempt} of {CHUNK_ATTEMPTS}); asking again")
+                logger.warning(f"Chunk {index} came back with {len(have)} of {len(batch)} lines "
+                               f"translated (attempt {attempt} of {CHUNK_ATTEMPTS}); asking for the rest")
 
-        if result_text:
+        # The caller parses a reply, so what it gets back is one: the lines gathered over every
+        # attempt, written out as the model should have written them. With nothing gathered at all
+        # the last reply is handed back untouched, so an unanswered chunk still reads as one.
+        reply = "\n".join(f"[{idx}] {have[idx]}" for idx in sorted(have)) if have else result_text
+
+        if reply:
             progress_counter['completed'] += 1
             current = progress_counter['completed']
             if progress_counter.get('report'):
@@ -1405,7 +1425,7 @@ async def process_single_chunk(index, batch, context_text, total_chunks, progres
                 bar = get_progress_bar(current, total_chunks)
                 logger.info(f"PROGRESS: {bar} ({current}/{total_chunks})")
 
-        return result_text
+        return reply
 
 async def translate_single_subtitle(en_sub_path: str, translator: Translator | None = None,
                                     target_lang: str = DEFAULT_TARGET_LANG, progress=None,

@@ -1038,13 +1038,25 @@ def reply_with(monkeypatch, llama, rewrite):
     monkeypatch.setattr(translate_gemma.requests, "post", patched)
 
 
-def test_a_reply_that_merges_lines_fails_the_job(library, llama, monkeypatch):
+def test_a_reply_that_merges_lines_has_the_missing_line_asked_for_again(library, llama, monkeypatch):
+    """A merged reply used to fail the job, because a line of the chunk had no translation.
+
+    The lines a chunk is still missing are asked for again now (`process_single_chunk`), and a
+    merge is missing a line like any other short reply, so the job finishes instead of failing.
+    What that costs is in the first cue: it keeps whatever came back for it, which in a real merge
+    is both speakers' words, and the second line is then translated again on its own. The reply
+    that merges and the reply that stops early look the same from outside - some IDs absent - so
+    nothing here can tell them apart, and a redundant first line is the better of the two against
+    throwing a whole episode away."""
     reply_with(monkeypatch, llama, lambda text: text.splitlines()[0] + " (and the rest)")
     queue(library, items=[{"kind": "movie", "id": "m1"}])
     run_all()
 
-    assert library.client.get("/jobs").json()["jobs"][0]["status"] == "failed"
-    assert not (library.movie / "Arrival.(AI).zh-TW.srt").exists()
+    import pysubs2
+    assert library.client.get("/jobs").json()["jobs"][0]["status"] == "done"
+    saved = [s.text for s in pysubs2.load(str(library.movie / "Arrival.(AI).zh-TW.srt"))]
+    assert saved == ["zh-TW: Hello (and the rest)", "zh-TW: Goodbye (and the rest)"], \
+        "every cue has a translation of its own line"
 
 
 def test_a_reply_numbered_from_one_fails_the_job(library, llama, monkeypatch):
