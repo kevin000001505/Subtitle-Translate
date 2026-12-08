@@ -25,11 +25,32 @@ const SYNC_REFERENCE = { auto: 'the best reference', srt: 'the English subtitle'
 
 // The ops the toolbar offers: the label on its button, and the one line it adds to
 // a job row. A job row whose op is not in this table is history: see renderJobs.
+// A translate job names the languages it goes between once it knows them: the source language is
+// empty until the job has found its source subtitle, which for a job that extracts or downloads
+// one is minutes after the row appeared, so until then the row says only where it is going.
 const OPS = {
-    translate: { label: 'Translate', meta: (j) => `to ${j.target_lang} with ${j.model}` },
+    translate: { label: 'Translate', meta: (j) => `${j.source_lang ? `${j.source_lang} → ${j.target_lang}` : `to ${j.target_lang}`} with ${j.model}` },
     sync: { label: 'Sync', meta: (j) => `${j.target_lang} against ${SYNC_REFERENCE[j.params.priority] || j.params.priority}` },
     benchmark: { label: 'Benchmark', meta: (j) => `to ${j.target_lang} with ${j.model}` },
 };
+
+// What a job row says about where the work came from (GLOSSARY: Job origin). Every job is in one
+// list whoever asked for it, so the list has to say which: work this page queued, and work that
+// arrived on its own through /translate, which today is Bazarr's post-processing hook.
+const ORIGINS = {
+    library: { label: 'Library', title: 'Queued from this page' },
+    api: { label: 'API', title: 'Posted to /translate — Bazarr’s post-processing hook does this' },
+};
+
+// The ops a finished job can be queued again as. A benchmark job belongs to its run, which is
+// started again as a run, so its row offers no Rerun (the backend refuses one).
+const RERUNNABLE_OPS = ['translate', 'sync', 'convert'];
+
+function ordinal(n) {
+    const tens = n % 100;
+    if (tens >= 11 && tens <= 13) return `${n}th`;
+    return `${n}${['th', 'st', 'nd', 'rd'][n % 10] || 'th'}`;
+}
 
 const STATUS_LABEL = {
     done: 'Done', partial: 'Partial', missing: 'Missing',
@@ -1295,27 +1316,84 @@ function renderJobs(list, active) {
     const ol = $('jobs-list');
     ol.innerHTML = '';
     if (!list.length) {
-        ol.append(el('li', { className: 'muted job', textContent: 'No jobs yet. Select posters and press the button above.' }));
+        ol.append(el('li', { className: 'muted job', textContent: 'No jobs yet. Select posters and press the button above. Work Bazarr sends to this service shows up here too.' }));
         return;
     }
-    for (const j of list) {
-        // A known op adds its own line. An op this version does not know - a shift
-        // job the user finished before Shift timing went - shows as plain
-        // "<op> <lang>" text, so the old row still reads.
-        const known = OPS[j.op];
-        const meta = known ? `  ${known.label} ${known.meta(j)}` : `  ${j.op} ${j.target_lang}`;
-        const li = el('li', { className: 'job' },
-            el('div', {}, el('span', { className: 'job-title', textContent: j.title || j.video_path }),
-                el('span', { className: 'job-meta', textContent: meta })),
-            el('div', { className: `job-status ${j.status}`, textContent: j.status === 'running' ? `${Math.round(j.progress)}%` : j.status }));
-        if (j.status === 'running') {
-            const bar = el('div', { className: 'bar' }, el('div'));
-            bar.firstChild.style.width = `${j.progress}%`;
-            li.append(bar);
-        }
-        if (j.message) li.append(el('div', { className: 'job-msg', textContent: j.message }));
-        ol.append(li);
+    for (const j of list) ol.append(jobRow(j));
+}
+
+function jobRow(j) {
+    // A known op adds its own line. An op this version does not know - a shift
+    // job the user finished before Shift timing went - shows as plain
+    // "<op> <lang>" text, so the old row still reads.
+    const known = OPS[j.op];
+    const meta = known ? `  ${known.label} ${known.meta(j)}` : `  ${j.op} ${j.target_lang}`;
+    const where = ORIGINS[j.origin];
+    const head = el('div', {}, el('span', { className: 'job-title', textContent: j.title || j.video_path }),
+        el('span', { className: 'job-meta', textContent: meta }));
+    // Only a queued job carries a place in the queue, and it is the queue's intention rather than a
+    // promise: the runner passes over a job whose backend is waiting out Gemini's daily limit.
+    if (j.queue_position) head.append(el('span', { className: 'job-meta job-position',
+                                                   textContent: `  ${ordinal(j.queue_position)} in the queue` }));
+    const li = el('li', { className: 'job' }, head,
+        el('div', { className: `job-status ${j.status}`, textContent: j.status === 'running' ? `${Math.round(j.progress)}%` : j.status }));
+    if (where) li.append(el('span', { className: 'job-origin', textContent: where.label, title: where.title }));
+    if (j.status === 'running') {
+        const bar = el('div', { className: 'bar' }, el('div'));
+        bar.firstChild.style.width = `${j.progress}%`;
+        li.append(bar);
     }
+    if (j.message) li.append(el('div', { className: 'job-msg', textContent: j.message }));
+    const action = jobAction(j);
+    if (action) li.append(el('div', { className: 'job-actions' }, action));
+    return li;
+}
+
+function jobAction(j) {
+    // One button per row, because a job is only ever in one of these two places: it is on its way
+    // and can be stopped, or it is over and can be run again. A running job that has already been
+    // asked to stop says so and cannot be asked twice - the stop takes effect between chunks, so
+    // there is a wait between the press and the row changing.
+    if (j.status === 'queued') {
+        return el('button', { className: 'link job-stop', textContent: 'Remove',
+                              title: 'Take this job out of the queue', onclick: () => stopJob(j) });
+    }
+    if (j.status === 'running') {
+        if (j.op !== 'translate') return null;        // only a translate job can be stopped partway
+        return el('button', { className: 'link job-stop', disabled: !!j.cancel_requested,
+                              textContent: j.cancel_requested ? 'Stopping…' : 'Stop',
+                              title: 'Stop after the chunks already sent; nothing is saved',
+                              onclick: () => stopJob(j) });
+    }
+    if (RERUNNABLE_OPS.includes(j.op)) {
+        return el('button', { className: 'link job-rerun', textContent: 'Rerun',
+                              title: 'Queue the same work again, overwriting what it wrote',
+                              onclick: () => rerunJob(j) });
+    }
+    return null;
+}
+
+async function stopJob(j) {
+    try {
+        const body = await api(`/jobs/${j.id}`, { method: 'DELETE' });
+        toast(body.status === 'removed' ? 'Taken out of the queue'
+                                        : 'Stopping after the chunks already sent — nothing will be saved');
+    } catch (e) {
+        toast(`Could not stop: ${e.message}`);
+    }
+    refreshJobs();
+}
+
+async function rerunJob(j) {
+    try {
+        const body = await api(`/jobs/${j.id}/rerun`, { method: 'POST' });
+        toast(body.created ? `Queued again as job ${body.job.id}` : `Already queued as job ${body.job.id}`);
+    } catch (e) {
+        toast(`Could not rerun: ${e.message}`);
+    }
+    refreshJobs();
+    // A rerun overwrites, so the title it is about is no longer done until the job says so.
+    reloadLibraryAndPanel();
 }
 
 // 10. Utilities ────────────────────────────────────────────────

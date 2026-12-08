@@ -355,6 +355,11 @@ def opensubtitles(monkeypatch):
 @pytest.fixture(autouse=True)
 def isolated_app(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "DB_FILE", str(tmp_path / "queue.db"))
+    # A job that reached Gemini's daily limit blocks the backend for GEMINI_RETRY_SECONDS, in a
+    # module global that outlives the test that set it: without this, a test that hits the limit
+    # makes the next test's Gemini job wait its turn forever. The `library` fixture has always
+    # cleared it; every test needs it now that a /translate request is a job too.
+    monkeypatch.setattr(main, "_gemini_blocked_until", 0.0)
     main.init_db()
 
     async def no_sleep(_seconds):
@@ -912,6 +917,35 @@ def messages_of(seen) -> list:
 def phase_updates(seen, phase: str) -> list:
     """The job-record updates that carry this phase's message, in order."""
     return [fields for fields in seen if (fields.get("message") or "").startswith(phase)]
+
+
+def queued_job_ids() -> list:
+    """The ids of the jobs waiting to run, in the order the runner would take them."""
+    return [job["id"] for job in main.jobs.recent(main.DB_FILE) if job["status"] == "queued"]
+
+
+def drain_jobs(limit=50) -> int:
+    """Run the queued jobs the way the worker would, and return how many ran.
+
+    The job worker is a task of the app's lifespan, and a TestClient request does not start it,
+    so a test that queues work runs the queue itself. It stops when the job the runner claimed is
+    back in the queue: a translate job that reached Gemini's daily limit puts itself there, and
+    running it again would only queue it again.
+    """
+    ran = 0
+    for _ in range(limit):
+        waiting = queued_job_ids()
+        if not asyncio.run(main.run_next_job()):
+            return ran
+        ran += 1
+        if queued_job_ids() == waiting:
+            return ran
+    raise AssertionError(f"the queue was still handing out jobs after {limit} of them")
+
+
+def job_statuses() -> list:
+    """Every job in the queue as (status, message), in the order the jobs view lists them."""
+    return [(job["status"], job["message"]) for job in main.jobs.recent(main.DB_FILE)]
 
 
 def job_view(lib) -> tuple:
