@@ -1,8 +1,11 @@
 import pytest
 
-from subtitle_files import (NAMING_UNRECOGNISED, ai_subtitle_path, canonical_lang, done_subtitle_paths,
-                            is_source_subtitle, output_subtitle_path, partial_subtitle_path, sidecar_reading,
-                            sidecar_subtitle_path)
+from subtitle_files import (NAMING_UNRECOGNISED, SOURCE_LANGS, ai_subtitle_path, canonical_lang,
+                            done_subtitle_paths, existing_translation_paths, is_source_subtitle,
+                            output_subtitle_path, partial_subtitle_path,
+                            preferred_source_subtitles, sidecar_reading, sidecar_subtitle_path,
+                            source_langs, stream_lang_spellings, strip_source_suffix,
+                            subtitle_source_lang)
 
 
 @pytest.mark.parametrize("lang", ["zh-TW", "ja"])
@@ -56,11 +59,101 @@ def test_an_extraction_writes_to_a_partial_next_to_the_english_source():
     assert partial_subtitle_path("/media/M/Movie.en.srt") == "/media/M/Movie.en.srt.partial"
 
 
-@pytest.mark.parametrize("path", ["/media/M/Movie.en.srt.partial", "/media/M/Movie.partial"])
+@pytest.mark.parametrize("path", ["/media/M/Movie.en.srt.partial", "/media/M/Movie.ja.srt.partial",
+                                 "/media/M/Movie.partial"])
 def test_a_partial_is_not_a_source_subtitle(path):
     """A partial is only ever the temporary file behind a real subtitle, so no check that
-    looks for English sources picks it up."""
+    looks for source subtitles picks it up."""
     assert not is_source_subtitle(path)
+
+
+# ---------- the source languages, and which one a name is in ----------
+
+def test_english_comes_before_japanese_in_the_source_languages():
+    """The order is the preference: an English subtitle is what most titles have and what the
+    models were measured on, and Japanese is what an anime title has instead."""
+    assert SOURCE_LANGS == ("en", "ja")
+
+
+@pytest.mark.parametrize("path, lang", [
+    ("/media/M/Movie.en.srt", "en"),
+    ("/media/M/Movie.EN.srt", "en"),          # a name spells the language any way
+    ("/media/M/Movie.ja.srt", "ja"),
+    ("/media/M/Movie.JA.srt", "ja"),
+    ("/media/M/Movie.cht.srt", None),         # Chinese is a target, never a source
+    ("/media/M/Movie.jpn.srt", None),         # a sidecar names a language as a LANGUAGES code
+    ("/media/M/Movie.srt", None),
+    ("/media/M/Movie.mkv", None),
+])
+def test_a_name_says_which_source_language_its_subtitle_is_in(path, lang):
+    """The language and not a yes: the caller passes this straight to the model, and a prompt
+    naming English over Japanese cues asks for a translation of text that is not there."""
+    assert subtitle_source_lang(path) == lang
+    assert is_source_subtitle(path) == (lang is not None)
+
+
+@pytest.mark.parametrize("path", ["/media/M/Movie.en.srt", "/media/M/Movie.ja.srt"])
+def test_a_source_subtitle_in_either_language_strips_to_the_videos_own_name(path):
+    """Both strip to the same name, which is what makes two sidecars of one episode one episode."""
+    assert strip_source_suffix(path) == "/media/M/Movie"
+
+
+def test_stripping_a_name_that_is_no_source_subtitle_is_refused():
+    with pytest.raises(ValueError):
+        strip_source_suffix("/media/M/Movie.cht.srt")
+
+
+@pytest.mark.parametrize("target, langs", [
+    ("zh-TW", ("en", "ja")),
+    ("ja", ("en",)),            # a subtitle is no source for a translation into its own language
+    ("JA", ("en",)),            # however the request spelled the code
+    ("en", ("ja",)),
+])
+def test_the_target_language_is_left_out_of_the_source_languages(target, langs):
+    assert source_langs(target) == langs
+
+
+@pytest.mark.parametrize("lang, spellings", [
+    ("en", {"en", "eng"}),
+    ("ja", {"ja", "jpn", "jp"}),
+])
+def test_an_embedded_tracks_language_tag_is_read_through_the_alias_table(lang, spellings):
+    """A muxer writes the track's language as a two- or three-letter tag, so the tag cannot be
+    compared to a LANGUAGES code directly."""
+    assert set(stream_lang_spellings(lang)) == spellings
+
+
+def test_a_spelling_that_only_says_chinese_names_no_source_language():
+    """`chi` says "Chinese" and no more, and no source language is reached by guesswork."""
+    assert "chi" not in stream_lang_spellings("zh-TW")
+
+
+# ---------- one source subtitle per video ----------
+
+def test_the_english_of_an_episode_is_preferred_to_its_japanese():
+    """Both translate to the same `S01E01.(AI).zh-TW.srt`, so translating both would spend a model
+    on the Japanese only to have it overwrite, or be overwritten by, the English."""
+    assert preferred_source_subtitles(
+        ["S01E01.ja.srt", "S01E01.en.srt", "S01E02.ja.srt", "S01E03.en.srt",
+         "S01E01.mkv", "S01E01.cht.srt"]) == [
+        "S01E01.en.srt", "S01E02.ja.srt", "S01E03.en.srt"]
+
+
+def test_japanese_is_the_only_candidate_when_the_target_is_english():
+    assert preferred_source_subtitles(["S01E01.ja.srt", "S01E01.en.srt"],
+                                      source_langs("en")) == ["S01E01.ja.srt"]
+
+
+def test_a_japanese_source_is_answered_by_the_same_two_files_an_english_one_is():
+    """`(AI)` naming is untouched by the source language (ADR 0005): a Japanese source writes the
+    same `(AI)` file, and the plain `<lang>.srt` Bazarr wrote still counts as done."""
+    assert existing_translation_paths("/media/M/Movie.ja.srt", "zh-TW") == (
+        "/media/M/Movie.(AI).zh-TW.srt", "/media/M/Movie.zh-TW.srt")
+
+
+@pytest.mark.parametrize("lang", ["zh-TW", "ja"])
+def test_the_translation_of_a_japanese_srt_sits_next_to_the_video_with_the_ai_mark(lang):
+    assert output_subtitle_path("/media/M/Movie.ja.srt", lang) == f"/media/M/Movie.(AI).{lang}.srt"
 
 
 @pytest.mark.parametrize("source, naming, langs, marker, ai", [

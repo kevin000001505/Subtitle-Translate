@@ -229,9 +229,11 @@ class TranslateGemmaClient:
         translate them too, and the caller drops IDs outside the batch.
 
         source_lang is the language batch_text is written in, named in the
-        prompt each branch builds. It defaults to SOURCE_LANG, which every
-        translate job has (GLOSSARY: English source): only a caller that reads
-        its own source subtitle has another."""
+        prompt each branch builds. It defaults to SOURCE_LANG, the first source
+        language (GLOSSARY: Source language), so a caller translating English
+        need not name it; a caller holding a source subtitle in another language
+        must pass that language, or the model is told Japanese cues are
+        English."""
         reply, _ = await self.translate_counted(batch_text, context_text, model,
                                                 target_lang, previous_text, source_lang)
         return reply

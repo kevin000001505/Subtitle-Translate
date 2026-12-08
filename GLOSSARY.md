@@ -59,7 +59,7 @@ The one mark a title carries on a library page or a show page; the API names thi
 _Avoid_: status icon, marker, translation state
 
 **Convert job**:
-The job that writes a title's `zh-TW` sidecar from a Chinese subtitle already next to its video, so text the operator already has becomes the one file a **badge** answers `done` for. It reads one of the item's **listed sidecars** — the Chinese one its name names, a spelling that says which script it is beating one that says only "Chinese", and a Traditional source beating a Simplified one because it is the less destructive read — and writes `<video>.zh-TW.srt` through a **partial subtitle**, converted cue by cue with OpenCC and with every cue timing carried over untouched. It reports `done` naming the file it wrote, the source it read, the conversion applied and the encoding the source was read as — utf-8 first, a UTF-16 byte order mark read for what it says, and the two legacy Chinese encodings ordered by the script the sidecar's name declares, since each of them decodes the other's bytes into wrong characters without failing; a reading is judged by what it produced and not by having produced anything, so one that yields a NUL character, text no Chinese subtitle would be written with, or no subtitle at all is rejected and a file no encoding reads plausibly is refused rather than guessed at; `skipped` when a `zh-TW` sidecar is already there and no overwrite was asked for; and `failed`, having written nothing, when the video is gone, no Chinese sidecar sits beside it, no encoding reads the source as a subtitle, the source holds too little Chinese for its script to be measured, or a sidecar already in the way, read as the rename is about to happen, holds cues the conversion would replace with a fraction of their count. It runs no model, asks OpenSubtitles nothing, needs no **English source**, counts no subtitle inside the video file, and never guesses which conversion to apply: a name that says only "Chinese" is routed by measuring the file's own text, and a file too short to measure is refused rather than routed. Only `zh-TW` is written, and a convert job for any other target language is refused.
+The job that writes a title's `zh-TW` sidecar from a Chinese subtitle already next to its video, so text the operator already has becomes the one file a **badge** answers `done` for. It reads one of the item's **listed sidecars** — the Chinese one its name names, a spelling that says which script it is beating one that says only "Chinese", and a Traditional source beating a Simplified one because it is the less destructive read — and writes `<video>.zh-TW.srt` through a **partial subtitle**, converted cue by cue with OpenCC and with every cue timing carried over untouched. It reports `done` naming the file it wrote, the source it read, the conversion applied and the encoding the source was read as — utf-8 first, a UTF-16 byte order mark read for what it says, and the two legacy Chinese encodings ordered by the script the sidecar's name declares, since each of them decodes the other's bytes into wrong characters without failing; a reading is judged by what it produced and not by having produced anything, so one that yields a NUL character, text no Chinese subtitle would be written with, or no subtitle at all is rejected and a file no encoding reads plausibly is refused rather than guessed at; `skipped` when a `zh-TW` sidecar is already there and no overwrite was asked for; and `failed`, having written nothing, when the video is gone, no Chinese sidecar sits beside it, no encoding reads the source as a subtitle, the source holds too little Chinese for its script to be measured, or a sidecar already in the way, read as the rename is about to happen, holds cues the conversion would replace with a fraction of their count. It runs no model, asks OpenSubtitles nothing, needs no **source subtitle**, counts no subtitle inside the video file, and never guesses which conversion to apply: a name that says only "Chinese" is routed by measuring the file's own text, and a file too short to measure is refused rather than routed. Only `zh-TW` is written, and a convert job for any other target language is refused.
 _Avoid_: conversion job, OpenCC job, convert translation, transcode
 
 **Convertible mark**:
@@ -114,7 +114,7 @@ What a page says about one **listed sidecar**'s name, in that file's entry of it
 _Avoid_: subtitle status, subtitle language, language guess
 
 **AI mark**:
-What a **subtitle reading** carries when a **listed sidecar**'s name is one this service writes for a translation of its own: the name holds `(AI)` — `Movie.(AI).zh-TW.srt` for the translation of `Movie.en.srt`, `Movie(AI).zh-TW.srt`, `Movie.cht(AI).ja.srt` — or puts the subtitle format it was translated out of before the language it wrote, `Movie.ass.ja.srt`. It is read out of the name alone, so a hand-made file named the same way carries it too: the reading claims no more than the name says, and never a file the service knows it wrote.
+What a **subtitle reading** carries when a **listed sidecar**'s name is one this service writes for a translation of its own: the name holds `(AI)` — `Movie.(AI).zh-TW.srt` for the translation of `Movie.en.srt` or of `Movie.ja.srt` — the naming is untouched by which **source language** was read (ADR 0005) — `Movie(AI).zh-TW.srt`, `Movie.cht(AI).ja.srt` — or puts the subtitle format it was translated out of before the language it wrote, `Movie.ass.ja.srt`. It is read out of the name alone, so a hand-made file named the same way carries it too: the reading claims no more than the name says, and never a file the service knows it wrote.
 _Avoid_: machine translation flag, bot badge, AI badge
 
 **Naming marker**:
@@ -140,18 +140,28 @@ A run of subtitle cues with no pause longer than `PARAGRAPH_GAP_MS` between them
 _Avoid_: batch, block
 
 **Chunk**:
-The cues of one request: consecutive whole **paragraphs**, filled to `PARAGRAPH_TARGET_CHARS` English characters and never over `PARAGRAPH_MAX_CHARS`. Most paragraphs are a line or two, so a chunk usually carries several of them — one round trip, one prompt preamble and (with Gemini) one of the day's calls for a whole scene rather than for each exchange. A **translate job**'s progress, its failure counts and its daily-limit check are all per chunk. `PARAGRAPH_TARGET_CHARS=0` puts one paragraph in each chunk. TranslateGemma is the exception: its chunk is always one paragraph, sent with no **context lines** (ADR 0004).
+The cues of one request: consecutive whole **paragraphs**, filled to `PARAGRAPH_TARGET_CHARS` characters of the **source subtitle** and never over `PARAGRAPH_MAX_CHARS`. Most paragraphs are a line or two, so a chunk usually carries several of them — one round trip, one prompt preamble and (with Gemini) one of the day's calls for a whole scene rather than for each exchange. A **translate job**'s progress, its failure counts and its daily-limit check are all per chunk. `PARAGRAPH_TARGET_CHARS=0` puts one paragraph in each chunk. TranslateGemma is the exception: its chunk is always one paragraph, sent with no **context lines** (ADR 0004).
 
 A **benchmark run** sends the same chunk a **translate job** would, and scores each **paragraph** in it that the **reference subtitle** covers (ADR 0003) — which is how a run sees whether a model holds the `[ID]` contract across a chunk's 40-odd lines rather than across one exchange. So a run's progress and its daily-limit check are per chunk as a job's are, while its stored rows and every figure it reports stay per paragraph. A paragraph the chunk carries that no reference cue overlaps is translated with the rest and then dropped: it cannot be scored against anything (ADR 0002). For TranslateGemma the sampled chunk is the same, but each covered paragraph in it is sent as a request of its own and an uncovered one is not sent (ADR 0004).
 _Avoid_: batch, block, window
 
 **Context lines**:
-The `CONTEXT_LINES` English cues just before a **chunk**, sent with it so its first line is not translated blind. They are English only, never earlier translations, so every chunk's request can run at the same time. Whatever the model returns for them is dropped. TranslateGemma is sent none: its template cannot mark them as context (ADR 0004).
+The `CONTEXT_LINES` cues of the **source subtitle** just before a **chunk**, sent with it so its first line is not translated blind. They are always the source's own cues, never earlier translations, so every chunk's request can run at the same time. Whatever the model returns for them is dropped. TranslateGemma is sent none: its template cannot mark them as context (ADR 0004).
 _Avoid_: lead-in, history
 
-**English source**:
-The English subtitle a translate job translates, and where it came from. A job looks it up in one step, in this order: an existing `.en.srt` next to the video, then a **hash match** downloaded from OpenSubtitles, then the best **title match** from OpenSubtitles, then extraction from the video. A finished job's message names it: `Wrote <file> (English: existing .en.srt)`, `(English: OpenSubtitles hash match)`, `(English: OpenSubtitles title match)`, or `(English: extracted from the video)`.
-_Avoid_: source file, input subtitle
+**Source language**:
+One of the languages this service translates out of, in the order a translate job prefers them: English, then Japanese (`subtitle_files.SOURCE_LANGS`). English comes first because it is the language most titles have a subtitle in and the one the models were measured on; Japanese is there because almost every anime title has a Japanese subtitle and no English one at all — 382 Japanese against 28 English over one 18-series Bazarr run — so an anime library has nothing to translate until Japanese counts as a source. Nothing detects anime: a title is translated out of whichever source language actually sits next to its video, which is the same rule for a live-action show that only has a Japanese subtitle. The target language is always left out of the list (`subtitle_files.source_langs`), because a subtitle is no source for a translation into its own language: a job writing `ja` reads English only. A **convert job**, which reads Chinese, has no source language: it is not a translation.
+_Avoid_: input language, original language, English source
+
+**Source subtitle**:
+The subtitle a translation reads from, in whatever **source language** it is written in, and where it came from.
+
+A **translate job** looks its own up in one step, in this order: a sidecar already next to the video in a source language, English before Japanese (`.en.srt`, then `.ja.srt`), then a **hash match** downloaded from OpenSubtitles, then the best **title match** from OpenSubtitles, then extraction from the video. Every sidecar is read before the network is, because a file already on disk is certain, costs nothing and is timed to this exact release where an OpenSubtitles title match may not be. Only this video's own sidecars are ever read: an episode with no source of its own fails rather than being translated from its neighbour's subtitle under its own name. OpenSubtitles is searched for English only, so a Japanese source is always a file the library already holds or a track inside the video.
+
+A finished job's message names the language it read and then the file: `Wrote <file> (English: existing .en.srt)`, `(Japanese: existing .ja.srt)`, `(English: OpenSubtitles hash match)`, `(English: OpenSubtitles title match)`, or `(Japanese: extracted from the video)`. The language reaches the model too: the prompt is built out of it (`translate_gemma.translategemma_prompt`), so a Japanese job asks for a Japanese-to-Chinese translation and not an English one.
+
+A **benchmark run**'s source subtitle is the one its **test case** names, in whatever language that case was registered for, and needs no lookup.
+_Avoid_: source file, input subtitle, original subtitle, English source
 
 **Hash match**:
 A subtitle OpenSubtitles says was made for this exact video file. The job hashes the file — its size plus its first and last 64 KB — searches that hash with `languages=en`, and takes a result whose `moviehash_match` is true. Its timing fits this release, so a job takes it before any **title match**. A file under 128 KB has no hash, so a job can only look for a title match for it.
@@ -166,15 +176,15 @@ The three settings a download needs: an API key, a username and a password. With
 _Avoid_: OpenSubtitles credentials, API key alone
 
 **Search phase**:
-What a translate job's message says while it asks OpenSubtitles for its **English source**: `Searching OpenSubtitles for an English subtitle`. One phase covers both searches: the search by file hash, and the title search when it finds no hash match. A job writes no `progress` number while it searches. A job that already has an `.en.srt`, or that has no OpenSubtitles account, says nothing about searching.
+What a translate job's message says while it asks OpenSubtitles for its **source subtitle**: `Searching OpenSubtitles for an English subtitle`. It says English because OpenSubtitles is searched for English only. One phase covers both searches: the search by file hash, and the title search when it finds no hash match. A job writes no `progress` number while it searches. A job that already has a sidecar in a **source language**, or that has no OpenSubtitles account, says nothing about searching.
 _Avoid_: searching status, OpenSubtitles status
 
 **Partial subtitle**:
-The temporary file a run writes before it becomes the subtitle it is named for: `<video>.en.srt.partial` for an **English source** an extraction or an OpenSubtitles download fetches, and `<video>.zh-TW.srt.partial` for the sidecar a **convert job** writes. Only a complete result is renamed, so a failed or killed run leaves no empty `.en.srt` that the next job would mistake for a real source, and no empty `.zh-TW.srt` that a **badge** would answer `done` for. A leftover partial is removed by the run that failed or by the next attempt, and nothing reads it as a subtitle: no file check, no media server listing, and no **convert job** looking for a source.
+The temporary file a run writes before it becomes the subtitle it is named for: `<video>.en.srt.partial` or `<video>.ja.srt.partial` for a **source subtitle** an extraction or an OpenSubtitles download fetches — named for the **source language** of the track that was chosen — and `<video>.zh-TW.srt.partial` for the sidecar a **convert job** writes. Only a complete result is renamed, so a failed or killed run leaves no empty source subtitle that the next job would mistake for a real one, and no empty `.zh-TW.srt` that a **badge** would answer `done` for. A leftover partial is removed by the run that failed or by the next attempt, and nothing reads it as a subtitle: no file check, no media server listing, and no **convert job** looking for a source.
 _Avoid_: temp file, half-written subtitle
 
 **Extraction phase**:
-What a translate job's message says while ffmpeg reads the video for its **English source**: `Extracting the English subtitle from the video`, then the same with `(NN%)` as ffmpeg reports how far it has read. A job writes no `progress` number while it extracts, so a progress number always means translation. The message is cleared when the lookup ends. A video that names no duration gets no percentage.
+What a translate job's message says while ffmpeg reads the video for its **source subtitle**: `Extracting the source subtitle from the video`, then the same with `(NN%)` as ffmpeg reports how far it has read. Which track is read is decided by **source language**, English before Japanese, and the file it writes is named for the language of the track it took. A job writes no `progress` number while it extracts, so a progress number always means translation. The message is cleared when the lookup ends. A video that names no duration gets no percentage.
 _Avoid_: extracting status, ffmpeg progress
 
 
@@ -192,11 +202,6 @@ _Avoid_: test pair, fixture, sample
 The target-language subtitle a benchmark run scores against, copied and hashed when
 its test case is registered. It is never a subtitle this service wrote.
 _Avoid_: ground truth, gold subtitle, target subtitle
-
-**Source subtitle**:
-The subtitle a benchmark run translates from, in whatever language its test case
-names. Distinct from the **English source**, which only a translate job has.
-_Avoid_: input subtitle, original subtitle
 
 **Coverage**:
 The share of a **test case**'s source paragraphs that have an overlapping
@@ -228,6 +233,7 @@ _Avoid_: library cache, Jellyfin cache, snapshot
 - A **benchmark run** scores many models against many **test cases**
 - A **benchmark run** asks for one **chunk** per request and records a figure per **paragraph** inside it
 - A **test case** pairs one **source subtitle** with one **reference subtitle**
+- A **translate job** reads one **source subtitle**, in the first **source language** that title actually has a subtitle in
 - Registering a show creates one **test case** per episode that has both subtitles
 - A **benchmark run** writes no subtitle file, so it never produces a **listed sidecar**
 - A **convert job** reads one of a title's **listed sidecars** and writes the one sidecar a **badge** answers `done` for

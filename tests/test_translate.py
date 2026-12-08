@@ -73,7 +73,7 @@ def test_a_failing_local_model_falls_back_to_gemini_by_default(media, llama, gem
     translate(media)
 
     assert lines(media / "Movie.(AI).zh-TW.srt")[0] == (500, 1500, "gemini: Hello")
-    assert "Translate to zh-TW" in gemini.prompts[0]
+    assert "Translate from English to zh-TW" in gemini.prompts[0]
     assert gemini.models_used == ["gemini-2.5-flash-lite"]
 
 
@@ -144,7 +144,7 @@ def test_a_chosen_gemini_model_is_asked_for_the_requested_language(media, llama,
                       translator=main.Translator(backend="gemini", model="gemini-2.5-pro"))
 
     assert gemini.models_used == ["gemini-2.5-pro"]
-    assert "Translate to ja." in gemini.prompts[0]
+    assert "Translate from English to ja." in gemini.prompts[0]
     assert llama.requests == []
     assert lines(media / "Movie.(AI).ja.srt")[0] == (500, 1500, "gemini: Hello")
 
@@ -320,13 +320,77 @@ def test_a_single_english_subtitle_path_translates_that_file_not_its_neighbour(m
     assert sorted(p.name for p in media.iterdir()) == ["A.(AI).zh-TW.srt", "A.en.srt", "B.(AI).zh-TW.srt", "B.en.srt"]
 
 
-def test_a_video_path_uses_an_english_subtitle_in_its_folder(media, llama):
+def test_a_video_path_uses_its_own_english_subtitle(media, llama):
     (media / "Movie.en.srt").write_text(SAMPLE_SRT)
     (media / "Movie.mkv").write_bytes(b"")
 
     translate(media / "Movie.mkv")
 
     assert (media / "Movie.(AI).zh-TW.srt").exists()
+
+
+# ---------- the file that was posted is the file that is translated ----------
+
+OTHER_SRT = """1
+00:00:09,000 --> 00:00:10,000
+This line belongs to episode nine.
+"""
+
+
+def test_a_posted_japanese_subtitle_is_translated_as_japanese(media, llama):
+    """The anime case through the endpoint Bazarr posts to: the `.ja.srt` is translated where it
+    is, under the same `(AI)` name an English source would have written."""
+    (media / "S01E09.ja.srt").write_text(SAMPLE_SRT)
+
+    translate(media / "S01E09.ja.srt")
+
+    assert lines(media / "S01E09.(AI).zh-TW.srt")[0] == (500, 1500, "zh-TW: Hello")
+    assert "professional Japanese (ja) to Traditional Chinese (Taiwan) (zh-TW) translator" in \
+        llama.requests[0]["json"]["prompt"]
+
+
+def test_a_posted_japanese_subtitle_is_never_swapped_for_another_episodes_file(media, llama):
+    """The bug this closes: a path that was not an `.en.srt` used to be dropped in favour of the
+    first English subtitle in the whole season folder, so posting S01E09's Japanese translated
+    S01E01's English and wrote the result as S01E01's. Bazarr posts one path per download, and
+    that path is the episode it means."""
+    (media / "S01E01.en.srt").write_text(OTHER_SRT)
+    (media / "S01E09.ja.srt").write_text(SAMPLE_SRT)
+
+    translate(media / "S01E09.ja.srt")
+
+    assert sorted(p.name for p in media.iterdir()) == [
+        "S01E01.en.srt", "S01E09.(AI).zh-TW.srt", "S01E09.ja.srt"]
+    assert lines(media / "S01E09.(AI).zh-TW.srt")[0] == (500, 1500, "zh-TW: Hello")
+
+
+def test_a_posted_path_in_no_source_language_is_refused_and_translates_nothing(media, llama):
+    """A Chinese subtitle is not a source, and used to send the whole folder's first English
+    subtitle to a model under its own name. Nothing else is translated in its place."""
+    (media / "S01E01.en.srt").write_text(OTHER_SRT)
+    (media / "S01E09.cht.srt").write_text(SAMPLE_SRT)
+
+    translate(media / "S01E09.cht.srt")
+
+    assert llama.requests == []
+    assert sorted(p.name for p in media.iterdir()) == ["S01E01.en.srt", "S01E09.cht.srt"]
+
+
+def test_a_folder_with_both_languages_translates_each_episode_once(media, llama):
+    """One source per episode: S01E01 has both, so only its English is translated, and S01E02 has
+    only Japanese, so that is what it is translated from."""
+    (media / "S01E01.en.srt").write_text(SAMPLE_SRT)
+    (media / "S01E01.ja.srt").write_text(SAMPLE_SRT)
+    (media / "S01E02.ja.srt").write_text(SAMPLE_SRT)
+
+    translate(media)
+
+    assert sorted(p.name for p in media.iterdir()) == [
+        "S01E01.(AI).zh-TW.srt", "S01E01.en.srt", "S01E01.ja.srt",
+        "S01E02.(AI).zh-TW.srt", "S01E02.ja.srt"]
+    sources = sorted("Japanese" if "Japanese" in r["json"]["prompt"] else "English"
+                     for r in llama.requests)
+    assert sources == ["English", "Japanese"]
 
 
 def test_translategemma_is_told_the_source_is_english(media, llama):

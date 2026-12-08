@@ -28,7 +28,8 @@ def answered(batch, replies, translator=CHAT):
     """Run one chunk, answering the attempts with `replies` in turn; returns (reply, attempts)."""
     sent = []
 
-    async def fake_generate(batch_text, context_text, model, target_lang, previous_text=""):
+    async def fake_generate(batch_text, context_text, model, target_lang, previous_text="",
+                            source_lang="en"):
         sent.append(batch_text)
         return replies[min(len(sent) - 1, len(replies) - 1)]
 
