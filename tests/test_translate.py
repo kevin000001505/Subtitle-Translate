@@ -22,7 +22,7 @@ def test_translating_a_folder_writes_zh_tw_next_to_the_english_subtitle(media, l
 
     translate(media)
 
-    assert lines(media / "Movie.(AI).zh-TW.srt") == [
+    assert lines(media / "Movie.zh-TW.srt") == [
         (500, 1500, "zh-TW: Hello"),
         (2500, 3500, "zh-TW: Goodbye"),
     ]
@@ -42,7 +42,7 @@ def test_translating_a_single_english_subtitle_file(media, llama):
 
     translate(media / "Movie.en.srt")
 
-    assert lines(media / "Movie.(AI).zh-TW.srt")[0] == (500, 1500, "zh-TW: Hello")
+    assert lines(media / "Movie.zh-TW.srt")[0] == (500, 1500, "zh-TW: Hello")
 
 
 def test_an_existing_translation_is_skipped(media, llama):
@@ -63,7 +63,7 @@ def test_only_untranslated_episodes_of_a_series_are_translated(media, llama):
     translate(media)
 
     assert (media / "S01E01.zh-TW.srt").read_text() == "keep me"
-    assert lines(media / "S01E02.(AI).zh-TW.srt")[1] == (2500, 3500, "zh-TW: Goodbye")
+    assert lines(media / "S01E02.zh-TW.srt")[1] == (2500, 3500, "zh-TW: Goodbye")
 
 
 def test_a_failing_local_model_falls_back_to_gemini_by_default(media, llama, gemini):
@@ -72,7 +72,7 @@ def test_a_failing_local_model_falls_back_to_gemini_by_default(media, llama, gem
 
     translate(media)
 
-    assert lines(media / "Movie.(AI).zh-TW.srt")[0] == (500, 1500, "gemini: Hello")
+    assert lines(media / "Movie.zh-TW.srt")[0] == (500, 1500, "gemini: Hello")
     assert "Translate from English to zh-TW" in gemini.prompts[0]
     assert gemini.models_used == ["gemini-2.5-flash-lite"]
 
@@ -86,12 +86,12 @@ def test_translating_to_another_language_writes_that_language_next_to_the_video(
 
     run_process_movie(media, target_lang="ja")
 
-    assert (media / "Movie.(AI).ja.srt").exists()
-    assert lines(media / "Movie.(AI).ja.srt") == [
+    assert (media / "Movie.ja.srt").exists()
+    assert lines(media / "Movie.ja.srt") == [
         (500, 1500, "ja: Hello"),
         (2500, 3500, "ja: Goodbye"),
     ]
-    assert not (media / "Movie.(AI).zh-TW.srt").exists()
+    assert not (media / "Movie.zh-TW.srt").exists()
 
 
 def test_an_existing_translation_in_another_language_does_not_block_translating(media, llama):
@@ -100,7 +100,7 @@ def test_an_existing_translation_in_another_language_does_not_block_translating(
 
     run_process_movie(media, target_lang="ja")
 
-    assert (media / "Movie.(AI).ja.srt").exists()
+    assert (media / "Movie.ja.srt").exists()
     assert (media / "Movie.zh-TW.srt").read_text() == "keep me"
 
 
@@ -119,8 +119,8 @@ def test_translating_a_single_english_subtitle_file_to_another_language(media, l
 
     run_process_movie(media / "Movie.en.srt", target_lang="ja")
 
-    assert (media / "Movie.(AI).ja.srt").exists()
-    assert lines(media / "Movie.(AI).ja.srt")[0] == (500, 1500, "ja: Hello")
+    assert (media / "Movie.ja.srt").exists()
+    assert lines(media / "Movie.ja.srt")[0] == (500, 1500, "ja: Hello")
 
 
 def test_a_video_without_an_english_srt_is_extracted_and_translated_to_the_requested_language(media, llama, make_mkv):
@@ -129,12 +129,11 @@ def test_a_video_without_an_english_srt_is_extracted_and_translated_to_the_reque
 
     run_process_movie(media, target_lang="ja")
 
-    assert (media / "S01E01.(AI).ja.srt").exists()
-    assert lines(media / "S01E01.(AI).ja.srt")[0] == (500, 1500, "ja: Hello")
+    assert (media / "S01E01.ja.srt").exists()
+    assert lines(media / "S01E01.ja.srt")[0] == (500, 1500, "ja: Hello")
     # The legacy folder flow gets the same extraction as a job: the .en.srt it wrote, and
     # none of the partial the extraction wrote first.
-    assert sorted(p.name for p in media.iterdir()) == [
-        "S01E01.(AI).ja.srt", "S01E01.en.srt", "S01E01.mkv", "S01E01.zh-TW.srt"]
+    assert sorted(p.name for p in media.iterdir()) == ["S01E01.en.srt", "S01E01.ja.srt", "S01E01.mkv", "S01E01.zh-TW.srt"]
 
 
 def test_a_chosen_gemini_model_is_asked_for_the_requested_language(media, llama, gemini):
@@ -146,7 +145,7 @@ def test_a_chosen_gemini_model_is_asked_for_the_requested_language(media, llama,
     assert gemini.models_used == ["gemini-2.5-pro"]
     assert "Translate from English to ja." in gemini.prompts[0]
     assert llama.requests == []
-    assert lines(media / "Movie.(AI).ja.srt")[0] == (500, 1500, "gemini: Hello")
+    assert lines(media / "Movie.ja.srt")[0] == (500, 1500, "gemini: Hello")
 
 
 def test_a_single_subtitle_file_already_translated_to_the_requested_language_is_skipped(media, llama):
@@ -164,7 +163,7 @@ def test_the_translate_endpoint_accepts_a_target_language(media, llama):
 
     translate(media, target_lang="ja")
 
-    assert (media / "Movie.(AI).ja.srt").exists()
+    assert (media / "Movie.ja.srt").exists()
 
 
 def test_the_translate_endpoint_rejects_a_language_code_that_is_not_a_language(media, llama):
@@ -184,8 +183,8 @@ def test_a_request_queued_at_the_daily_limit_keeps_its_target_language(media, ll
 
     asyncio.run(main.run_next_queued_job())
 
-    assert (media / "Movie.(AI).ja.srt").exists()
-    assert not (media / "Movie.(AI).zh-TW.srt").exists()
+    assert (media / "Movie.ja.srt").exists()
+    assert not (media / "Movie.zh-TW.srt").exists()
 
 
 def test_the_same_title_queued_in_two_languages_gets_both(media, llama, monkeypatch):
@@ -198,8 +197,8 @@ def test_the_same_title_queued_in_two_languages_gets_both(media, llama, monkeypa
     asyncio.run(main.run_next_queued_job())
     asyncio.run(main.run_next_queued_job())
 
-    assert (media / "Movie.(AI).zh-TW.srt").exists()
-    assert (media / "Movie.(AI).ja.srt").exists()
+    assert (media / "Movie.zh-TW.srt").exists()
+    assert (media / "Movie.ja.srt").exists()
 
 
 def test_jobs_queued_before_languages_were_stored_still_run_as_zh_tw(media, llama, tmp_path, monkeypatch):
@@ -216,19 +215,19 @@ def test_jobs_queued_before_languages_were_stored_still_run_as_zh_tw(media, llam
 
     asyncio.run(main.run_next_queued_job())
 
-    assert (media / "Movie.(AI).zh-TW.srt").exists()
+    assert (media / "Movie.zh-TW.srt").exists()
 
 
 def test_a_subtitle_queued_mid_job_at_the_daily_limit_keeps_its_target_language(media, llama, monkeypatch):
     (media / "Movie.en.srt").write_text(SAMPLE_SRT)
     monkeypatch.setattr(main, "DAILY_LIMIT", 0)
     translate(media, target_lang="ja")
-    assert not (media / "Movie.(AI).ja.srt").exists()
+    assert not (media / "Movie.ja.srt").exists()
     monkeypatch.setattr(main, "DAILY_LIMIT", 9500)
 
     asyncio.run(main.run_next_queued_job())
 
-    assert (media / "Movie.(AI).ja.srt").exists()
+    assert (media / "Movie.ja.srt").exists()
 
 
 def test_an_upper_case_EN_subtitle_with_an_existing_translation_is_skipped(media, llama):
@@ -287,7 +286,7 @@ def test_a_chosen_gemini_translator_without_an_api_key_writes_nothing(media, lla
     run_process_movie(media, target_lang="ja",
                       translator=main.Translator(backend="gemini", model="gemini-2.5-pro"))
 
-    assert not (media / "Movie.(AI).ja.srt").exists()
+    assert not (media / "Movie.ja.srt").exists()
 
 
 def test_a_gemini_default_without_an_api_key_still_translates_locally(media, llama, monkeypatch):
@@ -298,7 +297,7 @@ def test_a_gemini_default_without_an_api_key_still_translates_locally(media, lla
     translate(media)
 
     assert [r["json"]["model"] for r in llama.requests] == ["translatemgemma"]
-    assert lines(media / "Movie.(AI).zh-TW.srt")[0] == (500, 1500, "zh-TW: Hello")
+    assert lines(media / "Movie.zh-TW.srt")[0] == (500, 1500, "zh-TW: Hello")
 
 
 def test_only_english_subtitles_in_a_folder_are_translated(media, llama):
@@ -307,7 +306,7 @@ def test_only_english_subtitles_in_a_folder_are_translated(media, llama):
 
     translate(media)
 
-    assert sorted(p.name for p in media.iterdir()) == ["Movie.(AI).zh-TW.srt", "Movie.en.srt", "Movie.fr.srt"]
+    assert sorted(p.name for p in media.iterdir()) == ["Movie.en.srt", "Movie.fr.srt", "Movie.zh-TW.srt"]
 
 
 def test_a_single_english_subtitle_path_translates_that_file_not_its_neighbour(media, llama):
@@ -317,7 +316,7 @@ def test_a_single_english_subtitle_path_translates_that_file_not_its_neighbour(m
     translate(media / "B.en.srt")
     translate(media / "A.en.srt")
 
-    assert sorted(p.name for p in media.iterdir()) == ["A.(AI).zh-TW.srt", "A.en.srt", "B.(AI).zh-TW.srt", "B.en.srt"]
+    assert sorted(p.name for p in media.iterdir()) == ["A.en.srt", "A.zh-TW.srt", "B.en.srt", "B.zh-TW.srt"]
 
 
 def test_a_video_path_uses_its_own_english_subtitle(media, llama):
@@ -326,7 +325,7 @@ def test_a_video_path_uses_its_own_english_subtitle(media, llama):
 
     translate(media / "Movie.mkv")
 
-    assert (media / "Movie.(AI).zh-TW.srt").exists()
+    assert (media / "Movie.zh-TW.srt").exists()
 
 
 # ---------- the file that was posted is the file that is translated ----------
@@ -339,12 +338,12 @@ This line belongs to episode nine.
 
 def test_a_posted_japanese_subtitle_is_translated_as_japanese(media, llama):
     """The anime case through the endpoint Bazarr posts to: the `.ja.srt` is translated where it
-    is, under the same `(AI)` name an English source would have written."""
+    is, under the same plain `<lang>.srt` name an English source would have written."""
     (media / "S01E09.ja.srt").write_text(SAMPLE_SRT)
 
     translate(media / "S01E09.ja.srt")
 
-    assert lines(media / "S01E09.(AI).zh-TW.srt")[0] == (500, 1500, "zh-TW: Hello")
+    assert lines(media / "S01E09.zh-TW.srt")[0] == (500, 1500, "zh-TW: Hello")
     assert "professional Japanese (ja) to Traditional Chinese (Taiwan) (zh-TW) translator" in \
         llama.requests[0]["json"]["prompt"]
 
@@ -359,9 +358,8 @@ def test_a_posted_japanese_subtitle_is_never_swapped_for_another_episodes_file(m
 
     translate(media / "S01E09.ja.srt")
 
-    assert sorted(p.name for p in media.iterdir()) == [
-        "S01E01.en.srt", "S01E09.(AI).zh-TW.srt", "S01E09.ja.srt"]
-    assert lines(media / "S01E09.(AI).zh-TW.srt")[0] == (500, 1500, "zh-TW: Hello")
+    assert sorted(p.name for p in media.iterdir()) == ["S01E01.en.srt", "S01E09.ja.srt", "S01E09.zh-TW.srt"]
+    assert lines(media / "S01E09.zh-TW.srt")[0] == (500, 1500, "zh-TW: Hello")
 
 
 def test_a_posted_path_in_no_source_language_is_refused_and_translates_nothing(media, llama):
@@ -385,9 +383,7 @@ def test_a_folder_with_both_languages_translates_each_episode_once(media, llama)
 
     translate(media)
 
-    assert sorted(p.name for p in media.iterdir()) == [
-        "S01E01.(AI).zh-TW.srt", "S01E01.en.srt", "S01E01.ja.srt",
-        "S01E02.(AI).zh-TW.srt", "S01E02.ja.srt"]
+    assert sorted(p.name for p in media.iterdir()) == ["S01E01.en.srt", "S01E01.ja.srt", "S01E01.zh-TW.srt", "S01E02.ja.srt", "S01E02.zh-TW.srt"]
     sources = sorted("Japanese" if "Japanese" in r["json"]["prompt"] else "English"
                      for r in llama.requests)
     assert sources == ["English", "Japanese"]
@@ -408,7 +404,7 @@ def test_nothing_is_saved_when_no_line_was_translated(media, llama):
 
     run_process_movie(media, translator=main.Translator(backend="llama-swap", model="qwen3"))
 
-    assert not (media / "Movie.(AI).zh-TW.srt").exists()
+    assert not (media / "Movie.zh-TW.srt").exists()
 
 
 def srt(*cues):
@@ -425,7 +421,7 @@ def test_a_long_conversation_with_no_pause_is_one_request(media, llama):
     translate(media)
 
     assert len(llama.requests) == 1
-    assert len(lines(media / "Movie.(AI).zh-TW.srt")) == 100
+    assert len(lines(media / "Movie.zh-TW.srt")) == 100
 
 
 def test_a_pause_between_paragraphs_starts_a_new_request(media, llama, one_request_per_paragraph):
@@ -453,7 +449,7 @@ def test_short_paragraphs_travel_together_in_one_request(media, llama):
 
     assert [conftest.chunk_lines(r["json"]).split() for r in llama.requests] == [
         ["[0]", "Hi.", "[1]", "Hey.", "[2]", "Later."]]
-    assert [t for _, _, t in lines(media / "Movie.(AI).zh-TW.srt")] == [
+    assert [t for _, _, t in lines(media / "Movie.zh-TW.srt")] == [
         "zh-TW: Hi.", "zh-TW: Hey.", "zh-TW: Later."]
 
 
@@ -526,7 +522,7 @@ def test_translategemma_is_sent_each_paragraph_alone_with_no_context_lines(media
     assert [r["json"]["prompt"].split(":\n\n\n", 1)[1] for r in llama.requests] == [
         "[0] Where is he?\n[1] Upstairs.<end_of_turn>\n<start_of_turn>model\n",
         "[2] Him?<end_of_turn>\n<start_of_turn>model\n"]
-    assert [t for _, _, t in lines(media / "Movie.(AI).zh-TW.srt")] == [
+    assert [t for _, _, t in lines(media / "Movie.zh-TW.srt")] == [
         "zh-TW: Where is he?", "zh-TW: Upstairs.", "zh-TW: Him?"]
 
 

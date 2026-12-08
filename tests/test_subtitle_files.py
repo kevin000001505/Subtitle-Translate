@@ -1,6 +1,6 @@
 import pytest
 
-from subtitle_files import (NAMING_UNRECOGNISED, SOURCE_LANGS, ai_subtitle_path, canonical_lang,
+from subtitle_files import (NAMING_UNRECOGNISED, SOURCE_LANGS, canonical_lang,
                             done_subtitle_paths, existing_translation_paths, is_source_subtitle,
                             output_subtitle_path, partial_subtitle_path,
                             preferred_source_subtitles, sidecar_reading, sidecar_subtitle_path,
@@ -9,13 +9,17 @@ from subtitle_files import (NAMING_UNRECOGNISED, SOURCE_LANGS, ai_subtitle_path,
 
 
 @pytest.mark.parametrize("lang", ["zh-TW", "ja"])
-def test_the_translation_of_an_english_srt_sits_next_to_the_video_with_the_ai_mark(lang):
-    assert output_subtitle_path("/media/M/Movie.en.srt", lang) == f"/media/M/Movie.(AI).{lang}.srt"
+def test_the_translation_of_an_english_srt_sits_next_to_the_video_under_the_plain_name(lang):
+    """ADR 0007: the name every other tool writes, so Bazarr indexes it as this title's
+    subtitle in that language instead of ignoring it."""
+    assert output_subtitle_path("/media/M/Movie.en.srt", lang) == f"/media/M/Movie.{lang}.srt"
 
 
 @pytest.mark.parametrize("lang", ["zh-TW", "ja"])
-def test_the_translation_of_an_untagged_srt_is_marked_as_ai(lang):
-    assert output_subtitle_path("/media/M/Movie.srt", lang) == f"/media/M/Movie(AI).{lang}.srt"
+def test_the_translation_of_an_untagged_srt_takes_the_language_after_its_own_name(lang):
+    """`Movie.srt` names no language to strip, so the language is added after the whole name.
+    Under ADR 0005 this was `Movie(AI).<lang>.srt`, which Jellyfin would not list at all."""
+    assert output_subtitle_path("/media/M/Movie.srt", lang) == f"/media/M/Movie.{lang}.srt"
 
 
 def test_the_translation_of_a_non_srt_subtitle_keeps_its_full_name():
@@ -27,16 +31,10 @@ def test_a_videos_subtitle_is_named_after_the_video(lang):
     assert sidecar_subtitle_path("/media/S/S01E01.mkv", lang) == f"/media/S/S01E01.{lang}.srt"
 
 
-@pytest.mark.parametrize("lang", ["zh-TW", "ja"])
-def test_a_videos_ai_translation_is_named_after_the_video_with_the_mark_as_its_own_part(lang):
-    """Jellyfin lists a sidecar only when a dot follows the video's name, and shows a part it does
-    not read as a language as the subtitle's title: "(AI) - Chinese (Traditional)"."""
-    assert ai_subtitle_path("/media/S/S01E01.mkv", lang) == f"/media/S/S01E01.(AI).{lang}.srt"
-
-
-def test_either_the_ai_translation_or_a_plain_sidecar_makes_a_video_done():
-    assert done_subtitle_paths("/media/M/Movie.mkv", "zh-TW") == (
-        "/media/M/Movie.(AI).zh-TW.srt", "/media/M/Movie.zh-TW.srt")
+def test_the_plain_sidecar_is_the_one_file_that_makes_a_video_done():
+    """ADR 0007: a translate job and a convert job write the same name, so the two files this
+    used to answer with have become one."""
+    assert done_subtitle_paths("/media/M/Movie.mkv", "zh-TW") == ("/media/M/Movie.zh-TW.srt",)
 
 
 @pytest.mark.parametrize("code, canonical", [
@@ -51,8 +49,8 @@ def test_language_codes_get_bcp47_casing(code, canonical):
     assert canonical_lang(code) == canonical
 
 
-def test_an_upper_case_EN_source_gets_the_same_ai_name():
-    assert output_subtitle_path("/media/M/Movie.EN.srt", "ja") == "/media/M/Movie.(AI).ja.srt"
+def test_an_upper_case_EN_source_gets_the_same_name():
+    assert output_subtitle_path("/media/M/Movie.EN.srt", "ja") == "/media/M/Movie.ja.srt"
 
 
 def test_an_extraction_writes_to_a_partial_next_to_the_english_source():
@@ -131,7 +129,7 @@ def test_a_spelling_that_only_says_chinese_names_no_source_language():
 # ---------- one source subtitle per video ----------
 
 def test_the_english_of_an_episode_is_preferred_to_its_japanese():
-    """Both translate to the same `S01E01.(AI).zh-TW.srt`, so translating both would spend a model
+    """Both translate to the same `S01E01.zh-TW.srt`, so translating both would spend a model
     on the Japanese only to have it overwrite, or be overwritten by, the English."""
     assert preferred_source_subtitles(
         ["S01E01.ja.srt", "S01E01.en.srt", "S01E02.ja.srt", "S01E03.en.srt",
@@ -144,44 +142,51 @@ def test_japanese_is_the_only_candidate_when_the_target_is_english():
                                       source_langs("en")) == ["S01E01.ja.srt"]
 
 
-def test_a_japanese_source_is_answered_by_the_same_two_files_an_english_one_is():
-    """`(AI)` naming is untouched by the source language (ADR 0005): a Japanese source writes the
-    same `(AI)` file, and the plain `<lang>.srt` Bazarr wrote still counts as done."""
+def test_a_japanese_source_is_answered_by_the_same_file_an_english_one_is():
+    """A source subtitle in either language strips to the video's name, so both write - and are
+    answered by - the one plain `<lang>.srt` (ADR 0007)."""
     assert existing_translation_paths("/media/M/Movie.ja.srt", "zh-TW") == (
-        "/media/M/Movie.(AI).zh-TW.srt", "/media/M/Movie.zh-TW.srt")
+        "/media/M/Movie.zh-TW.srt",)
 
 
 @pytest.mark.parametrize("lang", ["zh-TW", "ja"])
-def test_the_translation_of_a_japanese_srt_sits_next_to_the_video_with_the_ai_mark(lang):
-    assert output_subtitle_path("/media/M/Movie.ja.srt", lang) == f"/media/M/Movie.(AI).{lang}.srt"
+def test_the_translation_of_a_japanese_srt_sits_next_to_the_video_under_the_plain_name(lang):
+    assert output_subtitle_path("/media/M/Movie.ja.srt", lang) == f"/media/M/Movie.{lang}.srt"
 
 
-@pytest.mark.parametrize("source, naming, langs, marker, ai", [
-    ("/media/M/Movie.en.srt", ".(AI).ja.srt", ("ja",), None, True),     # the usual case
-    ("/media/M/Movie.srt", None, ("ja",), None, True),                 # named no language
-    ("/media/M/Movie.cht.srt", ".cht(AI).ja.srt", ("ja",), "cht", True),   # the mark hangs off the source
-    ("/media/M/Movie.ass", ".ass.ja.srt", ("ja",), "ass", True),           # held in another format
+@pytest.mark.parametrize("source, naming, langs, marker", [
+    ("/media/M/Movie.en.srt", ".ja.srt", ("ja",), None),        # the usual case
+    ("/media/M/Movie.srt", ".ja.srt", ("ja",), None),           # named no language
+    ("/media/M/Movie.cht.srt", ".ja.srt", ("ja",), None),       # the source named one of its own
+    ("/media/M/Movie.forced.zh-TW.srt", ".forced.ja.srt", ("ja",), "forced"),  # and a marker
+    ("/media/M/Movie.ass", ".ass.ja.srt", ("ja",), "ass"),      # held in another format
 ])
-def test_a_translation_this_service_writes_is_read_back_as_its_language_with_the_ai_mark(
-        source, naming, langs, marker, ai):
-    """Every name `output_subtitle_path` writes for a translation reads back as the language it
-    wrote, and as this service's own.
+def test_a_translation_this_service_writes_is_read_back_as_the_language_it_wrote(
+        source, naming, langs, marker):
+    """Every name `output_subtitle_path` writes reads back as the language it wrote, and as that
+    language only: a source that named a language of its own has it replaced rather than kept, so
+    no name this service writes holds two languages for a reader to choose between.
 
-    The AI mark is not always its own part of the name: for a source that named its language the
-    job writes `Movie.cht(AI).ja.srt`, so the mark hangs off the end of the source's own part, and
-    the part the mark left alone is what the file is. For a source held in another format the name
-    carries no mark at all - only the format sitting before the language says who wrote the file."""
+    It does not read back as this service's own, and nothing in the name says so any more
+    (ADR 0007): `reading.ai` is false for every one of these, and the page that wants to know
+    asks the `translations` table by path instead."""
     reading = sidecar_reading("/media/M/Movie.mkv", output_subtitle_path(source, "ja"))
-    assert (reading.naming, reading.status, reading.langs, reading.marker, reading.ai) == (
-        naming, "matched", langs, marker, ai)
+    assert (reading.naming, reading.status, reading.langs, reading.marker) == (
+        naming, "matched", langs, marker)
+    assert reading.ai is False
 
 
-def test_a_sidecar_that_is_no_file_of_this_video_is_not_read_as_its_own_translation():
-    """The reading takes a name only as far as it begins with this video's own name.
+def test_a_reading_never_claims_the_service_wrote_the_file():
+    """The one thing a name used to carry that it no longer does. `Movie.(AI).zh-TW.srt` was
+    this service's own file to a reader of names, and so was a hand-made file named the same
+    way; now neither is, and the table answers instead."""
+    for path in ("/media/M/Movie.zh-TW.srt", "/media/M/Movie.(AI).zh-TW.srt"):
+        assert sidecar_reading("/media/M/Movie.mkv", path).ai is False
 
-    The AI mark sits where a naming's first dot would be, so a path from another title can leave
-    `(AI).ja.srt` exactly where this service's own mark sits. That is another title's file, and it
-    is not claimed as one this service wrote."""
-    reading = sidecar_reading("/media/A/Arrive.mkv", "/media/B/Other/(AI).ja.srt")
+
+def test_a_sidecar_that_is_no_file_of_this_video_is_read_as_nothing_of_its_own():
+    """The reading takes a name only as far as it begins with this video's own name: a path from
+    another title's folder is not this title's file, however its name reads."""
+    reading = sidecar_reading("/media/A/Arrive.mkv", "/media/B/Other/Thing.ja.srt")
     assert (reading.naming, reading.status, reading.langs, reading.ai) == (
         None, NAMING_UNRECOGNISED, (), False)

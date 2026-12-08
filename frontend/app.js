@@ -452,11 +452,11 @@ function subtitleInventory(entries) {
     return 'no subtitle file beside it, and no subtitle track inside the video';
 }
 
-// A badge counts only the files that make a title done for the toolbar's language (ADR 0005), so a panel can show
+// A badge counts only the file that makes a title done for the toolbar's language (ADR 0007), so a panel can show
 // a `missing` badge beside a subtitle it does count as nothing. That reads as a contradiction unless
 // the panel says what the badge counts.
 function badgeCountsOnly() {
-    return el('p', { className: 'panel-note', textContent: `The badge counts only the (AI).${state.lang}.srt this app writes and a plain ${state.lang}.srt.` });
+    return el('p', { className: 'panel-note', textContent: `The badge counts only the ${state.lang}.srt beside the video, whoever wrote it.` });
 }
 
 // The whole of a movie's panel body: why this app cannot reach the title when it cannot, what the
@@ -492,10 +492,10 @@ function showWhyRows(show) {
 //
 // A file Jellyfin listed that carries no naming of this title is still listed, by its filename: an
 // `.ass` beside the video, a subtitle under `Subs/`, and `Arrival.srt` - the video's own name with no
-// language in it. Leaving any of them out would read as a title that has no such file. A name this
-// service wrote for a subtitle that named no language carries no naming of the video either -
-// `Arrival(AI).zh-TW.srt` begins with `(AI)`, not with `Arrival.` - and its languages are still worth
-// showing, so the row lists them beside the filename.
+// language in it. Leaving any of them out would read as a title that has no such file. A name left
+// over from the `(AI)` naming this app used to write carries no naming of the video either -
+// `Arrival(AI).zh-TW.srt` begins with `(AI)`, not with `Arrival.` - and the row still lists it by
+// its filename.
 //
 // An entry inside the video (#81) has no file to name, so the row names it by the stream the media
 // server probed it at, and says which of the two it is: only a file beside the video is something
@@ -513,7 +513,10 @@ const NO_NAMING_OF_THIS_TITLE = 'no naming of this title';
 const NO_LANGUAGE_IN_ITS_TAG = 'no language in its tag';
 const IMAGE_SUBTITLE = 'image subtitle';
 const MARKER_BESIDE_THE_LANGUAGE = 'a word the name puts beside its language; it names no language';
-const OWN_TRANSLATION_NAME = "named like this app's own translation";
+// What the app's own record says, not what the name looks like (ADR 0007): the row carries this
+// only where the `translations` table holds the file's path, so it is a claim about who wrote the
+// file and no longer a remark about how it is spelled.
+const OWN_TRANSLATION_NAME = "translated by this app";
 const AWAITING_SCAN_NOTE = "awaiting the media server's scan";
 
 // The one warning a naming's reading carries, in the Benchmark tab's words and its own class, so a

@@ -115,7 +115,7 @@ def preferred_source_subtitles(names, langs: tuple[str, ...] = SOURCE_LANGS) -> 
     in `langs`, sorted.
 
     A folder holding both `S01E01.en.srt` and `S01E01.ja.srt` holds two sources for one episode,
-    and `output_subtitle_path` sends both to the same `S01E01.(AI).zh-TW.srt`: translating both
+    and `output_subtitle_path` sends both to the same `S01E01.zh-TW.srt`: translating both
     would spend a model on the Japanese only to have it overwrite, or be overwritten by, the
     English. Names that are no source subtitle at all are left out."""
     order = {lang: position for position, lang in enumerate(langs)}
@@ -144,44 +144,49 @@ def partial_subtitle_path(final_path: str) -> str:
     return f"{final_path}.partial"
 
 
-def ai_subtitle_path(video_path: str, lang: str = DEFAULT_TARGET_LANG) -> str:
-    """`Video.(AI).<lang>.srt` next to the video: the translation a translate job writes (ADR 0005).
+def done_subtitle_paths(video_path: str, lang: str = DEFAULT_TARGET_LANG) -> tuple[str, ...]:
+    """The sidecars that make a video done for `lang`: the plain `Video.<lang>.srt`, whoever wrote
+    it - a translate job, a convert job, Bazarr or a download (ADR 0007).
 
-    The mark is its own dotted part, so Jellyfin still matches the file to the video, reads `<lang>`
-    as its language and shows the mark as the subtitle's title: "(AI) - Chinese (Traditional)".
-    Jellyfin does not list `Video(AI).<lang>.srt` at all: the video's name must be followed by a dot."""
-    return f"{os.path.splitext(video_path)[0]}.{SUBTITLE_AI_MARK}{subtitle_suffix(lang)}"
-
-
-def done_subtitle_paths(video_path: str, lang: str = DEFAULT_TARGET_LANG) -> tuple[str, str]:
-    """The sidecars that make a video done for `lang`: this service's own translation, then the plain
-    `Video.<lang>.srt` that Bazarr, a download or a convert job puts there. Either one is enough, so a
-    translate job skips a video that has either, and a badge answers done for either."""
-    return ai_subtitle_path(video_path, lang), sidecar_subtitle_path(video_path, lang)
+    One name, where there used to be two. A translate job wrote `Video.(AI).<lang>.srt` and this
+    answered for either that or the plain name; the mark is gone from what a job writes, so the
+    two have become the same file. It stays a tuple because every caller asks `_first_existing`
+    for the first of them that is on disk, and because a later naming may rejoin it."""
+    return (sidecar_subtitle_path(video_path, lang),)
 
 
 def existing_translation_paths(source_sub_path: str, lang: str = DEFAULT_TARGET_LANG) -> tuple[str, ...]:
-    """The files whose presence means `source_sub_path` needs no translating into `lang`: where its
-    translation is written and, for a source subtitle (`.en.srt`, `.ja.srt`), the plain `<lang>.srt`
-    beside it (done_subtitle_paths).
+    """The files whose presence means `source_sub_path` needs no translating into `lang`.
 
-    A source subtitle in any source language strips to the video's own name, so a Japanese source is
-    answered by the same two files an English one is: this service's `(AI)` translation, and the plain
-    `<lang>.srt` Bazarr or a convert job wrote."""
-    written = output_subtitle_path(source_sub_path, lang)
-    if is_source_subtitle(source_sub_path):
-        return written, f"{strip_source_suffix(source_sub_path)}{subtitle_suffix(lang)}"
-    return (written,)
+    For a source subtitle (`.en.srt`, `.ja.srt`) that is the plain `<lang>.srt` beside it, which is
+    both where the translation goes and what Bazarr or a convert job would have put there
+    (done_subtitle_paths): one file now answers for all three, because a translation no longer
+    carries a mark of its own (ADR 0007). A source subtitle in any source language strips to the
+    video's own name, so a Japanese source is answered by the same file an English one is."""
+    return (output_subtitle_path(source_sub_path, lang),)
 
 
 def output_subtitle_path(source_sub_path: str, lang: str = DEFAULT_TARGET_LANG) -> str:
     """Where the translation of `source_sub_path` is written, and where an
-    existing translation is looked for before translating again."""
-    if is_source_subtitle(source_sub_path):
-        return f"{strip_source_suffix(source_sub_path)}.{SUBTITLE_AI_MARK}{subtitle_suffix(lang)}"
-    if source_sub_path.endswith(".srt"):
-        return f"{source_sub_path[:-len('.srt')]}(AI){subtitle_suffix(lang)}"
-    return f"{source_sub_path}{subtitle_suffix(lang)}"
+    existing translation is looked for before translating again.
+
+    The plain `<lang>.srt` every other tool writes (ADR 0007).
+
+    Whatever language the source's own name ends with is replaced by the language written, so
+    `Movie.en.srt`, `Movie.ja.srt` and `Movie.cht.srt` all write `Movie.<lang>.srt`, and
+    `Movie.forced.zh-TW.srt` writes `Movie.forced.<lang>.srt`. Replaced, rather than kept in
+    front: a name holding two languages says neither, because `sidecar_reading` refuses to guess
+    between them, and `Movie.cht.ja.srt` would be exactly that. The `(AI)` mark used to keep the
+    source's part from reading as a language of its own; nothing needs to now.
+
+    A name that ends in no language keeps all of itself and takes the language after it, so
+    `Movie.srt` writes `Movie.<lang>.srt` and a subtitle held in another format writes
+    `Movie.ass.<lang>.srt`, where the format still says what the translation was made from."""
+    if not source_sub_path.endswith(".srt"):
+        return f"{source_sub_path}{subtitle_suffix(lang)}"
+    stem = source_sub_path[:-len(".srt")]
+    head, _, last = stem.rpartition(".")
+    return f"{head if head and sidecar_langs(last) else stem}{subtitle_suffix(lang)}"
 
 
 def sidecar_spelling(video_path: str, sidecar_path: str) -> str | None:
@@ -300,19 +305,15 @@ def sidecar_script(spelling: str | None) -> str | None:
     return SIDECAR_SCRIPTS.get(langs[0])
 
 
-# The mark a translate job puts in the name of the subtitle it wrote: `Movie.(AI).zh-TW.srt` for
-# the translation of `Movie.en.srt`, `Movie(AI).zh-TW.srt` when the subtitle it translated named no
-# language, `Movie.cht(AI).ja.srt` when it named one. It sits between the video's name and the
-# language the job wrote, so a name carries it either as its own part or glued onto the end of the
-# part before that language.
-SUBTITLE_AI_MARK = "(AI)"
-_AI_MARK_LOWER = SUBTITLE_AI_MARK.lower()      # a name spells the mark any way
-
 # The one subtitle format a naming can put where this service writes `<source>.<lang>.srt`: the
 # name it writes for the translation of a subtitle held in that format, so `Movie.ass.ja.srt` is
 # the Japanese of `Movie.ass` and the part before the language says what the translation was made
 # from. `forced`, `hi` and `sdh`, which Bazarr writes beside a language, name no format at all and
 # stay a naming marker.
+#
+# Nothing reads this now that provenance comes from the `translations` table rather than from the
+# name (ADR 0007). It is kept because it is the one shape a naming gives a format, and the next
+# reader of a name will want it named rather than rediscovered.
 SUBTITLE_SOURCE_FORMATS = frozenset(("ass",))
 
 
@@ -330,10 +331,11 @@ class SubtitleReading:
     marker is what the naming carries beside its language - Bazarr writes `forced`, `hi` and
     `sdh`, and a format this service translates out of - shown as the free text it is and never
     resolved to a language.
-    ai is true when the name is one of the shapes this service writes for its own translation:
-    it carries the AI mark, or it is `<format>.<lang>.srt`.
-    A hand-made file named the same way carries it too: the reading is the shape, and the page
-    claims no more than the name says.
+    ai is true when this service wrote the file. `sidecar_reading` never sets it, because a name
+    no longer says who wrote a subtitle (ADR 0007); whoever builds a page looks the path up in the
+    `translations` table and replaces the field. It is kept on the reading so that a page still
+    takes one object per sidecar, and so the claim it makes is now the true one: the service wrote
+    this file, rather than the file is named the way the service names one.
     """
     naming: str | None
     status: str
@@ -342,44 +344,19 @@ class SubtitleReading:
     ai: bool
 
 
-def _naming_parts(video_path: str, sidecar_path: str,
-                  spelling: str | None) -> tuple[tuple[str, ...], bool]:
-    """This sidecar's naming as its parts, and whether the name carries this service's own AI mark.
+def _naming_parts(spelling: str | None) -> tuple[str, ...]:
+    """This sidecar's naming as its parts.
 
     A naming is what the file's name puts between the video's name and `.srt`, spelled as the file
     spells it: `Movie.cht.srt` is the one part `cht`, and `Movie.forced.zh-TW.srt` the parts
-    `forced` and `zh-TW`. `sidecar_spelling` reads it, and names none for a file that does not
-    begin with the video's name followed by a dot - which is exactly where this service's own mark
-    sits: `Movie(AI).zh-TW.srt` and `Movie(AI).ja.forced.srt` carry no naming of the video, so
-    their parts come from the file's own name, which is the only thing that identifies them.
+    `forced` and `zh-TW`. `sidecar_spelling` reads it, and names none for a file whose name does
+    not begin with the video's own name followed by a dot - a sidecar a media server listed from
+    another title's folder, say, which is not this title's file however much it looks like one.
 
-    Where there is a naming, the mark is glued onto the part before the language the job wrote:
-    `Movie.cht(AI).ja.srt` is the parts `cht(AI)` and `ja`. A part that carries the mark keeps it
-    here, so it is never looked up as a language of its own: the mark says which part this service
-    wrote, and the file's own language is the part the mark did not touch.
-
-    The name is read only as far as it begins with this video's own name. A sidecar a media server
-    listed from another title's folder is not this title's file, however much its name looks like
-    one this service wrote.
+    This used to answer a second thing: whether the name carried the `(AI)` mark a translate job
+    wrote into it. Nothing in a name says that any more (ADR 0007), so only the parts are left.
     """
-    if spelling is not None:
-        parts = tuple(spelling.split("."))
-        return parts, any(part.lower().endswith(_AI_MARK_LOWER) for part in parts)
-
-    stem = os.path.splitext(video_path)[0]
-    if not sidecar_path.startswith(stem):
-        return (), False
-    tail = sidecar_path[len(stem):]
-    head = f"{SUBTITLE_AI_MARK}."
-    if not tail.lower().startswith(head.lower()) or not tail.lower().endswith(".srt"):
-        return (), False
-    return tuple(tail[len(head):-len(".srt")].split(".")), True
-
-
-def _without_ai_mark(part: str) -> str:
-    """This naming part with this service's own AI mark taken off its end, for a marker the page
-    shows: `ai` already says the mark is there, so the naming shows `cht` and not `cht(AI)`."""
-    return part[:-len(SUBTITLE_AI_MARK)] if part.lower().endswith(_AI_MARK_LOWER) else part
+    return tuple(spelling.split(".")) if spelling is not None else ()
 
 
 def sidecar_reading(video_path: str | None, sidecar_path: str) -> SubtitleReading:
@@ -401,7 +378,7 @@ def sidecar_reading(video_path: str | None, sidecar_path: str) -> SubtitleReadin
     # `Movie.srt` carries an empty spelling: the video's own name, and nothing between it and `.srt`.
     # Showing `..srt` would name a naming this file does not have, so this shows none.
     naming = subtitle_suffix(spelling) if spelling else None
-    parts, marked = _naming_parts(video_path, sidecar_path, spelling)
+    parts = _naming_parts(spelling)
 
     # Each part of the naming on its own, through the ordinary alias table: the lookup a job
     # already reads. Bazarr writes `forced`, `hi` and `sdh` on either side of the language, so one
@@ -418,17 +395,13 @@ def sidecar_reading(video_path: str | None, sidecar_path: str) -> SubtitleReadin
         return SubtitleReading(naming, NAMING_UNRECOGNISED, (), None, False)
 
     langs = resolving[0]
-    aside = [_without_ai_mark(part) for part, part_langs in zip(parts, named, strict=True)
-             if not part_langs]
+    aside = [part for part, part_langs in zip(parts, named, strict=True) if not part_langs]
     marker = ".".join(word for word in aside if word) or None
 
-    # The name is one this service wrote, or one it writes for a subtitle held in another format:
-    # it carries the AI mark, or it is `<format>.<lang>.srt` - the format read, then the language
-    # written. Nothing else here claims it: `Movie.forced.zh-TW.srt` names no format a job could
-    # have translated from, and `Movie.ja.ass.srt` puts its format after the language, where no
-    # name this service writes puts one.
-    ai = marked or (len(parts) == 2 and parts[0].lower() in SUBTITLE_SOURCE_FORMATS)
-    return SubtitleReading(naming, _status_of(langs), langs, marker, ai)
+    # `ai` is not read here. A name no longer says who wrote the file (ADR 0007): the service
+    # keeps that in its own table, and whoever builds a page merges it in by path. A reading left
+    # to itself claims nothing about provenance, which is the honest answer from a name alone.
+    return SubtitleReading(naming, _status_of(langs), langs, marker, False)
 
 
 @dataclass(frozen=True)

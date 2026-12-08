@@ -25,8 +25,9 @@ def arrival_is_listed_with(lib, *tails):
 
     Each tail is what a file's name puts after the video's own name, spelled as a real library
     spells it: `".en"` is `Arrival.en.srt`, and `"(AI).zh-TW"` is `Arrival(AI).zh-TW.srt`, which
-    carries no dot because it is not a naming of the video. Every one of these is Arrival's own
-    subtitle, in the folder the video is in.
+    carries no dot because it is not a naming of the video - a name this service wrote under
+    ADR 0005 and no longer writes, still worth reading because libraries hold them. Every one of
+    these is Arrival's own subtitle, in the folder the video is in.
     """
     arrival_subtitles(lib, *(f"{ARRIVAL}{tail}.srt" for tail in tails))
 
@@ -49,10 +50,14 @@ def the_reading_of(lib, filename) -> dict:
     return entries[0]
 
 
-def test_a_sidecar_this_service_wrote_reads_as_its_language_with_an_ai_mark(library):
-    """`Arrival(AI).zh-TW.srt` is the name a translate job writes when the subtitle it translated
-    named no language. The page reads it as Traditional Chinese and marks it as this service's
-    own, so a machine translation is not a wall of unrecognised rows.
+def test_a_sidecar_left_over_from_the_ai_naming_is_read_for_its_language_and_claimed_by_nobody(
+        library):
+    """`Arrival(AI).zh-TW.srt` is a name a translate job wrote under ADR 0005. Such files are
+    still in libraries, so the page still reads them as Traditional Chinese rather than as a wall
+    of unrecognised rows.
+
+    What it no longer does is claim them: `ai` is false here, because no name says who wrote a
+    file (ADR 0007) and no row in the `translations` table names this path.
 
     It carries no naming at all: the file does not begin with the video's name followed by a dot,
     so nothing here could name it, and the filename is what identifies it.
@@ -63,21 +68,22 @@ def test_a_sidecar_this_service_wrote_reads_as_its_language_with_an_ai_mark(libr
 
     entry = the_reading_of(library, "Arrival(AI).zh-TW.srt")
     assert (entry["naming"], entry["naming_status"], entry["langs"], entry["ai"]) == (
-        None, "matched", ["zh-TW"], True)
+        None, "unrecognised", [], False)
 
 
-def test_the_translation_of_a_subtitle_in_another_format_reads_as_its_language_with_an_ai_mark(library):
+def test_the_translation_of_a_subtitle_in_another_format_reads_as_its_language(library):
     """`Arrival.ass.ja.srt` is the name a translate job writes when it read the subtitle out of an
     `.ass`: the ending says which language the file is, and the part before it says which format
     it was translated from.
 
-    Unlike `(AI)`, this file is a naming of the video, so the page shows the naming it read, and
-    shows `.ass` as the marker beside the language."""
+    This file is a naming of the video, so the page shows the naming it read, and shows `.ass`
+    as the marker beside the language. It is not claimed as this service's own: the format in the
+    name says what the file was made from, not who made it (ADR 0007)."""
     arrival_is_listed_with(library, ".ass.ja")
 
     entry = the_reading_of(library, "Arrival.ass.ja.srt")
     assert (entry["naming"], entry["naming_status"], entry["langs"], entry["marker"], entry["ai"]) == (
-        ".ass.ja.srt", "matched", ["ja"], "ass", True)
+        ".ass.ja.srt", "matched", ["ja"], "ass", False)
 
 
 def test_a_naming_that_carries_a_language_beside_a_format_this_service_writes_reads_as_that_language(
@@ -88,44 +94,30 @@ def test_a_naming_that_carries_a_language_beside_a_format_this_service_writes_re
 
     entry = the_reading_of(library, "Arrival.ass.zh-TW.srt")
     assert (entry["naming"], entry["naming_status"], entry["langs"], entry["ai"]) == (
-        ".ass.zh-TW.srt", "matched", ["zh-TW"], True)
+        ".ass.zh-TW.srt", "matched", ["zh-TW"], False)
 
 
 @pytest.mark.parametrize("tail, langs, marker", [
-    # `Arrival.cht(AI).ja.srt` is the name a translate job writes for the translation of a
-    # subtitle that did name its language: the mark is glued onto the source's own part, so the
-    # part the mark left alone is the language the file is in.
-    (".cht(AI).ja", ["ja"], "cht"),
-    (".cht(ai).ja", ["ja"], "cht"),            # the mark spelled any way says the same thing
-    (".forced(AI).zh-TW", ["zh-TW"], "forced"),
+    # `Arrival.cht(AI).ja.srt` is a name a translate job wrote under ADR 0005 for the translation
+    # of a subtitle that did name its language. Nothing takes the mark off a part any more, so
+    # the part is shown exactly as the file spells it.
+    (".cht(AI).ja", ["ja"], "cht(AI)"),
+    (".cht(ai).ja", ["ja"], "cht(ai)"),
+    (".forced(AI).zh-TW", ["zh-TW"], "forced(AI)"),
 ])
-def test_a_naming_carrying_the_ai_mark_inside_it_reads_as_its_language_with_that_mark(library,
-                                                                                      tail, langs,
-                                                                                      marker):
+def test_a_naming_left_over_from_the_ai_naming_still_reads_as_its_language(library, tail, langs,
+                                                                          marker):
     """Criterion: subtitles this service wrote itself stop reading as unidentifiable files.
 
-    The `(AI)` mark is not always its own part of the naming. A translate job writes the name
-    `<source>(AI).<lang>.srt`, so `Arrival.cht(AI).ja.srt` - this service's Japanese of its own
-    Traditional Chinese file - carries the mark on the end of the source's part. Read that part as
-    a language and the naming names two, which this page refuses; read the mark instead, and the
-    naming says one language and where it came from."""
+    These names are still in libraries, and the language in them is still read: the part carrying
+    `(AI)` resolves to no language, so the one part that does is what the file is. The marker is
+    now shown with the mark still on it, because nothing reads the mark as anything (ADR 0007) -
+    it is free text beside the language, like any other part a page cannot resolve."""
     arrival_is_listed_with(library, tail)
 
     entry = the_reading_of(library, f"Arrival{tail}.srt")
     assert (entry["naming"], entry["naming_status"], entry["langs"], entry["marker"], entry["ai"]) == (
-        f"{tail}.srt", "matched", langs, marker, True)
-
-
-def test_an_ai_named_sidecar_that_also_carries_a_marker_reads_as_both(library):
-    """The two things a naming can carry beside its language, in one name.
-
-    `Arrival(AI).ja.forced.srt` is this service's own file, later marked as covering only foreign
-    dialogue. Both are said: the AI mark, and `forced` as the marker the page shows."""
-    arrival_is_listed_with(library, "(AI).ja.forced")
-
-    entry = the_reading_of(library, "Arrival(AI).ja.forced.srt")
-    assert (entry["naming"], entry["naming_status"], entry["langs"], entry["marker"], entry["ai"]) == (
-        None, "matched", ["ja"], "forced", True)
+        f"{tail}.srt", "matched", langs, marker, False)
 
 
 @pytest.mark.parametrize("tail, langs, marker, ai", [
@@ -233,19 +225,17 @@ def test_a_sidecar_named_after_the_folder_it_is_in_stays_unrecognised(library):
                 ("Arrival.zh-TW.srt", None, "unrecognised", [], False)]
 
 
-def test_the_ai_mark_comes_from_the_name_alone_so_a_hand_made_file_is_read_the_same_way(library):
-    """Criterion: a hand-made file of the same shape is read the same way, and the panel claims no
-    more than the name says.
+def test_a_file_this_service_did_not_write_is_not_claimed_however_it_is_named(library):
+    """Criterion: the panel claims a file only where this service really wrote it.
 
-    No job has run in this library, and no job queue record mentions Arrival, so nothing here
-    could know whether this service wrote the file. The mark is read out of the name, which is why
-    a hand-made `Arrival(AI).zh-TW.srt` carries it too - and why the badge still answers missing
-    and the convertible mark stays empty: the mark says what the name says, and moves nothing
-    else."""
+    No job has run in this library and the `translations` table is empty, so nothing here wrote
+    anything. Under ADR 0005 a hand-made `Arrival(AI).zh-TW.srt` was read as this service's own,
+    because the mark was read out of the name; now the name says nothing and the answer is false.
+    The badge still answers missing and the convertible mark stays empty, as they did."""
     arrival_is_listed_with(library, "(AI).zh-TW")
 
     title = library_title(library)
-    assert title["subtitles"][0]["ai"] is True
+    assert title["subtitles"][0]["ai"] is False
     assert (title["status"], title["convert_source"]) == ("missing", None)
 
 

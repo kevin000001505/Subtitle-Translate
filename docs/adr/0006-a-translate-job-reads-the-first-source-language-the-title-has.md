@@ -39,9 +39,10 @@ what anime is.
   untagged, which is the fallback that function has always had.
 - One source per video: a folder holding both `S01E01.en.srt` and `S01E01.ja.srt` is translated out
   of the English only (`subtitle_files.preferred_source_subtitles`), because `output_subtitle_path`
-  sends both to the same `(AI)` file.
-- The `(AI)` naming is untouched (ADR 0005): a Japanese source writes the same
-  `<video>.(AI).<lang>.srt`, and the plain `<lang>.srt` beside it still counts as done.
+  sends both to the same file.
+- The naming is untouched by which source language was read: a Japanese source writes the same
+  file an English one does. (That file was `<video>.(AI).<lang>.srt` under ADR 0005 and is the
+  plain `<video>.<lang>.srt` under ADR 0007; either way, one name for both sources.)
 - Single-file mode no longer falls back to another file in the folder. It used to: a path that was
   no `.en.srt` was replaced by the first English subtitle in the whole season folder, so posting
   S01E09's subtitle translated S01E01's and wrote the result under S01E01's name. A source subtitle

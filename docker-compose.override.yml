@@ -11,3 +11,4 @@ services:
       - ./media_servers.py:/app/media_servers.py:ro
       - ./jobs.py:/app/jobs.py:ro
       - ./benchmark.py:/app/benchmark.py:ro
+      - ./translations.py:/app/translations.py:ro

@@ -26,15 +26,15 @@ def test_a_job_extracts_the_english_from_the_video_when_there_is_no_en_srt(libra
     queue(library, items=[{"kind": "movie", "id": "m1"}])
     run_all()
 
-    assert job_view(library) == ("done", "Wrote Arrival.(AI).zh-TW.srt (English: extracted from the video)")
-    assert folder_view(library.movie) == ["Arrival.(AI).zh-TW.srt", "Arrival.en.srt", "Arrival.mkv"]
+    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt (English: extracted from the video)")
+    assert folder_view(library.movie) == ["Arrival.en.srt", "Arrival.mkv", "Arrival.zh-TW.srt"]
 
 
 def test_a_job_with_an_existing_en_srt_says_it_used_it(library):
     queue(library, items=[{"kind": "movie", "id": "m1"}])
     run_all()
 
-    assert job_view(library) == ("done", "Wrote Arrival.(AI).zh-TW.srt (English: existing .en.srt)")
+    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt (English: existing .en.srt)")
 
 
 def test_a_job_translates_a_ja_srt_when_there_is_no_english_anywhere(library):
@@ -46,8 +46,8 @@ def test_a_job_translates_a_ja_srt_when_there_is_no_english_anywhere(library):
     queue(library, items=[{"kind": "movie", "id": "m1"}])
     run_all()
 
-    assert job_view(library) == ("done", "Wrote Arrival.(AI).zh-TW.srt (Japanese: existing .ja.srt)")
-    assert folder_view(library.movie) == ["Arrival.(AI).zh-TW.srt", "Arrival.ja.srt", "Arrival.mkv"]
+    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt (Japanese: existing .ja.srt)")
+    assert folder_view(library.movie) == ["Arrival.ja.srt", "Arrival.mkv", "Arrival.zh-TW.srt"]
 
 
 def test_the_model_is_told_the_source_is_japanese_for_a_ja_srt(library, llama):
@@ -74,7 +74,7 @@ def test_an_english_sidecar_is_preferred_to_a_japanese_one_beside_it(library, ll
     queue(library, items=[{"kind": "movie", "id": "m1"}])
     run_all()
 
-    assert job_view(library) == ("done", "Wrote Arrival.(AI).zh-TW.srt (English: existing .en.srt)")
+    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt (English: existing .en.srt)")
     assert "professional English (en)" in llama.requests[0]["json"]["prompt"]
 
 
@@ -88,8 +88,8 @@ def test_a_job_extracts_a_ja_srt_from_a_video_whose_only_track_is_japanese(libra
     run_all()
 
     assert job_view(library) == ("done",
-                                 "Wrote Arrival.(AI).zh-TW.srt (Japanese: extracted from the video)")
-    assert folder_view(library.movie) == ["Arrival.(AI).zh-TW.srt", "Arrival.ja.srt", "Arrival.mkv"]
+                                 "Wrote Arrival.zh-TW.srt (Japanese: extracted from the video)")
+    assert folder_view(library.movie) == ["Arrival.ja.srt", "Arrival.mkv", "Arrival.zh-TW.srt"]
 
 
 def test_a_job_writing_japanese_reads_the_english_and_not_the_japanese(library, llama):
@@ -104,7 +104,7 @@ def test_a_job_writing_japanese_reads_the_english_and_not_the_japanese(library, 
     queue(library, lang="ja", overwrite=True, items=[{"kind": "movie", "id": "m1"}])
     run_all()
 
-    assert job_view(library) == ("done", "Wrote Arrival.(AI).ja.srt (English: existing .en.srt)")
+    assert job_view(library) == ("done", "Wrote Arrival.ja.srt (English: existing .en.srt)")
     assert "professional English (en) to Japanese (ja) translator" in \
         llama.requests[0]["json"]["prompt"]
 
@@ -128,5 +128,5 @@ def test_a_partial_left_by_a_killed_extraction_is_gone_after_the_next_job(librar
     queue(library, items=[{"kind": "movie", "id": "m1"}])
     run_all()
 
-    assert job_view(library) == ("done", "Wrote Arrival.(AI).zh-TW.srt (English: extracted from the video)")
-    assert folder_view(library.movie) == ["Arrival.(AI).zh-TW.srt", "Arrival.en.srt", "Arrival.mkv"]
+    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt (English: extracted from the video)")
+    assert folder_view(library.movie) == ["Arrival.en.srt", "Arrival.mkv", "Arrival.zh-TW.srt"]
