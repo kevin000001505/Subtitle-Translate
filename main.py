@@ -30,12 +30,15 @@ from subtitle_fetch import OpenSubtitlesClient, OpenSubtitlesError
 from translate_gemma import (DEFAULT_PARALLEL_REQUESTS, TEMPERATURE, TRANSLATE_GEMMA_MODEL,
                              TranslateGemmaClient, list_models,
                              models_url as llama_swap_models_url, uses_translategemma_prompt)
-from subtitle_files import (DEFAULT_TARGET_LANG, LANGUAGES, SOURCE_LANG, ai_subtitle_path,
+from subtitle_files import (DEFAULT_TARGET_LANG, LANGUAGES, SOURCE_LANG, SOURCE_LANGS,
+                            ai_subtitle_path,
                             canonical_lang, convert_source, done_subtitle_paths,
                             existing_translation_paths, is_source_subtitle, is_video_file,
-                            naming_status, output_subtitle_path,
-                            partial_subtitle_path, sidecar_langs, sidecar_named, sidecar_reading,
-                            sidecar_subtitle_path, strip_source_suffix)
+                            language_name, naming_status, output_subtitle_path,
+                            partial_subtitle_path, preferred_source_subtitles, sidecar_langs,
+                            sidecar_named, sidecar_reading, sidecar_subtitle_path, source_langs,
+                            stream_lang_spellings, strip_source_suffix, subtitle_source_lang,
+                            subtitle_suffix)
 
 try:
     from google import genai
@@ -731,7 +734,7 @@ def _sync_candidates(folder_path: str, target_lang: str) -> tuple[bool, int, lis
     if not os.path.isdir(folder_path):
         return False, 0, []
     # The same single listing the translate flow uses; /sync needs only the video names.
-    _english_subtitles, video_files = _english_and_video_files(folder_path)
+    _source_subtitles, video_files = _source_and_video_files(folder_path)
     files = []
     for video_file in sorted(video_files):
         if subtitle_to_sync(os.path.join(folder_path, video_file), target_lang):
@@ -763,7 +766,7 @@ def _remove_partial_subtitle(path: str) -> None:
 # What a running translate job shows while ffmpeg reads the video: the phase it is in, with the
 # percentage when the video's duration is known. It is cleared before translation starts, so the
 # job's progress keeps meaning translation only.
-PHASE_EXTRACTING = "Extracting the English subtitle from the video"
+PHASE_EXTRACTING = "Extracting the source subtitle from the video"
 
 # The fields of an ffmpeg progress block. This job reads out_time_us and progress; the rest are
 # only ever ffmpeg's own text when it fails.
@@ -870,26 +873,55 @@ def _stream_cue_count(stream: dict) -> int:
         return 0
 
 
-def pick_subtitle_stream(streams: list[dict]) -> dict | None:
-    """The track a translate job extracts its English source from, or None when there is none.
+@dataclass(frozen=True)
+class SourceTrack:
+    """The embedded subtitle track (GLOSSARY) a translate job extracts, and what it holds.
 
-    English first - the job translates out of English - and, among the English tracks, a track whose
-    Title does not say it is signs, songs or forced, because that is the one with the episode's
-    dialogue in it. Several such tracks (dialogue beside an SDH track) go by cue count, the fullest
-    first, and tracks the muxer left uncounted stay in probe order.
+    `lang` is the source language (GLOSSARY) the extracted file is named and translated as.
+    `tagged` is whether the track's own language tag said so: False is the fallback track of a
+    video that tags no source language at all, taken as the first preferred language because
+    that is what this service did before it had a second one."""
+    stream: dict
+    lang: str
+    tagged: bool
 
-    A video whose every English track names itself signs-only still returns one: a release that
-    carries nothing else (86 EIGHTY-SIX S01E01-E11 ships one "English Signs" track) has its dates and
-    place names translated, as it did before this choice existed. The caller says so in the log, so a
-    file of a dozen cues is not a mystery. With no English track at all the first subtitle track is
-    returned, which is the fallback this function replaced."""
-    english = [s for s in streams
-               if s.get("tags", {}).get("language", "").lower() in ("eng", "en")]
-    pool = english or streams
-    if not pool:
-        return None
+
+def _fullest_dialogue(pool: list[dict]) -> dict:
+    """The track of this pool with the episode's dialogue in it: one whose Title does not say it
+    is signs, songs or forced, and among several such the fullest by cue count.
+
+    Tracks the muxer left uncounted all count 0 and so stay in probe order, which is what this
+    function's caller took before it read cue counts at all."""
     candidates = [s for s in pool if not names_signs_only(s)] or pool
-    return max(candidates, key=lambda s: _stream_cue_count(s))
+    return max(candidates, key=_stream_cue_count)
+
+
+def pick_subtitle_stream(streams: list[dict],
+                         langs: tuple[str, ...] = SOURCE_LANGS) -> SourceTrack | None:
+    """The track a translate job extracts its source subtitle (GLOSSARY) from, or None when the
+    video carries no subtitle track at all.
+
+    The source languages are tried in order - English before Japanese - so a video carrying both
+    is read as English, and an anime release carrying only a Japanese track is read as Japanese
+    instead of being refused. Within one language, a track whose Title does not say it is signs,
+    songs or forced wins, because that is the one with the episode's dialogue in it; several such
+    tracks (dialogue beside an SDH track) go by cue count, the fullest first.
+
+    A video whose every track in a language names itself signs-only still returns one: a release
+    that carries nothing else (86 EIGHTY-SIX S01E01-E11 ships one "English Signs" track) has its
+    dates and place names translated, as it did before this choice existed. The caller says so in
+    the log, so a file of a dozen cues is not a mystery. A video that tags none of the source
+    languages falls back to its first subtitle track, named as the first preferred language, which
+    is the fallback this function has always had."""
+    for lang in langs:
+        spellings = stream_lang_spellings(lang)
+        pool = [s for s in streams
+                if s.get("tags", {}).get("language", "").lower() in spellings]
+        if pool:
+            return SourceTrack(_fullest_dialogue(pool), lang, True)
+    if not streams or not langs:
+        return None
+    return SourceTrack(_fullest_dialogue(streams), langs[0], False)
 
 
 def _stream_label(stream: dict) -> str:
@@ -898,19 +930,24 @@ def _stream_label(stream: dict) -> str:
     return f"stream #{stream.get('index')}" + (f" ({title})" if title else "")
 
 
-async def extract_english_sub_from_mkv(mkv_path: str,
-                                       on_phase: Callable[[str], None] | None = None) -> str | None:
+async def extract_source_sub_from_mkv(mkv_path: str,
+                                      on_phase: Callable[[str], None] | None = None,
+                                      langs: tuple[str, ...] = SOURCE_LANGS
+                                      ) -> "SourceSubtitle | None":
     """
-    Extract English subtitle from a specific MKV file.
-    Returns the path to the extracted .en.srt file, or None if failed.
+    Extract a source subtitle (GLOSSARY) from a specific MKV file.
+    Returns the SourceSubtitle it wrote - `<video>.en.srt` or `<video>.ja.srt`, and the language
+    it holds - or None if failed.
 
     `pick_subtitle_stream` chooses the track, so a video carrying a signs-and-songs track beside its
-    dialogue extracts the dialogue.
+    dialogue extracts the dialogue, and one carrying only a Japanese track extracts the Japanese
+    rather than nothing. The extracted file is named for the language of the track it came from, so
+    the job that translates it names that language to the model.
 
-    ffmpeg writes to `<video>.en.srt.partial`, which becomes `<video>.en.srt` only when ffmpeg
-    succeeded and wrote a subtitle. A partial left by a killed run is removed before extracting,
-    and the partial is removed on every failure path, so no failed or interrupted extraction
-    leaves an `.en.srt` for the next job to mistake for a real source.
+    ffmpeg writes to `<video>.<lang>.srt.partial`, which becomes `<video>.<lang>.srt` only when
+    ffmpeg succeeded and wrote a subtitle. A partial left by a killed run is removed before
+    extracting, and the partial is removed on every failure path, so no failed or interrupted
+    extraction leaves a source subtitle for the next job to mistake for a real one.
 
     `on_phase(message)` (optional) is how a job reports this step while it runs: it is called
     with `PHASE_EXTRACTING` before ffmpeg starts, and with the percentage as ffmpeg reads. The
@@ -925,11 +962,11 @@ async def extract_english_sub_from_mkv(mkv_path: str,
         logger.error(f"MKV file not found: {mkv_path}")
         return None
 
-    out_srt = sidecar_subtitle_path(mkv_path, SOURCE_LANG)
-    partial = partial_subtitle_path(out_srt)
-    await in_media_pool(_remove_partial_subtitle, partial)
-
     logger.info(f"EXTRACT: Probing MKV: {mkv_path}")
+
+    # Named once the chosen track says which language it holds; until then there is no partial to
+    # remove, which is what the failure path below reads this for.
+    partial = None
 
     # Probe subtitle streams
     probe_cmd = [
@@ -944,24 +981,31 @@ async def extract_english_sub_from_mkv(mkv_path: str,
         streams = probe.get("streams", [])
         duration_us = _format_duration_us(probe)
 
-        eng_stream = pick_subtitle_stream(streams)
-        if eng_stream is None:
+        track = pick_subtitle_stream(streams, langs)
+        if track is None:
             logger.warning(f"EXTRACT: No subtitle streams found in {mkv_path}")
             return None
 
+        # Named only now: the file is named for the language of the track that was chosen, so the
+        # partial and the subtitle it becomes carry the language a job will translate out of.
+        out_srt = sidecar_subtitle_path(mkv_path, track.lang)
+        partial = partial_subtitle_path(out_srt)
+        await in_media_pool(_remove_partial_subtitle, partial)
+
         name = os.path.basename(mkv_path)
-        if eng_stream.get("tags", {}).get("language", "").lower() not in ("eng", "en"):
-            logger.warning(f"EXTRACT: No English tag found in {name}, "
-                           f"using {_stream_label(eng_stream)}")
-        elif names_signs_only(eng_stream):
-            logger.warning(f"EXTRACT: {name} carries no full English track; extracting "
-                           f"{_stream_label(eng_stream)}, so expect signs and songs only")
+        spoken = language_name(track.lang)
+        if not track.tagged:
+            logger.warning(f"EXTRACT: No {' or '.join(language_name(l) for l in langs)} tag found "
+                           f"in {name}, using {_stream_label(track.stream)} as {spoken}")
+        elif names_signs_only(track.stream):
+            logger.warning(f"EXTRACT: {name} carries no full {spoken} track; extracting "
+                           f"{_stream_label(track.stream)}, so expect signs and songs only")
         else:
-            logger.info(f"EXTRACT: Using {_stream_label(eng_stream)} of {name}")
+            logger.info(f"EXTRACT: Using {_stream_label(track.stream)} of {name} as {spoken}")
 
         # Extract to the partial. `-f srt` is needed because ffmpeg picks the format from the
         # output extension, and `.partial` names no format it knows.
-        stream_index = eng_stream["index"]
+        stream_index = track.stream["index"]
         # `-progress pipe:1 -nostats`: ffmpeg writes its progress as `key=value` lines on stdout,
         # and drops the human-readable stats it would otherwise mix in.
         extract_cmd = [
@@ -985,57 +1029,51 @@ async def extract_english_sub_from_mkv(mkv_path: str,
 
         await in_media_pool(os.replace, partial, out_srt)
         logger.info(f"EXTRACT: Extracted -> {os.path.basename(out_srt)}")
-        return out_srt
+        return SourceSubtitle(out_srt, SOURCE_FROM_EXTRACTION, track.lang)
     except Exception as e:
         logger.error(f"EXTRACT: Error probing/extracting {mkv_path}: {e}")
-        await in_media_pool(_remove_partial_subtitle, partial)
+        if partial is not None:
+            await in_media_pool(_remove_partial_subtitle, partial)
         return None
 
-async def find_or_extract_english_sub(folder: str) -> str | None:
-    """
-    Look for an existing .en.srt in the folder.
-    If not found, use the first MKV file and extract its English subtitle.
-    Returns the path to the .en.srt file, or None if not possible.
-    """
-    # 1. Check for existing .en.srt
-    en_files, mkv_files = await in_media_pool(_english_and_video_files, folder)
-    if en_files:
-        logger.info(f"EXTRACT: Found existing English sub: {en_files[0]}")
-        return os.path.join(folder, en_files[0])
 
-    # 2. Look for first MKV/MP4 file and extract
-    if not mkv_files:
-        logger.info(f"EXTRACT: No .en.srt and no MKV/MP4 found in {folder}")
-        return None
+# ================= SOURCE SUBTITLE AND ITS LABELS =================
 
-    mkv_path = os.path.join(folder, mkv_files[0])
-    return await extract_english_sub_from_mkv(mkv_path)
-
-
-# ================= ENGLISH SOURCE AND ITS LABELS =================
-
-# What a finished translate job's message says about where its English came from, so an
+# What a finished translate job's message says about where its source subtitle came from, so an
 # off-sync translation can be traced back to the source it was translated from.
-SOURCE_FROM_SIDECAR = "existing .en.srt"
 SOURCE_FROM_EXTRACTION = "extracted from the video"
 SOURCE_FROM_OPENSUBTITLES_HASH = "OpenSubtitles hash match"
 SOURCE_FROM_OPENSUBTITLES_TITLE = "OpenSubtitles title match"
 
 
-@dataclass(frozen=True)
-class EnglishSource:
-    """The English subtitle a translate job translates, and where it came from.
+def source_from_sidecar(lang: str) -> str:
+    """The label for a source subtitle that was already next to the video: `existing .en.srt`,
+    `existing .ja.srt`. It names the file, because which language a job read is the first thing
+    a surprising translation is traced back through."""
+    return f"existing {subtitle_suffix(lang)}"
 
-    `label` is the source part of the job's finished message:
-    `Wrote <file> (English: <label>)`."""
+
+@dataclass(frozen=True)
+class SourceSubtitle:
+    """The subtitle a translate job translates, where it came from, and the language it is in.
+
+    `label` is the source part of the job's finished message, and `lang` the language named
+    before it: `Wrote <file> (English: existing .en.srt)`, `Wrote <file> (Japanese: existing
+    .ja.srt)`. `lang` is also what the job passes to the model, so the prompt names the language
+    the cues are actually written in."""
     path: str
     label: str
+    lang: str
 
 
 # ================= OPENSUBTITLES ENGLISH SOURCE =================
+# OpenSubtitles stays English only (OPENSUBTITLES_SEARCH_FILTERS): a Japanese source is a file
+# already in the library, never one this service goes looking for, so nothing here is asked for a
+# second language.
 
-# What a running translate job shows while it asks OpenSubtitles for its English source. Like the
-# extraction phase, it is cleared when the lookup ends.
+# What a running translate job shows while it asks OpenSubtitles for its source subtitle. It says
+# English because OpenSubtitles is searched for English only. Like the extraction phase, it is
+# cleared when the lookup ends.
 PHASE_SEARCHING = "Searching OpenSubtitles for an English subtitle"
 
 # The one OpenSubtitles client this process uses, built on first use and kept: its login token is
@@ -1132,7 +1170,7 @@ async def _opensubtitles_file_hash(video_path: str) -> str | None:
 
 
 async def download_english_sub_from_opensubtitles(video_path: str,
-                                                  on_phase: Callable[[str], None] | None = None) -> EnglishSource | None:
+                                                  on_phase: Callable[[str], None] | None = None) -> SourceSubtitle | None:
     """Take the English subtitle OpenSubtitles has for this video, or return None.
 
     The video's OpenSubtitles hash - its size plus its first and last 64 KB, read in the media
@@ -1208,7 +1246,7 @@ async def download_english_sub_from_opensubtitles(video_path: str,
             logger.warning(f"OPENSUBTITLES: kept {os.path.basename(out_srt)}, but could not give it "
                            f"the video's owner and mode: {e}")
         logger.info(f"OPENSUBTITLES: Downloaded {os.path.basename(out_srt)} ({label})")
-        return EnglishSource(out_srt, label)
+        return SourceSubtitle(out_srt, label, SOURCE_LANG)
     except OpenSubtitlesError as e:
         if e.status_code == 401:
             # The client already logged in again and sent the request once more: the account itself
@@ -1224,38 +1262,58 @@ async def download_english_sub_from_opensubtitles(video_path: str,
     return None
 
 
-# ================= ENGLISH SOURCE LOOKUP =================
+# ================= SOURCE SUBTITLE LOOKUP =================
 
 
-async def find_english_source(video_path: str,
-                              on_phase: Callable[[str], None] | None = None) -> EnglishSource | None:
-    """One step for the English source a translate job needs: the `.en.srt` already next to the
-    video, the subtitle OpenSubtitles has for it, or the one extracted from the video.
+async def find_source_subtitle(video_path: str,
+                               on_phase: Callable[[str], None] | None = None,
+                               langs: tuple[str, ...] = SOURCE_LANGS) -> SourceSubtitle | None:
+    """One step for the source subtitle (GLOSSARY) a translate job needs: a sidecar already next
+    to the video in one of `langs`, the subtitle OpenSubtitles has for it, or the one extracted
+    from the video.
 
-    Returns the source and where it came from, or None when the title has no English source
-    anywhere. `on_phase(message)` (optional) is how a running job reports the step it is in while
-    this looks; a step that never ran says nothing. The legacy `/translate` folder flow keeps
-    calling extract_english_sub_from_mkv directly, with no source lookup and no label."""
-    sidecar = sidecar_subtitle_path(video_path, SOURCE_LANG)
-    if await in_media_pool(os.path.exists, sidecar):
-        return EnglishSource(sidecar, SOURCE_FROM_SIDECAR)
+    Every sidecar beside this video is read before the network is: a file already on disk is
+    certain, costs nothing and is timed to this exact release, where an OpenSubtitles title match
+    may not be. So a video with no `.en.srt` but a `.ja.srt` beside it is translated out of its
+    Japanese rather than out of an English subtitle downloaded for the title - which is the whole
+    of the anime case, where almost no title has an English subtitle at all.
 
-    downloaded = await download_english_sub_from_opensubtitles(video_path, on_phase)
-    if downloaded is not None:
-        return downloaded
+    Only this video's own sidecars are read. No step here looks at another file in the folder: an
+    episode with no source of its own fails, rather than being translated from its neighbour's
+    subtitle under its own name.
 
-    extracted = await extract_english_sub_from_mkv(video_path, on_phase)
-    if extracted is None:
-        return None
-    return EnglishSource(extracted, SOURCE_FROM_EXTRACTION)
+    Returns the source, where it came from and the language it is in, or None when the title has
+    no source anywhere. `on_phase(message)` (optional) is how a running job reports the step it is
+    in while this looks; a step that never ran says nothing."""
+    for lang in langs:
+        sidecar = sidecar_subtitle_path(video_path, lang)
+        if await in_media_pool(os.path.exists, sidecar):
+            return SourceSubtitle(sidecar, source_from_sidecar(lang), lang)
+
+    if SOURCE_LANG in langs:
+        downloaded = await download_english_sub_from_opensubtitles(video_path, on_phase)
+        if downloaded is not None:
+            return downloaded
+
+    return await extract_source_sub_from_mkv(video_path, on_phase, langs)
 
 
-def _english_and_video_files(folder: str) -> tuple[list[str], list[str]]:
-    """The .en.srt names and the video names in folder, from one media-folder
-    listing read in the media pool. The only place this backend lists a media
-    folder."""
+def no_source_subtitle_message(langs: tuple[str, ...] = SOURCE_LANGS) -> str:
+    """Why a translate job failed when the title has no source subtitle (GLOSSARY) anywhere,
+    naming the sidecars that were looked for so an operator knows what to put there."""
+    sidecars = " or ".join(subtitle_suffix(lang) for lang in langs)
+    return f"No source subtitle (no {sidecars} and none in the video)"
+
+
+def _source_and_video_files(folder: str,
+                            langs: tuple[str, ...] = SOURCE_LANGS) -> tuple[list[str], list[str]]:
+    """The source subtitle (GLOSSARY) names and the video names in folder, from one media-folder
+    listing read in the media pool. The only place this backend lists a media folder.
+
+    One source subtitle per video: a folder holding both `S01E01.en.srt` and `S01E01.ja.srt` is
+    translated out of the English only, because both would be written to the same `(AI)` file."""
     names = os.listdir(folder)
-    return ([f for f in names if is_source_subtitle(f)],
+    return (preferred_source_subtitles(names, langs),
             [f for f in names if is_video_file(f)])
 
 
@@ -1331,10 +1389,11 @@ async def generate_with_gemini(prompt, model, index, temperature=None):
     reply, _ = await _generate_with_gemini_counted(prompt, model, index, temperature=temperature)
     return reply
 
-async def generate_with_llama_swap(batch_text, context_text, model, target_lang, previous_text=""):
+async def generate_with_llama_swap(batch_text, context_text, model, target_lang, previous_text="",
+                                   source_lang=SOURCE_LANG):
     for attempt in range(3):
         result_text = await translate_gemma_client.translate(batch_text, context_text, model, target_lang,
-                                                             previous_text)
+                                                             previous_text, source_lang)
         if result_text is not None:
             return result_text
         if attempt < 2:
@@ -1587,7 +1646,7 @@ def review_tally(verdicts) -> tuple:
 
 
 async def process_single_chunk(index, batch, context_text, total_chunks, progress_counter, translator, target_lang,
-                               previous_text=""):
+                               previous_text="", source_lang=SOURCE_LANG):
     async with sem:
         async def ask(cues):
             """Ask for these cues, as one request."""
@@ -1597,7 +1656,7 @@ async def process_single_chunk(index, batch, context_text, total_chunks, progres
 
             prompt = f"""
         CONTEXT: The movie is about: {context_text[:2000]}...
-        TASK: Translate to {target_lang}.
+        TASK: Translate from {language_name(source_lang)} to {target_lang}.
         
         CRITICAL RULES:
         1. Format MUST be: [ID] Translated Text
@@ -1611,7 +1670,7 @@ async def process_single_chunk(index, batch, context_text, total_chunks, progres
             if translator.backend == "gemini":
                 return await generate_with_gemini(prompt, translator.model, index)
             result_text = await generate_with_llama_swap(batch_text, context_text, translator.model, target_lang,
-                                                         previous_text)
+                                                         previous_text, source_lang)
             if result_text is None:
                 if not (translator.gemini_fallback and client is not None):
                     logger.error(f"Failed chunk {index}: {translator.model} returned nothing")
@@ -1664,13 +1723,20 @@ async def process_single_chunk(index, batch, context_text, total_chunks, progres
 async def translate_single_subtitle(en_sub_path: str, translator: Translator | None = None,
                                     target_lang: str = DEFAULT_TARGET_LANG, progress=None,
                                     queue_on_limit: bool = True,
-                                    require_all: bool = False) -> TranslationOutcome:
+                                    require_all: bool = False,
+                                    source_lang: str = SOURCE_LANG) -> TranslationOutcome:
     """
     Translate a single subtitle file to target_lang.
     Returns a TranslationOutcome, truthy when the file was saved. progress(fraction) is called
     as chunks finish. At the daily limit the file goes to the legacy queue,
     unless queue_on_limit is False (a library job waits in the job queue).
     require_all refuses to save when any chunk failed, so a retry is possible.
+
+    `source_lang` is the language this file's cues are written in, and reaches the prompt every
+    model is sent: TranslateGemma's template is built out of it (translategemma_prompt), and both
+    chat branches name it. It defaults to English, so a caller translating an `.en.srt` is
+    unchanged; a caller holding a source subtitle in another language must pass its language, or
+    the model is told Japanese cues are English.
     """
     outcome = TranslationOutcome()
     translator = translator or default_translator()
@@ -1684,7 +1750,7 @@ async def translate_single_subtitle(en_sub_path: str, translator: Translator | N
         subs = await in_media_pool(pysubs2.load, en_sub_path)
     except Exception as e:
         logger.error(f"Failed to load subtitle {en_sub_path}: {e}")
-        outcome.reason = f"Could not read the English subtitle {os.path.basename(en_sub_path)}"
+        outcome.reason = f"Could not read the source subtitle {os.path.basename(en_sub_path)}"
         return outcome
 
     chunks = request_chunks(get_smart_chunks(subs), translator.backend, translator.model)
@@ -1722,7 +1788,7 @@ async def translate_single_subtitle(en_sub_path: str, translator: Translator | N
     
     for i, batch in enumerate(chunks):
         task = process_single_chunk(i, batch, full_text_preview, total_chunks, progress_counter, translator, target_lang,
-                                    context_before(subs, batch))
+                                    context_before(subs, batch), source_lang)
         tasks.append(task)
 
     results = await asyncio.gather(*tasks)
@@ -1868,9 +1934,13 @@ def _first_existing(paths) -> str | None:
 async def process_movie(input_path: str, translator: Translator | None = None, target_lang: str = DEFAULT_TARGET_LANG):
     """
     Main entry point. Handles both single files and series folders.
-    - If input_path is a file: translate its subtitle
-    - If input_path is a folder: find all .en.srt, MKV, and MP4 files and translate their subtitles
+    - If input_path is a source subtitle (`.en.srt`, `.ja.srt`): translate that exact file
+    - If input_path is a video file: translate the source subtitle of that exact video
+    - If input_path is a folder: find all source subtitles, MKV and MP4 files and translate them
+
+    Any other single path is refused: nothing else in the folder is translated under its name.
     """
+    langs = source_langs(target_lang)
     if not await in_media_pool(os.path.exists, input_path):
         logger.error(f"Path not found: {input_path}")
         mark_done_in_queue(input_path, target_lang)
@@ -1881,28 +1951,32 @@ async def process_movie(input_path: str, translator: Translator | None = None, t
         logger.info(f"SERIES: Processing folder {input_path}")
         movie_dir = input_path
 
-        # Find all .en.srt, MKV, and MP4 files in the folder
-        srt_files, video_files = await in_media_pool(_english_and_video_files, movie_dir)
+        # Find all source subtitles, MKV and MP4 files in the folder
+        srt_files, video_files = await in_media_pool(_source_and_video_files, movie_dir, langs)
         if not srt_files and not video_files:
-            logger.warning(f"SKIP: No .en.srt or MKV/MP4 files found in {movie_dir}")
+            sidecars = " or ".join(subtitle_suffix(lang) for lang in langs)
+            logger.warning(f"SKIP: No {sidecars} or MKV/MP4 files found in {movie_dir}")
             mark_done_in_queue(input_path, target_lang)
             return
 
-        logger.info(f"SERIES: Found {len(srt_files)} .en.srt and {len(video_files)} video file(s).")
+        logger.info(f"SERIES: Found {len(srt_files)} source subtitle(s) and "
+                    f"{len(video_files)} video file(s).")
 
-        # Process existing .en.srt files — skip individual episodes already translated
+        # Process existing source subtitles — skip individual episodes already translated
         processed_bases = set()
         for srt_file in sorted(srt_files):
-            base     = strip_source_suffix(srt_file)
-            srt_path = os.path.join(movie_dir, srt_file)
+            base       = strip_source_suffix(srt_file, langs)
+            srt_lang   = subtitle_source_lang(srt_file, langs)
+            srt_path   = os.path.join(movie_dir, srt_file)
             out_path = await in_media_pool(_first_existing, existing_translation_paths(srt_path, target_lang))
             if out_path:
                 logger.info(f"EPISODE: Skipping {srt_file}, {os.path.basename(out_path)} already exists.")
                 processed_bases.add(base.lower())
                 continue
             processed_bases.add(base.lower())
-            logger.info(f"EPISODE: Translating {srt_file}")
-            success = await translate_single_subtitle(srt_path, translator, target_lang)
+            logger.info(f"EPISODE: Translating {srt_file} from {language_name(srt_lang)}")
+            success = await translate_single_subtitle(srt_path, translator, target_lang,
+                                                     source_lang=srt_lang)
             if not success:
                 logger.warning(f"EPISODE: Failed to translate {srt_path}")
 
@@ -1915,43 +1989,60 @@ async def process_movie(input_path: str, translator: Translator | None = None, t
                 logger.info(f"EPISODE: Skipping {video_file}, {os.path.basename(out_path)} already exists.")
                 continue
             if base.lower() in processed_bases:
-                logger.info(f"EPISODE: Skipping {video_file}, .en.srt already processed.")
+                logger.info(f"EPISODE: Skipping {video_file}, its source subtitle was already processed.")
                 continue
             video_path = os.path.join(movie_dir, video_file)
             logger.info(f"EPISODE: Extracting subtitle from {video_file}")
-            en_sub_path = await extract_english_sub_from_mkv(video_path)
-            if en_sub_path is None:
+            extracted = await extract_source_sub_from_mkv(video_path, langs=langs)
+            if extracted is None:
                 logger.warning(f"EPISODE: Could not extract subtitle from {video_file}")
                 continue
-            success = await translate_single_subtitle(en_sub_path, translator, target_lang)
+            success = await translate_single_subtitle(extracted.path, translator, target_lang,
+                                                     source_lang=extracted.lang)
             if not success:
-                logger.warning(f"EPISODE: Failed to translate {en_sub_path}")
+                logger.warning(f"EPISODE: Failed to translate {extracted.path}")
 
         logger.info(f"SERIES: Completed {movie_dir}")
         log_history(input_path, "translate")
         mark_done_in_queue(input_path, target_lang)
     else:
-        # Single file mode — resolve to an .en.srt and translate it
-        movie_dir = os.path.dirname(input_path)
-
-        if is_source_subtitle(input_path):
-            en_sub_path = input_path
+        # Single file mode — the file named is the file translated.
+        #
+        # Nothing here falls back to another file in the folder. It used to: a path that was no
+        # `.en.srt` took the first English subtitle of the whole season folder, so posting
+        # S01E09's subtitle silently translated S01E01 and wrote the result under S01E01's name.
+        # A source subtitle is translated as given, a video is resolved to its own sidecar or its
+        # own embedded track (find_source_subtitle), and anything else is refused.
+        source_lang = subtitle_source_lang(input_path, langs)
+        if source_lang is not None:
+            source = SourceSubtitle(input_path, "the file that was posted", source_lang)
+        elif is_video_file(input_path):
+            source = await find_source_subtitle(input_path, langs=langs)
+            if source is None:
+                logger.warning(f"SKIP: {no_source_subtitle_message(langs)} for "
+                               f"{os.path.basename(input_path)}")
+                mark_done_in_queue(input_path, target_lang)
+                return
         else:
-            en_sub_path = await find_or_extract_english_sub(movie_dir)
-
-        if en_sub_path is None:
-            logger.warning(f"SKIP: Could not find or extract an English subtitle in {movie_dir}")
+            sidecars = " or ".join(subtitle_suffix(lang) for lang in langs)
+            logger.warning(f"SKIP: {input_path} is neither a video nor a source subtitle "
+                           f"({sidecars}); nothing was translated, and no other file in the "
+                           f"folder was translated in its place")
             mark_done_in_queue(input_path, target_lang)
             return
 
         # Skip if the translation already exists for this specific file.
-        out_path = await in_media_pool(_first_existing, existing_translation_paths(en_sub_path, target_lang))
+        out_path = await in_media_pool(_first_existing,
+                                       existing_translation_paths(source.path, target_lang))
         if out_path:
             logger.info(f"SKIP: {out_path} already exists.")
             mark_done_in_queue(input_path, target_lang)
             return
 
-        success = await translate_single_subtitle(en_sub_path, translator, target_lang)
+        logger.info(f"START: Translating {os.path.basename(source.path)} from "
+                    f"{language_name(source.lang)}")
+        success = await translate_single_subtitle(source.path, translator, target_lang,
+                                                 source_lang=source.lang)
         if success:
             log_history(input_path, "translate")
         mark_done_in_queue(input_path, target_lang)
@@ -2103,6 +2194,7 @@ async def run_translate_job(job, report) -> tuple[str, str]:
     video, lang = job["video_path"], job["target_lang"]
     if lang == SOURCE_LANG:
         return "failed", "English is the source language; pick another target"
+    langs = source_langs(lang)
     if not await in_media_pool(os.path.exists, video):
         return "failed", "Video file not found"
     existing = await in_media_pool(_first_existing, done_subtitle_paths(video, lang))
@@ -2113,27 +2205,29 @@ async def run_translate_job(job, report) -> tuple[str, str]:
     said_a_phase = False
 
     def phase(message: str) -> None:
-        """What this job shows while it looks for its English source. Only a message: the job's
+        """What this job shows while it looks for its source subtitle. Only a message: the job's
         progress keeps meaning translation only."""
         nonlocal said_a_phase
         said_a_phase = True
         jobs.update(DB_FILE, job["id"], message=message)
 
-    english = await find_english_source(video, phase)
-    if english is None:
-        return "failed", "No English subtitle (no .en.srt and none in the video)"
+    source = await find_source_subtitle(video, phase, langs)
+    if source is None:
+        return "failed", no_source_subtitle_message(langs)
     if said_a_phase:
         phase("")        # the lookup is over: from here the job shows translation progress only
     translator = Translator(backend=job["backend"], model=job["model"])
-    outcome = await translate_single_subtitle(english.path, translator, lang, progress=report,
-                                              queue_on_limit=False, require_all=True)
+    outcome = await translate_single_subtitle(source.path, translator, lang, progress=report,
+                                              queue_on_limit=False, require_all=True,
+                                              source_lang=source.lang)
     if outcome:
         reviewed = ""
         if outcome.reviewed_chunks:
             reviewed = (f"; {REVIEW_MODEL} reviewed {outcome.reviewed_chunks} short "
                         f"{'chunk' if outcome.reviewed_chunks == 1 else 'chunks'}, filled "
                         f"{outcome.corrected_chunks} and let {outcome.accepted_chunks} through")
-        return "done", f"Wrote {os.path.basename(out_path)} (English: {english.label}){reviewed}"
+        return "done", (f"Wrote {os.path.basename(out_path)} "
+                        f"({language_name(source.lang)}: {source.label}){reviewed}")
     if outcome.limit:
         _gemini_blocked_until = time.time() + GEMINI_RETRY_SECONDS
         return "queued", "Waiting for Gemini's daily limit"
@@ -2149,7 +2243,8 @@ async def run_translate_job(job, report) -> tuple[str, str]:
                             f"not rescue {outcome.failed_chunks}")
         return "failed", "; ".join(problems) + "; nothing was saved, so it can be retried"
     if outcome.echoed:
-        return "failed", (f"{job['model']} returned most of the English unchanged; nothing was saved, "
+        return "failed", (f"{job['model']} returned most of the "
+                          f"{language_name(source.lang)} unchanged; nothing was saved, "
                           f"so it can be retried with another model")
     return "failed", outcome.reason or f"Translation with {job['model']} failed"
 
@@ -2472,7 +2567,7 @@ async def _listed_sidecars(server_name: str, item_id: str) -> frozenset[str]:
 async def run_convert_job(job, report) -> tuple[str, str]:
     """Write this title's `zh-TW` sidecar from the Chinese subtitle already beside its video.
 
-    No model, no OpenSubtitles lookup and no English source: seconds of local text work. The
+    No model, no OpenSubtitles lookup and no source subtitle: seconds of local text work. The
     source is chosen from the item's listed sidecars by what their names say, never from a
     stream's language tag or title. The conversion applied is chosen by the script that name says
     it is, and for a name that says only "Chinese" by measuring the file's own text, so the

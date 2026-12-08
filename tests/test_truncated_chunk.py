@@ -31,7 +31,8 @@ def run(batch, answers):
     Returns (reply, asked), where `asked` is the list of ID lists each request carried."""
     asked = []
 
-    async def fake_generate(batch_text, context_text, model, target_lang, previous_text=""):
+    async def fake_generate(batch_text, context_text, model, target_lang, previous_text="",
+                            source_lang="en"):
         ids = [int(i) for i in main.re.findall(r"\[(\d+)\]", batch_text)]
         asked.append(ids)
         answer = answers[min(len(asked) - 1, len(answers) - 1)]

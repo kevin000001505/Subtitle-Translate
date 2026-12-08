@@ -887,10 +887,10 @@ def episode_subtitles_of(body) -> list:
 
 # ---------- the job record and the title's folder, as a viewer sees them ----------
 
-# The messages a running translate job shows while it looks for its English source (GLOSSARY:
+# The messages a running translate job shows while it looks for its source subtitle (GLOSSARY:
 # Search phase, Extraction phase). Every test names the phase it expects from here.
 SEARCH_PHASE_MESSAGE = "Searching OpenSubtitles for an English subtitle"
-EXTRACTION_PHASE_MESSAGE = "Extracting the English subtitle from the video"
+EXTRACTION_PHASE_MESSAGE = "Extracting the source subtitle from the video"
 
 
 def job_updates(monkeypatch) -> list:

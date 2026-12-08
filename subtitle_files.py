@@ -2,7 +2,23 @@ import os
 from dataclasses import dataclass
 
 DEFAULT_TARGET_LANG = "zh-TW"
-SOURCE_LANG = "en"
+
+# The languages a translate job can translate out of, in the order it prefers them: the
+# **source languages** (GLOSSARY). English first, because an English subtitle is the one
+# most titles have and the one the models were measured on, then Japanese, because almost
+# every anime title has a Japanese subtitle and no English one at all - 382 Japanese
+# against 28 English over one 18-series Bazarr run - so an anime library has nothing to
+# translate until Japanese counts as a source.
+#
+# Nothing here detects anime: a title is translated out of whichever of these languages
+# actually sits next to its video, which is the same rule for a live-action show that only
+# has a Japanese subtitle.
+SOURCE_LANGS = ("en", "ja")
+
+# The first source language, which is still what every caller that translates no particular
+# file means by "the source": the OpenSubtitles search (English only), a sync job's reference
+# subtitle, and the target language the picker refuses.
+SOURCE_LANG = SOURCE_LANGS[0]
 
 # The target languages the picker offers, default first.
 LANGUAGES = {
@@ -38,9 +54,38 @@ def subtitle_suffix(lang: str) -> str:
     return f".{lang}.srt"
 
 
-def is_source_subtitle(path: str) -> bool:
-    """Whether `path` is the English `.en.srt` (any case) that gets translated."""
-    return path.lower().endswith(subtitle_suffix(SOURCE_LANG))
+def source_langs(target_lang: str | None = None) -> tuple[str, ...]:
+    """The source languages (GLOSSARY) a job translating into `target_lang` may read, in
+    preference order.
+
+    `target_lang` is left out, because a subtitle is no source for a translation into its own
+    language: a job writing `ja` reads English only, and would otherwise find the `.ja.srt`
+    beside the video and ask a model to translate Japanese into Japanese."""
+    target = canonical_lang(target_lang or "").lower()
+    return tuple(lang for lang in SOURCE_LANGS if lang.lower() != target)
+
+
+def subtitle_source_lang(path: str, langs: tuple[str, ...] = SOURCE_LANGS) -> str | None:
+    """Which of `langs` this path's `.<lang>.srt` ending names (any case), or None when it
+    names none of them.
+
+    This is what tells a caller the language it must pass to the model, so it answers with the
+    language and not with a yes: a prompt built for the wrong source language names English
+    over a Japanese subtitle, which is the one thing a translation out of Japanese cannot say."""
+    lowered = path.lower()
+    for lang in langs:
+        if lowered.endswith(subtitle_suffix(lang).lower()):
+            return lang
+    return None
+
+
+def is_source_subtitle(path: str, langs: tuple[str, ...] = SOURCE_LANGS) -> bool:
+    """Whether `path` is a `.<lang>.srt` (any case) in a source language that gets translated.
+
+    `subtitle_source_lang` is the same question answered with the language, which is what a
+    caller that goes on to translate the file needs; this is for the callers that only ask
+    whether the file is a source at all."""
+    return subtitle_source_lang(path, langs) is not None
 
 
 # The video files whose sidecar subtitle this backend reads and writes.
@@ -52,9 +97,37 @@ def is_video_file(path: str) -> bool:
     return path.lower().endswith(VIDEO_SUFFIXES)
 
 
-def strip_source_suffix(path: str) -> str:
-    """`Movie.en.srt` -> `Movie`, for a path is_source_subtitle accepts."""
-    return path[:-len(subtitle_suffix(SOURCE_LANG))]
+def strip_source_suffix(path: str, langs: tuple[str, ...] = SOURCE_LANGS) -> str:
+    """`Movie.en.srt` -> `Movie`, and `Movie.ja.srt` -> `Movie`: the video's own name under a
+    source subtitle, for a path is_source_subtitle accepts.
+
+    Whichever source language the name ends in is the one taken off, so two subtitles of the
+    same episode in two languages strip to the same name - which is how `preferred_source_subtitles`
+    knows they are the same episode."""
+    lang = subtitle_source_lang(path, langs)
+    if lang is None:
+        raise ValueError(f"{path} is not a subtitle in {' or '.join(langs)}")
+    return path[:-len(subtitle_suffix(lang))]
+
+
+def preferred_source_subtitles(names, langs: tuple[str, ...] = SOURCE_LANGS) -> list[str]:
+    """One source subtitle per video out of these names, the one whose language comes first
+    in `langs`, sorted.
+
+    A folder holding both `S01E01.en.srt` and `S01E01.ja.srt` holds two sources for one episode,
+    and `output_subtitle_path` sends both to the same `S01E01.(AI).zh-TW.srt`: translating both
+    would spend a model on the Japanese only to have it overwrite, or be overwritten by, the
+    English. Names that are no source subtitle at all are left out."""
+    order = {lang: position for position, lang in enumerate(langs)}
+    best: dict[str, tuple[str, str]] = {}
+    for name in names:
+        lang = subtitle_source_lang(name, langs)
+        if lang is None:
+            continue
+        base = strip_source_suffix(name, langs).lower()
+        if base not in best or order[lang] < order[best[base][1]]:
+            best[base] = (name, lang)
+    return sorted(name for name, _ in best.values())
 
 
 def sidecar_subtitle_path(video_path: str, lang: str = DEFAULT_TARGET_LANG) -> str:
@@ -89,7 +162,12 @@ def done_subtitle_paths(video_path: str, lang: str = DEFAULT_TARGET_LANG) -> tup
 
 def existing_translation_paths(source_sub_path: str, lang: str = DEFAULT_TARGET_LANG) -> tuple[str, ...]:
     """The files whose presence means `source_sub_path` needs no translating into `lang`: where its
-    translation is written and, for an `.en.srt`, the plain `<lang>.srt` beside it (done_subtitle_paths)."""
+    translation is written and, for a source subtitle (`.en.srt`, `.ja.srt`), the plain `<lang>.srt`
+    beside it (done_subtitle_paths).
+
+    A source subtitle in any source language strips to the video's own name, so a Japanese source is
+    answered by the same two files an English one is: this service's `(AI)` translation, and the plain
+    `<lang>.srt` Bazarr or a convert job wrote."""
     written = output_subtitle_path(source_sub_path, lang)
     if is_source_subtitle(source_sub_path):
         return written, f"{strip_source_suffix(source_sub_path)}{subtitle_suffix(lang)}"
@@ -151,6 +229,18 @@ SIDECAR_LANG_ALIASES = {
     "zh-cn": ("zh-CN",), "zh-hans": ("zh-CN",), "chs": ("zh-CN",),
     "zh": ("zh-TW", "zh-CN"), "chi": ("zh-TW", "zh-CN"), "zho": ("zh-TW", "zh-CN"),
 }
+
+
+def stream_lang_spellings(lang: str) -> frozenset[str]:
+    """The language-tag spellings that name exactly this language, read off the same alias
+    table a sidecar's name is read through: `en` -> {"en", "eng"}, `ja` -> {"ja", "jpn", "jp"}.
+
+    An embedded subtitle track (GLOSSARY) carries its language as whatever two- or three-letter
+    tag the muxer wrote, so the track a translate job extracts cannot be found by comparing the
+    tag to a LANGUAGES code. A spelling that names two codes is left out: `chi` says "Chinese"
+    and no more, and no source language is reached by guesswork."""
+    return frozenset(spelling for spelling, codes in SIDECAR_LANG_ALIASES.items()
+                     if codes == (lang,))
 
 
 def sidecar_langs(spelling: str | None) -> tuple[str, ...]:

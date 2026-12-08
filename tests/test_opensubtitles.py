@@ -280,14 +280,15 @@ def test_a_job_with_an_existing_en_srt_never_asks_opensubtitles(library, opensub
     assert messages_of(seen) == ["Wrote Arrival.(AI).zh-TW.srt (English: existing .en.srt)"]
 
 
-def test_a_video_with_no_english_source_anywhere_fails(library, make_mkv, opensubtitles):
+def test_a_video_with_no_source_subtitle_anywhere_fails(library, make_mkv, opensubtitles):
     a_video_with_no_en_srt(library, make_mkv, subtitle=False, large=True)
     opensubtitles.no_results()
 
     queue(library, items=[{"kind": "movie", "id": "m1"}])
     run_all()
 
-    assert job_view(library) == ("failed", "No English subtitle (no .en.srt and none in the video)")
+    assert job_view(library) == ("failed",
+                                 "No source subtitle (no .en.srt or .ja.srt and none in the video)")
     assert folder_view(library.movie) == ["Arrival.mkv"]
 
 
