@@ -1417,15 +1417,22 @@ def worth_reviewing(batch, parsed) -> bool:
     return bool(parsed) and bool(missing_ids(batch, parsed))
 
 
-def chunk_record(index, batch, parsed, raw_text) -> dict:
-    """One chunk as the store keeps it: what was sent, what came back, and what is missing."""
+def chunk_record(index, batch, parsed, raw_text, review=None) -> dict:
+    """One chunk as the store keeps it: what was sent, what came back, what was missing, and what
+    the reviewer then made of the gap.
+
+    `parsed` is the translating model's own answer, taken before any review could add to it, so
+    `status` and `missing` always say what that model actually did. `review` is what became of the
+    gap afterwards, and is None for a chunk nothing was asked about. Keeping both apart matters:
+    with only the first, the store said a chunk failed and never that it had been rescued."""
     gaps = missing_ids(batch, parsed)
     return {"index": index,
             "status": "failed" if gaps else "ok",
             "missing": gaps,
             "source": {str(idx): sub.text for idx, sub in batch},
             "translated": {str(idx): text for idx, text in sorted(parsed.items())},
-            "reply": raw_text or ""}
+            "reply": raw_text or "",
+            "review": review}
 
 
 def _prune_chunk_store():
@@ -1524,37 +1531,58 @@ def parse_review(batch, raw_text) -> tuple:
 
 
 async def review_short_chunks(chunks, parsed_by_chunk, short, target_lang, model=None,
-                              example="", ask=None) -> tuple:
-    """Put every chunk that fell short to the reviewing model, newly filling the gaps it closes,
-    and answer with (the chunks it said to let through, how many it closed).
+                              example="", ask=None) -> dict:
+    """Put every chunk that fell short to the reviewing model, filling in the gaps it closes, and
+    answer with what it said about each one: {chunk index: verdict record}.
+
+    A record is kept for every chunk asked about, including the ones the reviewer refused or
+    answered unreadably, because the store writes it down and "asked and got nothing" is worth
+    as much there as a rescue. `review_tally` reduces these to the two counts the outcome keeps.
 
     The chunks go one at a time rather than together: llama-swap serves one model at a time, so
     this is a swap away from the translating model and back, and there are a handful of chunks at
     most. `ask` is the seam a test replaces."""
     model = model or REVIEW_MODEL
     ask = ask or (lambda prompt: translate_gemma_client.send_prompt(prompt, model))
-    accepted, corrected = set(), 0
+    verdicts = {}
     for n in short:
         batch, parsed = chunks[n], parsed_by_chunk[n]
-        verdict, fixes = parse_review(batch, await ask(review_prompt(batch, parsed, target_lang,
-                                                                     example)))
+        asked_about = missing_ids(batch, parsed)
+        closed = []
+        try:
+            verdict, fixes = parse_review(batch, await ask(review_prompt(batch, parsed,
+                                                                        target_lang, example)))
+        except Exception as e:
+            # Per chunk, not around the loop: a request that blows up must not abandon the chunks
+            # after it, and - because closing a gap writes into `parsed_by_chunk` as it goes -
+            # must not leave fixes applied to the file that no verdict here accounts for.
+            logger.error(f"Chunk {n}: asking {model} failed ({e}); the chunk stays failed")
+            verdict, fixes = "error", {}
         if verdict is None:
+            verdict = "unreadable"
             logger.warning(f"Chunk {n}: {model} gave no verdict that could be read; "
                            f"the chunk stays failed")
-            continue
-        if verdict == "accept":
-            accepted.add(n)
-            logger.info(f"Chunk {n}: {model} says its {len(missing_ids(batch, parsed))} missing "
+        elif verdict == "accept":
+            logger.info(f"Chunk {n}: {model} says its {len(asked_about)} missing "
                         f"lines can be left out")
-            continue
-        closed = {idx: text for idx, text in fixes.items() if not parsed.get(idx, "").strip()}
-        parsed.update(closed)
-        if missing_ids(batch, parsed):
-            logger.warning(f"Chunk {n}: {model} supplied {len(closed)} lines and the chunk is "
-                           f"still short by {len(missing_ids(batch, parsed))}")
-        else:
-            corrected += 1
-            logger.info(f"Chunk {n}: {model} supplied the {len(closed)} missing lines")
+        elif verdict == "fix":
+            closed = sorted(idx for idx in fixes if not parsed.get(idx, "").strip())
+            parsed.update({idx: fixes[idx] for idx in closed})
+            if missing_ids(batch, parsed):
+                logger.warning(f"Chunk {n}: {model} supplied {len(closed)} lines and the chunk is "
+                               f"still short by {len(missing_ids(batch, parsed))}")
+            else:
+                logger.info(f"Chunk {n}: {model} supplied the {len(closed)} missing lines")
+        verdicts[n] = {"model": model, "verdict": verdict, "asked_about": asked_about,
+                       "closed": closed, "still_missing": missing_ids(batch, parsed)}
+    return verdicts
+
+
+def review_tally(verdicts) -> tuple:
+    """(the chunks the reviewer said to let through, how many gaps it closed completely)."""
+    accepted = {n for n, v in verdicts.items() if v["verdict"] == "accept"}
+    corrected = sum(1 for v in verdicts.values()
+                    if v["verdict"] == "fix" and not v["still_missing"])
     return accepted, corrected
 
 
@@ -1713,25 +1741,40 @@ async def translate_single_subtitle(en_sub_path: str, translator: Translator | N
     short = {n for n, (batch, parsed) in enumerate(zip(chunks, parsed_by_chunk))
              if missing_ids(batch, parsed)}
 
-    # Both kinds of chunk are kept, before the review is asked for and so regardless of what it
-    # says, because the store is what a failure leaves behind to be read afterwards.
-    await asyncio.to_thread(store_chunks, os.path.basename(en_sub_path),
-                            [chunk_record(n, batch, parsed, results[n])
-                             for n, (batch, parsed) in enumerate(zip(chunks, parsed_by_chunk))])
+    # The translating model's own answer, taken before the review can add to it, so the store can
+    # show what that model did and what the review made of it as two separate things.
+    before_review = [dict(parsed) for parsed in parsed_by_chunk]
 
     # Gemini is not asked to review its own work through a local model it may not have, so this
     # is for llama-swap runs. `worth_reviewing` says which short chunks there is anything to ask
     # about.
     reviewable = sorted(n for n in short if worth_reviewing(chunks[n], parsed_by_chunk[n]))
-    accepted = set()
+    verdicts, accepted = {}, set()
     if reviewable and REVIEW_FAILED_CHUNKS and translator.backend == "llama-swap":
         logger.info(f"{len(reviewable)} of {total_chunks} chunks came back part-translated after "
                     f"{CHUNK_ATTEMPTS} attempts; asking {REVIEW_MODEL} whether each gap matters")
-        accepted, outcome.corrected_chunks = await review_short_chunks(
-            chunks, parsed_by_chunk, reviewable, target_lang, REVIEW_MODEL,
-            review_example(chunks, parsed_by_chunk, short))
-        outcome.reviewed_chunks = len(reviewable)
+        try:
+            verdicts = await review_short_chunks(
+                chunks, parsed_by_chunk, reviewable, target_lang, REVIEW_MODEL,
+                review_example(chunks, parsed_by_chunk, short))
+        except Exception as e:
+            # A last resort only: `review_short_chunks` handles a failed request per chunk, so
+            # nothing here has written into `parsed_by_chunk` by the time this can fire. The
+            # review is a rescue, not a step the file depends on, so the job ends exactly as it
+            # would have before there was one - and the store is still written below.
+            logger.error(f"The review of {len(reviewable)} short chunks failed outright ({e}); "
+                         f"carrying on as though none had been asked about")
+            verdicts = {}
+        accepted, outcome.corrected_chunks = review_tally(verdicts)
+        outcome.reviewed_chunks = len(verdicts)
         outcome.accepted_chunks = len(accepted)
+
+    # Written after the review, so a chunk's record carries the verdict on it. Both kinds are
+    # kept, whatever the verdict was, because the store is what a failure leaves behind to be
+    # read afterwards.
+    await asyncio.to_thread(store_chunks, os.path.basename(en_sub_path),
+                            [chunk_record(n, batch, before_review[n], results[n], verdicts.get(n))
+                             for n, batch in enumerate(chunks)])
 
     usable = []
     visible = unchanged = 0
