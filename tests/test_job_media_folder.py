@@ -65,8 +65,8 @@ def test_a_translate_job_that_waits_for_the_media_folder_holds_only_itself(media
     # The job's usual result, read back through the job list and the file it wrote.
     finished = library.client.get("/jobs").json()["jobs"][0]
     assert (finished["status"], finished["message"]) == ("done",
-                                                          "Wrote Arrival.(AI).zh-TW.srt (English: existing .en.srt)")
-    assert [s.text for s in pysubs2.load(str(library.movie / "Arrival.(AI).zh-TW.srt"))] == \
+                                                          "Wrote Arrival.zh-TW.srt (English: existing .en.srt)")
+    assert [s.text for s in pysubs2.load(str(library.movie / "Arrival.zh-TW.srt"))] == \
         ["zh-TW: Hello", "zh-TW: Goodbye"]
 
 
@@ -74,7 +74,7 @@ def test_a_sync_job_that_waits_for_the_media_folder_holds_only_itself(media_stal
     """Story 16: a sync job stuck on the media folder leaves the backend answering
     and stays visible as running. When the folder answers, it syncs the subtitle as
     it always has."""
-    (library.movie / "Arrival.(AI).zh-TW.srt").write_text(SAMPLE_SRT)
+    (library.movie / "Arrival.zh-TW.srt").write_text(SAMPLE_SRT)
     media_stall.stall()
 
     async def scenario():
@@ -92,8 +92,8 @@ def test_a_sync_job_that_waits_for_the_media_folder_holds_only_itself(media_stal
     finished = library.client.get("/jobs").json()["jobs"][0]
     assert (finished["status"], finished["message"]) == ("done", "Synced against the English subtitle")
     assert ffsubsync == [["ffsubsync", str(library.movie / "Arrival.en.srt"),
-                          "-i", str(library.movie / "Arrival.(AI).zh-TW.srt"),
-                          "-o", str(library.movie / "Arrival.(AI).zh-TW.srt")]]
+                          "-i", str(library.movie / "Arrival.zh-TW.srt"),
+                          "-o", str(library.movie / "Arrival.zh-TW.srt")]]
 
 
 def test_queueing_a_movie_answers_while_a_job_waits_for_the_media_folder(media_stall, library):

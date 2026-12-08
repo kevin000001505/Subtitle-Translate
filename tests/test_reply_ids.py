@@ -104,7 +104,7 @@ def test_a_lone_line_answered_without_an_id_is_translated_and_saved(media, llama
 
     run_process_movie(media, translator=CHAT)
 
-    assert [t for _, _, t in lines(media / "Movie.(AI).zh-TW.srt")] == [
+    assert [t for _, _, t in lines(media / "Movie.zh-TW.srt")] == [
         "守住陣線", "我們要後撇了"]
 
 

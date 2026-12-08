@@ -19,7 +19,7 @@ def test_a_non_translategemma_model_gets_a_chat_prompt_naming_the_language(media
     assert "Japanese (ja)" in request["messages"][0]["content"]
     assert request["messages"][1]["content"].startswith("INPUT:\n[0] Hello")
     assert request["chat_template_kwargs"] == {"enable_thinking": False}
-    assert lines(media / "Movie.(AI).ja.srt")[0] == (500, 1500, "ja: Hello")
+    assert lines(media / "Movie.ja.srt")[0] == (500, 1500, "ja: Hello")
 
 
 def test_a_translategemma_model_gets_its_own_prompt_with_no_instructions(media, llama):
@@ -34,7 +34,7 @@ def test_a_translategemma_model_gets_its_own_prompt_with_no_instructions(media, 
     assert prompt.endswith("into Japanese:\n\n\n[0] Hello\n[1] Goodbye<end_of_turn>\n<start_of_turn>model\n")
     assert "RULES" not in prompt and "CONTEXT" not in prompt
     assert request["json"]["stop"] == ["<end_of_turn>"]
-    assert lines(media / "Movie.(AI).ja.srt")[0] == (500, 1500, "ja: Hello")
+    assert lines(media / "Movie.ja.srt")[0] == (500, 1500, "ja: Hello")
 
 
 def test_a_reasoning_models_think_block_is_dropped(media, llama):
@@ -43,7 +43,7 @@ def test_a_reasoning_models_think_block_is_dropped(media, llama):
 
     run_process_movie(media, translator=main.Translator("llama-swap", "qwen3-14b"))
 
-    assert [t for _, _, t in lines(media / "Movie.(AI).zh-TW.srt")] == ["zh-TW: Hello", "zh-TW: Goodbye"]
+    assert [t for _, _, t in lines(media / "Movie.zh-TW.srt")] == ["zh-TW: Hello", "zh-TW: Goodbye"]
 
 
 class FakeModelsHttp:
@@ -116,7 +116,7 @@ def test_a_default_model_that_is_not_a_translate_model_gets_the_plain_prompt(med
     run_process_movie(media, target_lang="ja", translator=main.Translator("llama-swap", model))
 
     assert isinstance(llama.requests[0]["json"]["messages"][0]["content"], str)
-    assert lines(media / "Movie.(AI).ja.srt")[0] == (500, 1500, "ja: Hello")
+    assert lines(media / "Movie.ja.srt")[0] == (500, 1500, "ja: Hello")
 
 
 # ---------- the prompts a translate job sends today, byte for byte ----------
@@ -242,7 +242,7 @@ def test_a_line_that_holds_a_language_code_still_gets_the_target_language(librar
     queue(library, model="qwen3-14b", items=[{"kind": "movie", "id": "m1"}])
     run_all()
 
-    assert [t for _, _, t in lines(library.movie / "Arrival.(AI).zh-TW.srt")] == [
+    assert [t for _, _, t in lines(library.movie / "Arrival.zh-TW.srt")] == [
         "zh-TW: Allons-y, en avant!"]
 
 

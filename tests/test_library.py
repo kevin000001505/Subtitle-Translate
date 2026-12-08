@@ -92,11 +92,11 @@ def test_badges_follow_the_sidecars_in_the_servers_listing_and_the_language(libr
 
 
 def test_a_title_whose_only_sidecar_is_this_services_ai_translation_is_done(library):
-    """ADR 0005: a translate job writes `<video>.(AI).<lang>.srt`, and once Jellyfin lists that file
+    """ADR 0005: a translate job writes `<video>.<lang>.srt`, and once Jellyfin lists that file
     the title is done, just as it is for a plain `<video>.<lang>.srt`."""
-    titles_with_streams(library.http, "m1", jellyfin_subtitle_stream(f"{ARRIVAL}.(AI).zh-TW.srt", lang="zh-tw"))
+    titles_with_streams(library.http, "m1", jellyfin_subtitle_stream(f"{ARRIVAL}.zh-TW.srt", lang="zh-tw"))
     episodes_with_streams(library.http, "e1",
-                          jellyfin_subtitle_stream(f"{SEVERANCE_S01E01}.(AI).zh-TW.srt", lang="zh-tw"))
+                          jellyfin_subtitle_stream(f"{SEVERANCE_S01E01}.zh-TW.srt", lang="zh-tw"))
 
     assert statuses(library)["Arrival"][0] == "done"
     assert statuses(library)["Severance"] == ("partial", 1, 2)
@@ -260,7 +260,7 @@ def test_a_finished_translate_job_counts_on_the_show_card_and_the_show_page(libr
     again."""
     queue(library, items=[{"kind": "episode", "id": "e1", "show_id": "s1"}])
     run_all()
-    (library.show / "S01E01.(AI).zh-TW.srt").unlink()      # nothing but the job queue can answer done
+    (library.show / "S01E01.zh-TW.srt").unlink()      # nothing but the job queue can answer done
 
     assert statuses(library)["Severance"] == ("partial", 1, 2)
     assert episode_badges(library) == [(1, 1, "done"), (1, 2, "missing"), (2, 1, "unavailable")]
@@ -417,24 +417,23 @@ def test_queued_movie_is_translated_and_refreshed_in_the_server(library):
 
     run_all()
 
-    assert (library.movie / "Arrival.(AI).zh-TW.srt").exists()
+    assert (library.movie / "Arrival.zh-TW.srt").exists()
     job = library.client.get("/jobs").json()["jobs"][0]
     assert (job["status"], job["progress"], job["title"]) == ("done", 100, "Arrival")
     assert ("POST", "/Items/m1/Refresh") in [(c["method"], c["path"]) for c in library.http.calls]
 
 
-def test_a_translate_job_skips_a_title_that_already_has_its_ai_translation(library, llama):
-    """The `(AI)` file counts as done (ADR 0005): a second translate job for the title writes
+def test_a_translate_job_skips_a_title_that_already_has_its_translation(library, llama):
+    """The written file counts as done (ADR 0007): a second translate job for the title writes
     nothing and leaves the translation it found as it was."""
-    (library.movie / "Arrival.(AI).zh-TW.srt").write_text("keep me")
+    (library.movie / "Arrival.zh-TW.srt").write_text("keep me")
 
     queue(library, items=[{"kind": "movie", "id": "m1"}])
     run_all()
 
     job = library.client.get("/jobs").json()["jobs"][0]
-    assert (job["status"], job["message"]) == ("skipped", "Arrival.(AI).zh-TW.srt already exists")
-    assert (library.movie / "Arrival.(AI).zh-TW.srt").read_text() == "keep me"
-    assert not (library.movie / "Arrival.zh-TW.srt").exists()
+    assert (job["status"], job["message"]) == ("skipped", "Arrival.zh-TW.srt already exists")
+    assert (library.movie / "Arrival.zh-TW.srt").read_text() == "keep me"
 
 
 def test_a_translate_job_that_skipped_still_refreshes_the_item_in_jellyfin(library):
@@ -475,17 +474,20 @@ def test_a_show_expands_to_one_job_per_episode_with_a_file(library):
 
     assert result == {"created": 2, "already_queued": 0, "unavailable": ["Severance S02E01"], "unmapped": []}
     run_all()
-    assert (library.show / "S01E01.(AI).ja.srt").exists() and (library.show / "S01E02.(AI).ja.srt").exists()
+    assert (library.show / "S01E01.ja.srt").exists() and (library.show / "S01E02.ja.srt").exists()
 
 
 def test_a_single_episode_can_be_queued(library):
     queue(library, items=[{"kind": "episode", "id": "e2", "show_id": "s1"}])
     run_all()
 
-    assert [p.name for p in sorted(library.show.glob("*.zh-TW.srt"))] == ["S01E02.(AI).zh-TW.srt"]
+    assert [p.name for p in sorted(library.show.glob("*.zh-TW.srt"))] == ["S01E02.zh-TW.srt"]
 
 
 def test_an_existing_subtitle_is_skipped_unless_overwrite(library, llama):
+    """There is one file now, so overwrite overwrites it (ADR 0007). Under ADR 0005 a job wrote
+    its own `(AI)` file and left a plain `zh-TW.srt` from another tool untouched; that distinction
+    is gone with the second name, and overwrite means what it says."""
     (library.movie / "Arrival.zh-TW.srt").write_text("keep me")
     queue(library, items=[{"kind": "movie", "id": "m1"}])
     run_all()
@@ -494,8 +496,7 @@ def test_an_existing_subtitle_is_skipped_unless_overwrite(library, llama):
 
     queue(library, overwrite=True, items=[{"kind": "movie", "id": "m1"}])
     run_all()
-    assert "zh-TW: Hello" in (library.movie / "Arrival.(AI).zh-TW.srt").read_text()
-    assert (library.movie / "Arrival.zh-TW.srt").read_text() == "keep me"
+    assert "zh-TW: Hello" in (library.movie / "Arrival.zh-TW.srt").read_text()
 
 
 def test_the_chosen_model_translates_with_no_gemini_fallback(library, llama, gemini):
@@ -565,10 +566,10 @@ def test_a_shift_job_queued_before_the_upgrade_is_marked_failed_when_the_queue_s
     finished = {(j["op"], j["title"]): (j["status"], j["message"])
                 for j in library.client.get("/jobs").json()["jobs"]}
     assert finished[("translate", "Arrival")] == ("done",
-                                                   "Wrote Arrival.(AI).zh-TW.srt (English: existing .en.srt)")
+                                                   "Wrote Arrival.zh-TW.srt (English: existing .en.srt)")
     assert finished[("shift", "Arrival")] == ("failed", "Shift timing was removed")
     assert finished[("shift", "Severance S01E01")] == ("failed", "Shift timing was removed")
-    assert [s.text for s in pysubs2.load(str(library.movie / "Arrival.(AI).zh-TW.srt"))] == \
+    assert [s.text for s in pysubs2.load(str(library.movie / "Arrival.zh-TW.srt"))] == \
         ["zh-TW: Hello", "zh-TW: Goodbye"]
 
 
@@ -819,7 +820,7 @@ def test_a_partly_failed_translation_fails_and_writes_nothing(library, llama, mo
 
     job = library.client.get("/jobs").json()["jobs"][0]
     assert job["status"] == "failed" and "1 of 2" in job["message"]
-    assert not (library.movie / "Arrival.(AI).zh-TW.srt").exists()
+    assert not (library.movie / "Arrival.zh-TW.srt").exists()
 
 
 def test_a_request_with_different_settings_is_not_dropped_as_a_duplicate(library):
@@ -970,7 +971,7 @@ def test_replies_without_any_usable_line_are_reported_as_unusable(library, llama
 
     job = library.client.get("/jobs").json()["jobs"][0]
     assert job["status"] == "failed" and "1 of 1" in job["message"] and "no usable" in job["message"]
-    assert not (library.movie / "Arrival.(AI).zh-TW.srt").exists()
+    assert not (library.movie / "Arrival.zh-TW.srt").exists()
 
 
 def test_a_chunk_whose_reply_has_no_usable_line_fails_the_job(library, llama, monkeypatch, one_request_per_paragraph):
@@ -991,7 +992,7 @@ def test_a_chunk_whose_reply_has_no_usable_line_fails_the_job(library, llama, mo
 
     job = library.client.get("/jobs").json()["jobs"][0]
     assert job["status"] == "failed" and "1 of 2" in job["message"]
-    assert not (library.movie / "Arrival.(AI).zh-TW.srt").exists()
+    assert not (library.movie / "Arrival.zh-TW.srt").exists()
 
 
 def test_the_worker_refuses_a_job_that_would_overwrite_the_source(library):
@@ -1054,7 +1055,7 @@ def test_a_reply_that_merges_lines_has_the_missing_line_asked_for_again(library,
 
     import pysubs2
     assert library.client.get("/jobs").json()["jobs"][0]["status"] == "done"
-    saved = [s.text for s in pysubs2.load(str(library.movie / "Arrival.(AI).zh-TW.srt"))]
+    saved = [s.text for s in pysubs2.load(str(library.movie / "Arrival.zh-TW.srt"))]
     assert saved == ["zh-TW: Hello (and the rest)", "zh-TW: Goodbye (and the rest)"], \
         "every cue has a translation of its own line"
 
@@ -1066,7 +1067,7 @@ def test_a_reply_numbered_from_one_fails_the_job(library, llama, monkeypatch):
     run_all()
 
     assert library.client.get("/jobs").json()["jobs"][0]["status"] == "failed"
-    assert not (library.movie / "Arrival.(AI).zh-TW.srt").exists()
+    assert not (library.movie / "Arrival.zh-TW.srt").exists()
 
 
 def test_a_reply_with_ids_from_outside_the_chunk_never_overwrites_other_lines(media, llama, monkeypatch, one_request_per_paragraph):
@@ -1078,7 +1079,7 @@ def test_a_reply_with_ids_from_outside_the_chunk_never_overwrites_other_lines(me
     asyncio.run(main.process_movie(str(media)))
 
     import pysubs2
-    assert [s.text for s in pysubs2.load(str(media / "Movie.(AI).zh-TW.srt"))] == ["zh-TW: Hello", "zh-TW: Goodbye"]
+    assert [s.text for s in pysubs2.load(str(media / "Movie.zh-TW.srt"))] == ["zh-TW: Hello", "zh-TW: Goodbye"]
 
 
 def test_a_subtitle_with_an_empty_cue_translates(library, llama, monkeypatch):
@@ -1168,7 +1169,7 @@ def test_a_blank_translation_of_a_real_line_fails_the_job(library, llama, monkey
     run_all()
 
     assert library.client.get("/jobs").json()["jobs"][0]["status"] == "failed"
-    assert not (library.movie / "Arrival.(AI).zh-TW.srt").exists()
+    assert not (library.movie / "Arrival.zh-TW.srt").exists()
 
 
 def test_a_reply_that_leaves_out_empty_cues_still_translates(library, llama, monkeypatch):
@@ -1180,7 +1181,7 @@ def test_a_reply_that_leaves_out_empty_cues_still_translates(library, llama, mon
 
     import pysubs2
     assert library.client.get("/jobs").json()["jobs"][0]["status"] == "done"
-    assert [s.text for s in pysubs2.load(str(library.movie / "Arrival.(AI).zh-TW.srt"))] == \
+    assert [s.text for s in pysubs2.load(str(library.movie / "Arrival.zh-TW.srt"))] == \
         ["zh-TW: Alpha", "zh-TW: Bravo"], "the empty cue is in no chunk, so it is in no saved file"
 
 
@@ -1231,13 +1232,13 @@ def test_a_styling_only_cue_may_be_left_out(library, llama, monkeypatch):
 
 def test_a_model_that_echoes_the_english_fails_the_job(library, llama, monkeypatch):
     reply_with(monkeypatch, llama, lambda text: text.replace("zh-TW: ", ""))
-    (library.movie / "Arrival.(AI).zh-TW.srt").write_text("good translation")
+    (library.movie / "Arrival.zh-TW.srt").write_text("good translation")
     queue(library, overwrite=True, items=[{"kind": "movie", "id": "m1"}])
     run_all()
 
     job = library.client.get("/jobs").json()["jobs"][0]
     assert job["status"] == "failed" and "English unchanged" in job["message"]
-    assert (library.movie / "Arrival.(AI).zh-TW.srt").read_text() == "good translation"
+    assert (library.movie / "Arrival.zh-TW.srt").read_text() == "good translation"
 
 
 def test_an_empty_cue_is_in_no_chunk_and_gives_no_negative_count(library, llama, monkeypatch, one_request_per_paragraph):
@@ -1302,7 +1303,7 @@ def test_a_lone_cue_that_stays_the_same_in_translation_is_fine(library, llama, m
 
     import pysubs2
     assert library.client.get("/jobs").json()["jobs"][0]["status"] == "done"
-    assert [s.text for s in pysubs2.load(str(library.movie / "Arrival.(AI).zh-TW.srt"))] == ["zh-TW: Hello", "OK"]
+    assert [s.text for s in pysubs2.load(str(library.movie / "Arrival.zh-TW.srt"))] == ["zh-TW: Hello", "OK"]
 
 
 def test_a_music_note_cue_is_left_out_of_the_saved_file(library, llama):
@@ -1319,7 +1320,7 @@ def test_a_music_note_cue_is_left_out_of_the_saved_file(library, llama):
 
     import pysubs2
     assert library.client.get("/jobs").json()["jobs"][0]["status"] == "done"
-    assert [s.text for s in pysubs2.load(str(library.movie / "Arrival.(AI).zh-TW.srt"))] == ["zh-TW: Hello"]
+    assert [s.text for s in pysubs2.load(str(library.movie / "Arrival.zh-TW.srt"))] == ["zh-TW: Hello"]
 
 
 def test_a_file_with_no_visible_text_is_not_reported_as_echoed(library):
@@ -1339,7 +1340,7 @@ def test_a_model_that_echoes_most_of_the_file_fails_the_job(library, llama, monk
 
     job = library.client.get("/jobs").json()["jobs"][0]
     assert job["status"] == "failed" and "unchanged" in job["message"]
-    assert not (library.movie / "Arrival.(AI).zh-TW.srt").exists()
+    assert not (library.movie / "Arrival.zh-TW.srt").exists()
 
 
 def test_a_file_with_a_small_majority_echoed_still_fails(library, llama, monkeypatch, one_request_per_paragraph):

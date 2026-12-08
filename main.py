@@ -25,13 +25,13 @@ import requests
 from pydantic import model_validator
 import jobs
 import benchmark
+import translations
 from media_servers import MediaServerError, configured_servers
 from subtitle_fetch import OpenSubtitlesClient, OpenSubtitlesError
 from translate_gemma import (DEFAULT_PARALLEL_REQUESTS, TEMPERATURE, TRANSLATE_GEMMA_MODEL,
                              TranslateGemmaClient, list_models,
                              models_url as llama_swap_models_url, uses_translategemma_prompt)
 from subtitle_files import (DEFAULT_TARGET_LANG, LANGUAGES, SOURCE_LANG, SOURCE_LANGS,
-                            ai_subtitle_path,
                             canonical_lang, convert_source, done_subtitle_paths,
                             existing_translation_paths, is_source_subtitle, is_video_file,
                             language_name, naming_status, output_subtitle_path,
@@ -428,6 +428,7 @@ def init_db():
     conn.close()
     jobs.init(DB_FILE)
     benchmark.init(DB_FILE)
+    translations.init(DB_FILE)
 
 PARALLEL_REQUESTS_KEY = "local_parallel_requests"
 MAX_PARALLEL_REQUESTS = 64
@@ -1922,6 +1923,14 @@ async def translate_single_subtitle(en_sub_path: str, translator: Translator | N
     except:
         pass
 
+    # What the name used to say, kept where it can be asked by path (ADR 0007). It goes in after
+    # the save and never in front of it: the file on disk is the translation, and this is only the
+    # note that this service made it. `record` swallows its own errors for the same reason.
+    await asyncio.to_thread(
+        translations.record, DB_FILE, path=new_path, target_lang=target_lang,
+        source_lang=source_lang, source_path=en_sub_path,
+        backend=translator.backend, model=translator.model)
+
     logger.info(f"DONE: Saved {new_path}")
     outcome.ok = True
     return outcome
@@ -2200,7 +2209,7 @@ async def run_translate_job(job, report) -> tuple[str, str]:
     existing = await in_media_pool(_first_existing, done_subtitle_paths(video, lang))
     if existing and not job["overwrite"]:
         return "skipped", f"{os.path.basename(existing)} already exists"
-    out_path = ai_subtitle_path(video, lang)
+    out_path = sidecar_subtitle_path(video, lang)
 
     said_a_phase = False
 
@@ -2741,9 +2750,9 @@ def _subtitle_status(item, lang, targets, known_sidecars) -> str:
 
 
 def _done_sidecars_for(item, lang) -> tuple[str, ...]:
-    """The sidecars that can make this item done for this language (done_subtitle_paths): this
-    service's `(AI).<lang>.srt` and the plain `<lang>.srt` next to its video, or none when the item
-    has no file to put one next to.
+    """The sidecars that can make this item done for this language (done_subtitle_paths): the
+    plain `<lang>.srt` next to its video, whoever wrote it, or none when the item has no file to
+    put one next to.
 
     The rule and the listing answer about these same paths, so they cannot disagree:
     a listing that named other paths would answer missing for every item,
@@ -2822,7 +2831,8 @@ def _convertible_rollup(episode_marks, lang) -> int | None:
     return len([marks for marks in episode_marks if marks.convert_source])
 
 
-def _sidecar_entry(video_path: str | None, path: str, *, awaiting_scan: bool) -> dict:
+def _sidecar_entry(video_path: str | None, path: str, *, awaiting_scan: bool,
+                   written: bool = False) -> dict:
     """One listed sidecar (GLOSSARY) - a subtitle file next to the video - as a title's panel lists it.
 
     It is marked as no embedded track, because there is a file behind it: the panel has to say which
@@ -2835,9 +2845,11 @@ def _sidecar_entry(video_path: str | None, path: str, *, awaiting_scan: bool) ->
     video path no path map reaches, which has no video name to read a naming off. Such an entry is
     still listed, by its filename alone.
 
-    naming_status, langs, marker and ai are that file's subtitle reading (GLOSSARY): `sidecar_reading`
+    naming_status, langs and marker are that file's subtitle reading (GLOSSARY): `sidecar_reading`
     in `subtitle_files` answers them out of the name alone, and they carry what the name puts beside
-    its language and whether the name is one this service wrote. The three status words are the
+    its language. `ai` is not among them any more: a name says nothing about who wrote a file (ADR
+    0007), so it comes in as `written` - this service's own record that it wrote this path - and the
+    row now claims the thing itself rather than a name shaped like it. The three status words are the
     Benchmark tab's own, so a `.zho.srt` says the same thing in both tabs, and this field is named
     `naming_status` and not `status` because `status` names the badge (GLOSSARY: Badge) in the same
     answer.
@@ -2854,7 +2866,7 @@ def _sidecar_entry(video_path: str | None, path: str, *, awaiting_scan: bool) ->
     reading = sidecar_reading(video_path, path)
     return {"embedded": False, "filename": os.path.basename(path), "path": path,
             "naming": reading.naming, "naming_status": reading.status,
-            "langs": list(reading.langs), "marker": reading.marker, "ai": reading.ai,
+            "langs": list(reading.langs), "marker": reading.marker, "ai": written,
             "awaiting_scan": awaiting_scan}
 
 
@@ -2910,10 +2922,9 @@ def _awaiting_scan_sidecar(item, lang, targets) -> str | None:
     translate job and a convert job both wrote this file, a finished sync job changed a subtitle
     that was already there, and a failed job saved nothing.
 
-    Chosen from the item and the language, so the entry names the file a job for this title and
-    this language writes - `<video>.(AI).<lang>.srt` after a translate job, `<video>.<lang>.srt`
-    after a convert job - and no other language's file appears for a page that asked for a
-    language no job ran for.
+    Named from the item and the language, so the entry names the file a job for this title and
+    this language writes - `<video>.<lang>.srt`, whichever op wrote it (ADR 0007) - and no other
+    language's file appears for a page that asked for a language no job ran for.
 
     None once the media server lists either file itself: the title is done, the panel's listed
     sidecars already name what makes it so, and a mark on top of that would say the server has
@@ -2924,8 +2935,9 @@ def _awaiting_scan_sidecar(item, lang, targets) -> str | None:
         return None
     if (item.path, lang) not in targets.translated:
         return None
-    ai_sidecar, plain_sidecar = done
-    return ai_sidecar if (item.path, lang) in targets.ai_written else plain_sidecar
+    # One name for every op that writes this language's sidecar, so there is nothing left to
+    # choose between: `targets.ai_written` used to pick the translate job's own file here.
+    return done[0]
 
 
 def _subtitle_entries(item, lang, targets, *, carry_awaiting_scan_mark: bool) -> list:
@@ -2968,7 +2980,11 @@ def _subtitle_entries(item, lang, targets, *, carry_awaiting_scan_mark: bool) ->
     paths = set(item.subtitle_paths)
     if awaiting:
         paths.add(awaiting)
-    return ([_sidecar_entry(item.path, path, awaiting_scan=path == awaiting) for path in sorted(paths)]
+    # One lookup for the whole panel rather than one per row: which of these files this service
+    # wrote is the one thing a name can no longer answer (ADR 0007).
+    written = translations.of(DB_FILE, paths)
+    return ([_sidecar_entry(item.path, path, awaiting_scan=path == awaiting, written=path in written)
+             for path in sorted(paths)]
             + [_embedded_track_entry(track) for track in item.embedded_tracks])
 
 

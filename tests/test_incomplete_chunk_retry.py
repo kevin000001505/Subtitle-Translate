@@ -114,5 +114,5 @@ def test_an_episode_whose_first_reply_is_cut_short_is_still_saved(media, llama, 
     run_process_movie(media, translator=CHAT)
 
     assert len(llama.requests) == 2, "the cut-short chunk was not asked again"
-    assert [t for _, _, t in lines(media / "Movie.(AI).zh-TW.srt")] == [
+    assert [t for _, _, t in lines(media / "Movie.zh-TW.srt")] == [
         "zh-TW: Hold the line.", "zh-TW: We are falling back."]

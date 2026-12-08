@@ -154,5 +154,5 @@ def test_an_episode_whose_long_chunk_stops_early_is_saved(media, llama, monkeypa
 
     run_process_movie(media, translator=CHAT)
 
-    assert [t for _, _, t in lines(media / "Movie.(AI).zh-TW.srt")] == \
+    assert [t for _, _, t in lines(media / "Movie.zh-TW.srt")] == \
         [f"zh-TW: Line {i}." for i in range(8)]

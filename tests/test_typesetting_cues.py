@@ -159,7 +159,7 @@ def test_a_cue_the_job_held_back_is_left_out_of_the_saved_file(media, llama):
 
     run_process_movie(media, translator=CHAT)
 
-    assert lines(media / "Movie.(AI).zh-TW.srt") == [shifted(1, 2, "zh-TW: Hold the line.")]
+    assert lines(media / "Movie.zh-TW.srt") == [shifted(1, 2, "zh-TW: Hold the line.")]
 
 
 def test_a_cue_the_model_handed_back_unchanged_still_keeps_its_place(media, llama):
@@ -172,7 +172,7 @@ def test_a_cue_the_model_handed_back_unchanged_still_keeps_its_place(media, llam
 
     run_process_movie(media, translator=CHAT)
 
-    assert lines(media / "Movie.(AI).zh-TW.srt") == [
+    assert lines(media / "Movie.zh-TW.srt") == [
         shifted(1, 2, "Hold the line."),
         shifted(30, 31, "zh-TW: We are falling back."),
     ]
@@ -187,7 +187,7 @@ def test_a_file_that_is_mostly_fragments_is_still_saved(media, llama):
 
     run_process_movie(media, translator=CHAT)
 
-    assert [t for _, _, t in lines(media / "Movie.(AI).zh-TW.srt")][0] == "zh-TW: Hold the line."
+    assert [t for _, _, t in lines(media / "Movie.zh-TW.srt")][0] == "zh-TW: Hold the line."
 
 
 def test_a_subtitle_of_nothing_but_fragments_is_not_saved(media, llama):
@@ -198,7 +198,7 @@ def test_a_subtitle_of_nothing_but_fragments_is_not_saved(media, llama):
     run_process_movie(media, translator=CHAT)
 
     assert llama.requests == []
-    assert not (media / "Movie.(AI).zh-TW.srt").exists()
+    assert not (media / "Movie.zh-TW.srt").exists()
 
 
 def test_a_sign_between_two_conversations_does_not_join_them(media, llama,
@@ -240,7 +240,7 @@ def test_holding_fragments_back_shrinks_the_request(media, llama):
     run_process_movie(media, translator=CHAT)
 
     assert sent(llama) == [["[0]", "Hold", "the", "line.", "[301]", "We", "are", "falling", "back."]]
-    assert len(lines(media / "Movie.(AI).zh-TW.srt")) == 2, "300 letters left out of the file too"
+    assert len(lines(media / "Movie.zh-TW.srt")) == 2, "300 letters left out of the file too"
 
 
 # ---------- a syllable the marks around it got sent anyway ----------
@@ -287,4 +287,4 @@ def test_a_song_syllable_the_model_echoes_is_left_out_of_the_saved_file(media, l
 
     run_process_movie(media, translator=CHAT)
 
-    assert lines(media / "Movie.(AI).zh-TW.srt") == [shifted(1, 2, "守住陣線")]
+    assert lines(media / "Movie.zh-TW.srt") == [shifted(1, 2, "守住陣線")]

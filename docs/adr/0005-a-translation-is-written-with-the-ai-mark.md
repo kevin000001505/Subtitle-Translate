@@ -1,5 +1,10 @@
 # A translation is written as `<video>.(AI).<lang>.srt`, and either that or a plain `<lang>.srt` is done
 
+**Superseded by ADR 0007.** The mark did what it was meant to do in Jellyfin's menu, and it also
+kept Bazarr from ever indexing the file - measured at 38 episodes out of 38 still listed as missing
+their Chinese subtitle. Provenance moved to a table and the name went back to the plain one. What
+follows is the decision as it stood.
+
 A translate job used to write the translation of `Movie.en.srt` as `Movie.zh-TW.srt`. That name is
 also what Bazarr, a download or a **convert job** writes, so in Jellyfin's subtitle menu nobody could
 tell a machine translation from a human one.

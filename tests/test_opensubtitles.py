@@ -42,9 +42,9 @@ def test_a_job_downloads_the_subtitle_made_for_this_exact_file(library, make_mkv
     queue(library, items=[{"kind": "movie", "id": "m1"}])
     run_all()
 
-    assert job_view(library) == ("done", "Wrote Arrival.(AI).zh-TW.srt (English: OpenSubtitles hash match)")
+    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt (English: OpenSubtitles hash match)")
     assert subtitle_texts(library.movie, "Arrival.en.srt") == ["Downloaded hello", "Downloaded goodbye"]
-    assert folder_view(library.movie) == ["Arrival.(AI).zh-TW.srt", "Arrival.en.srt", "Arrival.mkv"]
+    assert folder_view(library.movie) == ["Arrival.en.srt", "Arrival.mkv", "Arrival.zh-TW.srt"]
 
     # The downloaded file belongs to the title like every other saved subtitle: the video's owner,
     # and the mode this backend gives every subtitle it saves.
@@ -100,9 +100,9 @@ def test_a_job_uses_the_best_match_for_its_title_when_nothing_was_made_for_this_
     queue(library, items=[{"kind": "movie", "id": "m1"}])
     run_all()
 
-    assert job_view(library) == ("done", "Wrote Arrival.(AI).zh-TW.srt (English: OpenSubtitles title match)")
+    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt (English: OpenSubtitles title match)")
     assert subtitle_texts(library.movie, "Arrival.en.srt") == ["Downloaded hello", "Downloaded goodbye"]
-    assert folder_view(library.movie) == ["Arrival.(AI).zh-TW.srt", "Arrival.en.srt", "Arrival.mkv"]
+    assert folder_view(library.movie) == ["Arrival.en.srt", "Arrival.mkv", "Arrival.zh-TW.srt"]
     assert opensubtitles.title_searches[0].get("query") == "Arrival", "no title search with the file name"
 
 
@@ -116,7 +116,7 @@ def test_a_show_episode_is_searched_by_its_episode_file_name(library, make_mkv, 
     run_all()
 
     assert opensubtitles.title_searches[0].get("query") == "S01E01"
-    assert job_view(library) == ("done", "Wrote S01E01.(AI).zh-TW.srt (English: OpenSubtitles title match)")
+    assert job_view(library) == ("done", "Wrote S01E01.zh-TW.srt (English: OpenSubtitles title match)")
 
 
 def test_the_hash_match_with_the_most_downloads_is_the_one_used(library, make_mkv, opensubtitles):
@@ -133,9 +133,9 @@ def test_the_hash_match_with_the_most_downloads_is_the_one_used(library, make_mk
 def it_fell_back_to_extraction(library) -> None:
     """What every OpenSubtitles failure looks like to the user: the job still finished by
     extracting, the folder holds a real `.en.srt`, and no partial is left behind."""
-    assert job_view(library) == ("done", "Wrote Arrival.(AI).zh-TW.srt (English: extracted from the video)")
+    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt (English: extracted from the video)")
     assert subtitle_texts(library.movie, "Arrival.en.srt") == ["Hello", "Goodbye"]
-    assert folder_view(library.movie) == ["Arrival.(AI).zh-TW.srt", "Arrival.en.srt", "Arrival.mkv"]
+    assert folder_view(library.movie) == ["Arrival.en.srt", "Arrival.mkv", "Arrival.zh-TW.srt"]
 
 
 def test_a_job_extracts_when_opensubtitles_has_no_results(library, make_mkv, opensubtitles):
@@ -211,8 +211,8 @@ def test_an_api_key_with_no_username_or_password_extracts_every_job_and_warns_on
     run_all()
 
     assert finished_jobs(library) == [
-        ("done", "Wrote Arrival.(AI).zh-TW.srt (English: extracted from the video)"),
-        ("done", "Wrote S01E01.(AI).zh-TW.srt (English: extracted from the video)"),
+        ("done", "Wrote Arrival.zh-TW.srt (English: extracted from the video)"),
+        ("done", "Wrote S01E01.zh-TW.srt (English: extracted from the video)"),
     ]
     assert subtitle_texts(library.movie, "Arrival.en.srt") == ["Hello", "Goodbye"]
     assert subtitle_texts(library.show, "S01E01.en.srt") == ["Hello", "Goodbye"]
@@ -229,7 +229,7 @@ def test_a_job_logs_in_again_when_the_api_refuses_its_login_token(library, make_
     queue(library, items=[{"kind": "movie", "id": "m1"}])
     run_all()
 
-    assert job_view(library) == ("done", "Wrote Arrival.(AI).zh-TW.srt (English: OpenSubtitles hash match)")
+    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt (English: OpenSubtitles hash match)")
     assert subtitle_texts(library.movie, "Arrival.en.srt") == ["Downloaded hello", "Downloaded goodbye"]
     assert opensubtitles.logins == [{"username": "test-user", "password": "test-password"}] * 2
     assert opensubtitles.downloaded == [101, 101], "the refused request was not tried again"
@@ -245,8 +245,8 @@ def test_a_job_extracts_when_the_api_refuses_the_new_token_too(library, make_mkv
     run_all()
 
     assert finished_jobs(library) == [
-        ("done", "Wrote Arrival.(AI).zh-TW.srt (English: extracted from the video)"),
-        ("done", "Wrote S01E01.(AI).zh-TW.srt (English: extracted from the video)"),
+        ("done", "Wrote Arrival.zh-TW.srt (English: extracted from the video)"),
+        ("done", "Wrote S01E01.zh-TW.srt (English: extracted from the video)"),
     ]
     assert subtitle_texts(library.movie, "Arrival.en.srt") == ["Hello", "Goodbye"]
     assert ".partial" not in "".join(folder_view(library.movie)), "the refused download left a partial"
@@ -266,7 +266,7 @@ def test_a_video_too_small_to_hash_is_matched_by_title_with_no_hash_search(libra
     queue(library, items=[{"kind": "movie", "id": "m1"}])
     run_all()
 
-    assert job_view(library) == ("done", "Wrote Arrival.(AI).zh-TW.srt (English: OpenSubtitles title match)")
+    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt (English: OpenSubtitles title match)")
     assert opensubtitles.hash_searches == [], "a file under 128 KB was searched by hash"
     assert subtitle_texts(library.movie, "Arrival.en.srt") == ["Downloaded hello", "Downloaded goodbye"]
 
@@ -277,7 +277,7 @@ def test_a_job_with_an_existing_en_srt_never_asks_opensubtitles(library, opensub
     run_all()
 
     assert opensubtitles.searches == []
-    assert messages_of(seen) == ["Wrote Arrival.(AI).zh-TW.srt (English: existing .en.srt)"]
+    assert messages_of(seen) == ["Wrote Arrival.zh-TW.srt (English: existing .en.srt)"]
 
 
 def test_a_video_with_no_source_subtitle_anywhere_fails(library, make_mkv, opensubtitles):
@@ -300,8 +300,8 @@ def test_a_partial_left_by_a_killed_download_is_gone_after_the_next_job(library,
     queue(library, items=[{"kind": "movie", "id": "m1"}])
     run_all()
 
-    assert job_view(library) == ("done", "Wrote Arrival.(AI).zh-TW.srt (English: OpenSubtitles hash match)")
-    assert folder_view(library.movie) == ["Arrival.(AI).zh-TW.srt", "Arrival.en.srt", "Arrival.mkv"]
+    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt (English: OpenSubtitles hash match)")
+    assert folder_view(library.movie) == ["Arrival.en.srt", "Arrival.mkv", "Arrival.zh-TW.srt"]
 
 
 def test_one_login_serves_every_job_of_one_run(library, make_mkv, opensubtitles):
@@ -329,7 +329,7 @@ def test_a_hash_match_beats_a_more_downloaded_subtitle_not_made_for_this_file(li
 
     assert opensubtitles.downloaded == [202], "the job took a subtitle made for another release"
     assert opensubtitles.title_searches == [], "the job searched by title although it had a hash match"
-    assert job_view(library) == ("done", "Wrote Arrival.(AI).zh-TW.srt (English: OpenSubtitles hash match)")
+    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt (English: OpenSubtitles hash match)")
 
 
 def test_the_title_match_with_the_most_downloads_is_the_one_used(library, make_mkv, opensubtitles):
@@ -342,7 +342,7 @@ def test_the_title_match_with_the_most_downloads_is_the_one_used(library, make_m
     run_all()
 
     assert opensubtitles.downloaded == [202]
-    assert job_view(library) == ("done", "Wrote Arrival.(AI).zh-TW.srt (English: OpenSubtitles title match)")
+    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt (English: OpenSubtitles title match)")
 
 
 def test_every_search_asks_for_english_and_no_machine_or_ai_translation(library, make_mkv, opensubtitles):
@@ -370,6 +370,6 @@ def test_a_subtitle_not_made_for_this_file_is_not_a_hash_match(library, make_mkv
     queue(library, items=[{"kind": "movie", "id": "m1"}])
     run_all()
 
-    assert job_view(library) == ("done", "Wrote Arrival.(AI).zh-TW.srt (English: extracted from the video)")
+    assert job_view(library) == ("done", "Wrote Arrival.zh-TW.srt (English: extracted from the video)")
     assert opensubtitles.downloaded == []
     assert subtitle_texts(library.movie, "Arrival.en.srt") == ["Hello", "Goodbye"]

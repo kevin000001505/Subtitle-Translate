@@ -241,9 +241,10 @@ const ARRIVAL_AFTER_A_JOB = {
 };
 
 // The same title in a library that Bazarr filled, and that this app's own translate jobs wrote into
-// (#82): a sidecar whose name carries a word Bazarr put beside the language, and a sidecar named
-// `(AI)` because a translate job wrote it and the subtitle it translated named no language. The
-// backend reads both as `zh-TW`, where the alias table alone read neither. (tests/test_subtitle_readings.py)
+// (#82): a sidecar whose name carries a word Bazarr put beside the language, and a sidecar this app
+// wrote itself. Both are named the way every tool names one, so the name cannot tell them apart;
+// `ai` comes from the app's own `translations` table (ADR 0007) and is what marks the second row.
+// (tests/test_subtitle_readings.py)
 const ARRIVAL_WITH_MARKED_NAMES = {
     ...ARRIVAL,
     subtitles: [
@@ -251,9 +252,9 @@ const ARRIVAL_WITH_MARKED_NAMES = {
           path: '/media/Movies/Arrival (2016)/Arrival.forced.zh-TW.srt',
           naming: '.forced.zh-TW.srt', naming_status: 'matched', langs: ['zh-TW'],
           marker: 'forced', ai: false },
-        { embedded: false, filename: 'Arrival(AI).zh-TW.srt',
-          path: '/media/Movies/Arrival (2016)/Arrival(AI).zh-TW.srt',
-          naming: null, naming_status: 'matched', langs: ['zh-TW'], marker: null, ai: true },
+        { embedded: false, filename: 'Arrival.zh-TW.srt',
+          path: '/media/Movies/Arrival (2016)/Arrival.zh-TW.srt',
+          naming: '.zh-TW.srt', naming_status: 'matched', langs: ['zh-TW'], marker: null, ai: true },
         ARRIVAL.subtitles[1],
     ],
 };

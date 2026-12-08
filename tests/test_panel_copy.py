@@ -121,7 +121,7 @@ def test_a_movies_panel_lists_the_file_beside_it_and_the_track_inside_its_video(
     assert "file" in panel_words(view)
     assert "Stream #2 (subrip)" in panel_words(view)
     assert "inside the video" in panel_words(view)
-    assert "The badge counts only the (AI).zh-TW.srt this app writes and a plain zh-TW.srt." in panel_words(view)
+    assert "The badge counts only the zh-TW.srt beside the video, whoever wrote it." in panel_words(view)
 
 
 def test_a_panel_shows_the_word_bazarr_put_beside_a_language_and_the_names_this_app_wrote():
@@ -130,18 +130,17 @@ def test_a_panel_shows_the_word_bazarr_put_beside_a_language_and_the_names_this_
     that say nothing.
 
     `forced` shows as the word the name puts beside its language, and the row still says which
-    language the file is. The name a translate job wrote for a subtitle that named no language carries
-    no naming of the video - it begins with `(AI)`, not with `Arrival.` - so the row says that, and the
-    file is still read as Traditional Chinese and marked as a name this app writes."""
+    language the file is. The file this app translated is named exactly as any other tool would name
+    it (ADR 0007), so the row cannot say so from the name: it says so because the app's own record
+    says it wrote that path, and the panel shows that as a mark on the row."""
     view = panel("names-bazarr-and-this-app-wrote")
     rows = panel_words(view)
 
     assert "Arrival.forced.zh-TW.srt" in rows
     assert ".forced.zh-TW.srt" in rows and "forced" in rows      # the word, shown as what it is
     assert rows.count("zh-TW") == 2, rows                        # both files read as one language
-    assert "Arrival(AI).zh-TW.srt" in rows
-    assert "no naming of this title" in rows                     # the name is not a naming of the video
-    assert "named like this app's own translation" in rows
+    assert "Arrival.zh-TW.srt" in rows
+    assert "translated by this app" in rows                      # the app's record, not the name
     assert "no alias recognises this naming" not in rows         # neither name reads as nothing
     assert "# toast (empty)" in view
 
