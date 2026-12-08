@@ -174,6 +174,9 @@ class TranslationOutcome:
     unanswered_chunks: int = 0   # failed chunks the model never answered
     unusable_chunks: int = 0     # failed chunks it answered unusably
     echoed: bool = False         # most visible cues came back as the English
+    reviewed_chunks: int = 0     # short chunks put to the reviewing model
+    accepted_chunks: int = 0     # of those, the ones it said to let through
+    corrected_chunks: int = 0    # of those, the ones it filled the gaps in
     total_chunks: int = 0
     reason: str = ""             # why nothing was attempted
 
@@ -213,6 +216,23 @@ KARAOKE_MAX_LETTERS = 4
 # leaves some of the cues it was sent untranslated fails the whole file under require_all, and one
 # such reply in 65 threw 64 good chunks away; asking again costs one request and usually answers.
 CHUNK_ATTEMPTS = int(os.getenv("CHUNK_ATTEMPTS", "3"))
+
+# A chunk that still falls short after CHUNK_ATTEMPTS is usually missing one line of many, or has
+# merged two, rather than having mistranslated the lot - and under require_all that one line throws
+# the whole episode away. So each short chunk goes to a second model for a verdict: either the gap
+# does not matter and the chunk is let through, or the model sends back the lines that close it.
+# A different model is asked on purpose: the one that produced the reply has already shown, over
+# CHUNK_ATTEMPTS tries, that asking it again changes nothing.
+REVIEW_MODEL = os.getenv("REVIEW_MODEL", "qwen4-35b-a3b-iqr-v4")
+REVIEW_FAILED_CHUNKS = os.getenv("REVIEW_FAILED_CHUNKS", "1").lower() not in ("0", "false", "no")
+# Every chunk of a run is written here, the ones that worked beside the ones that did not, so a
+# failure can be read back after the job is over and so the reviewer can be shown what this file's
+# own good answers look like. Only the newest CHUNK_STORE_KEEP runs are kept.
+CHUNK_STORE_DIR = os.getenv("CHUNK_STORE_DIR", "/app/data/chunks")
+CHUNK_STORE_KEEP = int(os.getenv("CHUNK_STORE_KEEP", "50"))
+# How many lines of a chunk that worked are shown to the reviewer as this file's own example of a
+# right answer. Enough to set the format and the register, not enough to crowd out the question.
+REVIEW_EXAMPLE_LINES = int(os.getenv("REVIEW_EXAMPLE_LINES", "8"))
 # The marks a line of speech carries that a typeset fragment does not. The dashes are here because
 # a cut-off line ("Well-") is speech and carries nothing else to say so.
 TRANSLATABLE_PUNCTUATION = ".?!,;:'\"\u2026\u2019\u2014\u2013"
@@ -618,7 +638,13 @@ def get_smart_chunks(subs):
 
 
 def _chunk_chars(cues):
-    return sum(len(sub.text) + 1 for _, sub in cues)
+    """How long these cues are as request lines, counting what is really sent: each cue's text
+    behind the `[ID] ` prefix that names it, and the newline after it.
+
+    The prefix was left out of this count until it was noticed that a chunk of 40-odd cues with
+    four-digit ids carries about 300 characters of prefix, so chunks ran that much over
+    MAX_CHUNK_CHARS - and an over-long chunk is the condition a model truncates its reply on."""
+    return sum(len(f"[{idx}] {sub.text}") + 1 for idx, sub in cues)
 
 
 def _fit_chunk(cues):
@@ -1374,6 +1400,164 @@ def reply_covers(batch, raw_text) -> bool:
     return all(parsed.get(idx, "").strip() for idx, _ in batch)
 
 
+def missing_ids(batch, parsed) -> list:
+    """The ids of this chunk whose translation is absent or blank."""
+    return [idx for idx, _ in batch if not parsed.get(idx, "").strip()]
+
+
+def worth_reviewing(batch, parsed) -> bool:
+    """Whether a chunk that fell short holds the kind of mistake a second model can judge: some
+    of its lines came back and some did not.
+
+    A chunk the model never answered, or answered with nothing that could be read, does not. There
+    is nothing in it to accept and nothing to patch - only a whole chunk to translate from
+    scratch, which is a retry with another model rather than a review of this one's work. Saying
+    so here also keeps a llama-swap outage, where every chunk comes back empty, from turning each
+    one into a second request just as doomed as the first."""
+    return bool(parsed) and bool(missing_ids(batch, parsed))
+
+
+def chunk_record(index, batch, parsed, raw_text) -> dict:
+    """One chunk as the store keeps it: what was sent, what came back, and what is missing."""
+    gaps = missing_ids(batch, parsed)
+    return {"index": index,
+            "status": "failed" if gaps else "ok",
+            "missing": gaps,
+            "source": {str(idx): sub.text for idx, sub in batch},
+            "translated": {str(idx): text for idx, text in sorted(parsed.items())},
+            "reply": raw_text or ""}
+
+
+def _prune_chunk_store():
+    """Keep only the newest CHUNK_STORE_KEEP runs, so the store cannot grow without end."""
+    kept = sorted((os.path.join(CHUNK_STORE_DIR, name) for name in os.listdir(CHUNK_STORE_DIR)
+                   if name.endswith(".json")), key=os.path.getmtime, reverse=True)
+    for old in kept[CHUNK_STORE_KEEP:]:
+        try:
+            os.remove(old)
+        except OSError:
+            pass
+
+
+def store_chunks(stem: str, records: list) -> str | None:
+    """Write this run's chunks to one JSON file and return its path.
+
+    Both kinds are kept. The failed ones are the point - after a job there is otherwise nothing
+    left of a chunk but a count in a log line - and the ones that worked are what the reviewing
+    model is shown as this file's own example of a right answer.
+
+    Diagnostics are never worth failing a run over, so a store that cannot be written is logged
+    and skipped."""
+    try:
+        os.makedirs(CHUNK_STORE_DIR, exist_ok=True)
+        path = os.path.join(CHUNK_STORE_DIR, f"{stem}.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"stem": stem, "written": time.time(), "chunks": records}, handle,
+                      ensure_ascii=False, indent=1)
+        _prune_chunk_store()
+        return path
+    except Exception as e:
+        logger.warning(f"Could not write the chunk store for {stem}: {e}")
+        return None
+
+
+_VERDICT_RE = re.compile(r"\bVERDICT\s*:\s*(ACCEPT|FIX)\b", re.IGNORECASE)
+
+
+def review_example(chunks, parsed_by_chunk, short: set) -> str:
+    """One chunk of this same file that came back complete, shown to the reviewer as the format
+    and register a right answer has here. Taking it from the file under translation rather than
+    from a fixed example means the names and the register are already the ones in play."""
+    for n, (batch, parsed) in enumerate(zip(chunks, parsed_by_chunk)):
+        if n in short or not batch or missing_ids(batch, parsed):
+            continue
+        return "\n".join(f"[{idx}] {sub.text}  ->  {parsed[idx]}"
+                         for idx, sub in batch[:REVIEW_EXAMPLE_LINES])
+    return ""
+
+
+def review_prompt(batch, parsed, target_lang: str, example: str = "") -> str:
+    """What the reviewing model is asked about a chunk that fell short."""
+    gaps = missing_ids(batch, parsed)
+    source = "\n".join(f"[{idx}] {sub.text}" for idx, sub in batch)
+    got = "\n".join(f"[{idx}] {parsed[idx].strip()}" for idx, _ in batch
+                    if parsed.get(idx, "").strip())
+    shown = (f"A chunk of the same file that came back correctly, for the format and register "
+             f"expected:\n\n{example}\n\n" if example else "")
+    return f"""Another model translated these subtitle lines into {target_lang} and did not answer for all of them. Judge what is missing.
+
+{shown}SOURCE LINES ({len(batch)} in total):
+{source}
+
+WHAT CAME BACK:
+{got or "(nothing usable)"}
+
+IDS WITH NO TRANSLATION: {", ".join(str(idx) for idx in gaps)}
+
+Answer in one of two ways and nothing else.
+
+If the missing lines do not matter - a sound effect, a repeated name, an interjection, a line whose
+sense its neighbour already carries - answer exactly:
+VERDICT: ACCEPT
+
+Otherwise answer with the verdict and then a {target_lang} translation of each missing id, one per
+line, in exactly this form:
+VERDICT: FIX
+[{gaps[0] if gaps else 0}] translated text here
+"""
+
+
+def parse_review(batch, raw_text) -> tuple:
+    """The reviewer's answer as ("accept", {}), ("fix", {id: text}), or (None, {}) when it did
+    not answer in the form it was asked for - which is treated as no opinion, leaving the chunk
+    failed, because a reviewer that cannot be read must not be able to pass a chunk by accident."""
+    if not raw_text:
+        return None, {}
+    found = _VERDICT_RE.search(raw_text)
+    if not found:
+        return None, {}
+    if found.group(1).lower() == "accept":
+        return "accept", {}
+    ids = {idx for idx, _ in batch}
+    return "fix", {idx: text.strip() for idx, text in parse_gemini_response(raw_text).items()
+                   if idx in ids and text.strip()}
+
+
+async def review_short_chunks(chunks, parsed_by_chunk, short, target_lang, model=None,
+                              example="", ask=None) -> tuple:
+    """Put every chunk that fell short to the reviewing model, newly filling the gaps it closes,
+    and answer with (the chunks it said to let through, how many it closed).
+
+    The chunks go one at a time rather than together: llama-swap serves one model at a time, so
+    this is a swap away from the translating model and back, and there are a handful of chunks at
+    most. `ask` is the seam a test replaces."""
+    model = model or REVIEW_MODEL
+    ask = ask or (lambda prompt: translate_gemma_client.send_prompt(prompt, model))
+    accepted, corrected = set(), 0
+    for n in short:
+        batch, parsed = chunks[n], parsed_by_chunk[n]
+        verdict, fixes = parse_review(batch, await ask(review_prompt(batch, parsed, target_lang,
+                                                                     example)))
+        if verdict is None:
+            logger.warning(f"Chunk {n}: {model} gave no verdict that could be read; "
+                           f"the chunk stays failed")
+            continue
+        if verdict == "accept":
+            accepted.add(n)
+            logger.info(f"Chunk {n}: {model} says its {len(missing_ids(batch, parsed))} missing "
+                        f"lines can be left out")
+            continue
+        closed = {idx: text for idx, text in fixes.items() if not parsed.get(idx, "").strip()}
+        parsed.update(closed)
+        if missing_ids(batch, parsed):
+            logger.warning(f"Chunk {n}: {model} supplied {len(closed)} lines and the chunk is "
+                           f"still short by {len(missing_ids(batch, parsed))}")
+        else:
+            corrected += 1
+            logger.info(f"Chunk {n}: {model} supplied the {len(closed)} missing lines")
+    return accepted, corrected
+
+
 async def process_single_chunk(index, batch, context_text, total_chunks, progress_counter, translator, target_lang,
                                previous_text=""):
     async with sem:
@@ -1523,22 +1707,55 @@ async def translate_single_subtitle(en_sub_path: str, translator: Translator | N
     # every such cue, or most of them and at least ECHO_MIN_CUES, come back
     # unchanged was echoed, not translated. The legacy path still saves
     # partial chunks.
+    parsed_by_chunk = [{idx: text for idx, text in parse_reply(batch, raw_text).items()
+                        if idx in {i for i, _ in batch}}
+                       for batch, raw_text in zip(chunks, results)]
+    short = {n for n, (batch, parsed) in enumerate(zip(chunks, parsed_by_chunk))
+             if missing_ids(batch, parsed)}
+
+    # Both kinds of chunk are kept, before the review is asked for and so regardless of what it
+    # says, because the store is what a failure leaves behind to be read afterwards.
+    await asyncio.to_thread(store_chunks, os.path.basename(en_sub_path),
+                            [chunk_record(n, batch, parsed, results[n])
+                             for n, (batch, parsed) in enumerate(zip(chunks, parsed_by_chunk))])
+
+    # Gemini is not asked to review its own work through a local model it may not have, so this
+    # is for llama-swap runs. `worth_reviewing` says which short chunks there is anything to ask
+    # about.
+    reviewable = sorted(n for n in short if worth_reviewing(chunks[n], parsed_by_chunk[n]))
+    accepted = set()
+    if reviewable and REVIEW_FAILED_CHUNKS and translator.backend == "llama-swap":
+        logger.info(f"{len(reviewable)} of {total_chunks} chunks came back part-translated after "
+                    f"{CHUNK_ATTEMPTS} attempts; asking {REVIEW_MODEL} whether each gap matters")
+        accepted, outcome.corrected_chunks = await review_short_chunks(
+            chunks, parsed_by_chunk, reviewable, target_lang, REVIEW_MODEL,
+            review_example(chunks, parsed_by_chunk, short))
+        outcome.reviewed_chunks = len(reviewable)
+        outcome.accepted_chunks = len(accepted)
+
     usable = []
     visible = unchanged = 0
-    for batch, raw_text in zip(chunks, results):
-        ids = {idx for idx, _ in batch}
+    accepted_gaps = []
+    for n, (batch, raw_text) in enumerate(zip(chunks, results)):
+        parsed = parsed_by_chunk[n]
         source = {idx: sub.text.strip() for idx, sub in batch}
-        parsed = parse_reply(batch, raw_text)
-        usable.append({i: t for i, t in parsed.items() if i in ids})
-        translated = {i for i, t in parsed.items() if t.strip()}
+        usable.append(dict(parsed))
         visible += len(source)
         unchanged += sum(parsed.get(i, "").strip() == text for i, text in source.items())
-        if not set(source) <= translated:
-            outcome.failed_chunks += 1
-            if raw_text:
-                outcome.unusable_chunks += 1
-            else:
-                outcome.unanswered_chunks += 1
+        gaps = missing_ids(batch, parsed)
+        if not gaps:
+            continue
+        if n in accepted:
+            # Let through on the reviewer's word, so the cue is left out of the saved file rather
+            # than kept as English: a zh-TW subtitle with an English line in it is the thing the
+            # save-time drop exists to prevent, and a gap the reviewer called harmless is one.
+            accepted_gaps += gaps
+            continue
+        outcome.failed_chunks += 1
+        if raw_text:
+            outcome.unusable_chunks += 1
+        else:
+            outcome.unanswered_chunks += 1
     outcome.total_chunks = total_chunks
     outcome.echoed = visible > 0 and (unchanged == visible or
                                       (unchanged >= ECHO_MIN_CUES and unchanged * 2 > visible))
@@ -1571,12 +1788,13 @@ async def translate_single_subtitle(en_sub_path: str, translator: Translator | N
     held_back = [i for i in range(len(subs)) if i not in sent_cue_ids]
     still_syllables = [i for i in sorted(sent_cue_ids)
                        if stayed_a_typeset_syllable(subs[i].plaintext)]
-    drop = sorted(set(held_back) | set(still_syllables), reverse=True)
+    drop = sorted(set(held_back) | set(still_syllables) | set(accepted_gaps), reverse=True)
     if drop:
         for i in drop:
             del subs[i]
         logger.info(f"Left {len(drop)} cues out of the saved file: {len(held_back)} with nothing to "
-                    f"translate, {len(still_syllables)} that came back untranslated syllables")
+                    f"translate, {len(still_syllables)} that came back untranslated syllables, "
+                    f"{len(set(accepted_gaps))} the reviewer let through untranslated")
 
     # Apply timing offset to ALL subtitles so every line is shifted consistently,
     # including any lines the translation skipped or left untouched.
@@ -1867,7 +2085,12 @@ async def run_translate_job(job, report) -> tuple[str, str]:
     outcome = await translate_single_subtitle(english.path, translator, lang, progress=report,
                                               queue_on_limit=False, require_all=True)
     if outcome:
-        return "done", f"Wrote {os.path.basename(out_path)} (English: {english.label})"
+        reviewed = ""
+        if outcome.reviewed_chunks:
+            reviewed = (f"; {REVIEW_MODEL} reviewed {outcome.reviewed_chunks} short "
+                        f"{'chunk' if outcome.reviewed_chunks == 1 else 'chunks'}, filled "
+                        f"{outcome.corrected_chunks} and let {outcome.accepted_chunks} through")
+        return "done", f"Wrote {os.path.basename(out_path)} (English: {english.label}){reviewed}"
     if outcome.limit:
         _gemini_blocked_until = time.time() + GEMINI_RETRY_SECONDS
         return "queued", "Waiting for Gemini's daily limit"
@@ -1878,6 +2101,9 @@ async def run_translate_job(job, report) -> tuple[str, str]:
         if outcome.unusable_chunks:
             problems.append(f"{outcome.unusable_chunks} of {outcome.total_chunks} chunks came back with missing, "
                             f"untranslated or no usable lines" + ("" if outcome.unanswered_chunks else f" from {job['model']}"))
+        if outcome.reviewed_chunks:
+            problems.append(f"{REVIEW_MODEL} reviewed {outcome.reviewed_chunks} of them and could "
+                            f"not rescue {outcome.failed_chunks}")
         return "failed", "; ".join(problems) + "; nothing was saved, so it can be retried"
     if outcome.echoed:
         return "failed", (f"{job['model']} returned most of the English unchanged; nothing was saved, "

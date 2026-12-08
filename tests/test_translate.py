@@ -394,8 +394,9 @@ def test_short_paragraphs_travel_together_in_one_request(media, llama):
 
 
 def test_filling_stops_at_the_target_and_the_next_paragraph_starts_a_request(media, llama, monkeypatch):
-    # Seven characters a cue ("Line 0" and a newline), so the third cue takes
-    # the chunk past a target of 20 and the fourth starts the next request.
+    # Eleven characters a cue ("[0] Line 0" and a newline): the `[ID] ` prefix counts, because it
+    # is part of what the request carries. So the second cue takes the chunk to 22, past a target
+    # of 20, and the third starts the next request.
     monkeypatch.setattr(main, "CHUNK_TARGET_CHARS", 20)
     monkeypatch.setattr(main, "CONTEXT_LINES", 0)
     (media / "Movie.en.srt").write_text(srt(*[(i * 10, i * 10 + 2, f"Line {i}") for i in range(6)]))
@@ -403,7 +404,7 @@ def test_filling_stops_at_the_target_and_the_next_paragraph_starts_a_request(med
     run_process_movie(media, translator=CHAT)
 
     assert [conftest.chunk_lines(r["json"]).strip() for r in llama.requests] == [
-        "[0] Line 0\n[1] Line 1\n[2] Line 2", "[3] Line 3\n[4] Line 4\n[5] Line 5"]
+        "[0] Line 0\n[1] Line 1", "[2] Line 2\n[3] Line 3", "[4] Line 4\n[5] Line 5"]
 
 
 def test_a_paragraph_is_never_split_by_the_filling(media, llama, monkeypatch):
@@ -422,8 +423,8 @@ def test_a_paragraph_is_never_split_by_the_filling(media, llama, monkeypatch):
 
 
 def test_filling_never_takes_a_chunk_over_the_maximum(media, llama, monkeypatch):
-    # A target over the maximum must not win: four cues of seven characters fit
-    # 30, a fifth would not.
+    # A target over the maximum must not win: two cues of eleven characters fit 30, a third would
+    # not. Eleven, not seven, because the `[ID] ` prefix each line is sent behind is counted.
     monkeypatch.setattr(main, "CHUNK_TARGET_CHARS", 4000)
     monkeypatch.setattr(main, "MAX_CHUNK_CHARS", 30)
     monkeypatch.setattr(main, "CONTEXT_LINES", 0)
@@ -432,7 +433,7 @@ def test_filling_never_takes_a_chunk_over_the_maximum(media, llama, monkeypatch)
     run_process_movie(media, translator=CHAT)
 
     assert [conftest.chunk_lines(r["json"]).strip() for r in llama.requests] == [
-        "[0] Line 0\n[1] Line 1\n[2] Line 2\n[3] Line 3", "[4] Line 4"]
+        "[0] Line 0\n[1] Line 1", "[2] Line 2\n[3] Line 3", "[4] Line 4"]
 
 
 def test_a_paragraph_too_long_for_one_request_is_cut_at_its_longest_pause(media, llama, monkeypatch):
