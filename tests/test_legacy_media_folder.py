@@ -67,11 +67,15 @@ def test_a_legacy_sync_keeps_waiting_longer_than_a_page_ever_did(media_stall, li
 
 
 def test_the_backend_answers_while_the_legacy_flows_wait_for_the_media_folder(media_stall, library):
-    """Story 17: /translate starts its work in the background, and
+    """Story 17: /translate reads the media folder to work out what to queue, and
     the legacy queue monitor picks up a path queued at the Gemini limit. Both
     read and write the media folder for as long as they need, and only they wait:
     /config, the job list, the model list and a poster keep answering, and both
     finish when the folder answers again.
+
+    Since ADR 0008 the request itself only lists the folder - the translating is a job
+    like any other - so the test runs the queue once the request has answered, and the
+    movie is translated by the runner rather than by a background task of the request.
 
     The queue monitor runs in the app lifespan, which the ASGI transport does not
     start, so the test drives one pass of it (`run_next_queued_job`, the function
@@ -83,9 +87,8 @@ def test_the_backend_answers_while_the_legacy_flows_wait_for_the_media_folder(me
 
     async def scenario():
         async with asgi_client() as client:
-            # The ASGI transport holds a request open until its background task
-            # ends (uvicorn would have answered already), so a /translate whose
-            # background work is stuck shows up as a request task still pending.
+            # The request is held on the folder listing it needs to name its jobs, so a
+            # /translate stuck on the media folder shows up as a request task still pending.
             translate = asyncio.create_task(client.post("/translate", json={"path": str(library.movie)}))
             queued = asyncio.create_task(main.run_next_queued_job())
 
@@ -96,6 +99,7 @@ def test_the_backend_answers_while_the_legacy_flows_wait_for_the_media_folder(me
             assert response.status_code == 200, response.text
             assert response.json()["status"] == "processing_async", response.json()
             await asyncio.wait_for(queued, REQUEST_DEADLINE_SECONDS)
+            await asyncio.wait_for(main.run_next_job(), REQUEST_DEADLINE_SECONDS)
 
     run_scenario(scenario())
 
@@ -149,7 +153,7 @@ def test_every_legacy_flow_waits_for_the_media_folder_while_the_backend_answers(
     assert main.pop_from_queue() is None, "the queued path is still in the legacy queue"
 
 
-def test_a_legacy_translate_waits_for_the_media_folder_when_it_reads_and_writes_the_subtitles(
+def test_a_translate_request_waits_for_the_media_folder_when_it_reads_and_writes_the_subtitles(
         media_stall, library):
     """A translation reads the English subtitle and writes the translated one, and
     the legacy queue monitor does the same for a queued path. Both are media-folder
@@ -158,18 +162,23 @@ def test_a_legacy_translate_waits_for_the_media_folder_when_it_reads_and_writes_
 
     `stall(checks=False)` holds the subtitle opens and leaves the folder listing
     answering, so the two flows are sitting on the subtitles. A flow that only
-    listed the folder would answer here."""
+    listed the folder would answer here - which is why the /translate request itself
+    is not the flow watched any more: since ADR 0008 it lists the folder and answers,
+    and the job it queued is what reads and writes the subtitles."""
     target = library.movie / "Arrival.zh-TW.srt"
     main.add_to_queue(str(library.show))
     media_stall.stall(checks=False)
 
     async def scenario():
         async with asgi_client() as client:
-            translate = asyncio.create_task(client.post("/translate", json={"path": str(library.movie)}))
+            response = await request_within(client, "POST", "/translate",
+                                            json={"path": str(library.movie)})
+            assert response.json()["status"] == "processing_async", response.text
+            translating = asyncio.create_task(main.run_next_job())
             queued = asyncio.create_task(main.run_next_queued_job())
-            await backend_answers_while(client, media_stall, translate)
+            await backend_answers_while(client, media_stall, translating)
             media_stall.release()
-            await asyncio.wait_for(translate, REQUEST_DEADLINE_SECONDS)
+            await asyncio.wait_for(translating, REQUEST_DEADLINE_SECONDS)
             await asyncio.wait_for(queued, REQUEST_DEADLINE_SECONDS)
 
     run_scenario(scenario())

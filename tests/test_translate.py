@@ -9,8 +9,15 @@ from conftest import SAMPLE_SRT
 
 
 def translate(path, **fields):
+    """Post a translation request and run the jobs it queues.
+
+    `/translate` answers the moment the work is queued and the job worker runs it (ADR 0008), so
+    a test that asserts on the files asks for the request and the queue together - which is what
+    the deployed service does, where the worker is always running."""
     client = TestClient(main.app)
-    return client.post("/translate", json={"path": str(path), **fields})
+    response = client.post("/translate", json={"path": str(path), **fields})
+    conftest.drain_jobs()
+    return response
 
 
 def lines(path):
@@ -175,27 +182,30 @@ def test_the_translate_endpoint_rejects_a_language_code_that_is_not_a_language(m
     assert llama.requests == []
 
 
-def test_a_request_queued_at_the_daily_limit_keeps_its_target_language(media, llama, monkeypatch):
+def test_a_request_held_at_the_daily_limit_keeps_its_target_language(media, llama, monkeypatch):
+    """At the limit the job waits in the queue instead of being lost, and runs as itself once
+    there is room: same language, same file. It used to wait in the legacy `job_queue` table,
+    where nothing could see it (ADR 0008)."""
     (media / "Movie.en.srt").write_text(SAMPLE_SRT)
     monkeypatch.setattr(main, "DAILY_LIMIT", -1)
-    assert translate(media, target_lang="ja").json()["status"] == "queued_limit_reached"
+    assert translate(media, target_lang="ja").json()["status"] == "processing_async"
+    assert conftest.job_statuses() == [("queued", "Waiting for Gemini's daily limit")]
     monkeypatch.setattr(main, "DAILY_LIMIT", 9500)
 
-    asyncio.run(main.run_next_queued_job())
+    conftest.drain_jobs()
 
     assert (media / "Movie.ja.srt").exists()
     assert not (media / "Movie.zh-TW.srt").exists()
 
 
-def test_the_same_title_queued_in_two_languages_gets_both(media, llama, monkeypatch):
+def test_the_same_title_held_in_two_languages_gets_both(media, llama, monkeypatch):
     (media / "Movie.en.srt").write_text(SAMPLE_SRT)
     monkeypatch.setattr(main, "DAILY_LIMIT", -1)
     translate(media, target_lang="zh-TW")
     translate(media, target_lang="ja")
     monkeypatch.setattr(main, "DAILY_LIMIT", 9500)
 
-    asyncio.run(main.run_next_queued_job())
-    asyncio.run(main.run_next_queued_job())
+    conftest.drain_jobs()
 
     assert (media / "Movie.zh-TW.srt").exists()
     assert (media / "Movie.ja.srt").exists()
@@ -218,14 +228,14 @@ def test_jobs_queued_before_languages_were_stored_still_run_as_zh_tw(media, llam
     assert (media / "Movie.zh-TW.srt").exists()
 
 
-def test_a_subtitle_queued_mid_job_at_the_daily_limit_keeps_its_target_language(media, llama, monkeypatch):
+def test_a_subtitle_held_mid_job_at_the_daily_limit_keeps_its_target_language(media, llama, monkeypatch):
     (media / "Movie.en.srt").write_text(SAMPLE_SRT)
     monkeypatch.setattr(main, "DAILY_LIMIT", 0)
     translate(media, target_lang="ja")
     assert not (media / "Movie.ja.srt").exists()
     monkeypatch.setattr(main, "DAILY_LIMIT", 9500)
 
-    asyncio.run(main.run_next_queued_job())
+    conftest.drain_jobs()
 
     assert (media / "Movie.ja.srt").exists()
 

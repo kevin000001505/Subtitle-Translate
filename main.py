@@ -38,7 +38,7 @@ from subtitle_files import (DEFAULT_TARGET_LANG, LANGUAGES, SOURCE_LANG, SOURCE_
                             partial_subtitle_path, preferred_source_subtitles, sidecar_langs,
                             sidecar_named, sidecar_reading, sidecar_subtitle_path, source_langs,
                             stream_lang_spellings, strip_source_suffix, subtitle_source_lang,
-                            subtitle_suffix)
+                            subtitle_suffix, VIDEO_SUFFIXES)
 
 try:
     from google import genai
@@ -177,6 +177,8 @@ class TranslationOutcome:
     unanswered_chunks: int = 0   # failed chunks the model never answered
     unusable_chunks: int = 0     # failed chunks it answered unusably
     echoed: bool = False         # most visible cues came back as the English
+    cancelled: bool = False      # the operator stopped the job; nothing was saved
+    completed_chunks: int = 0    # chunks that came back, counted when a run is cancelled
     reviewed_chunks: int = 0     # short chunks put to the reviewing model
     accepted_chunks: int = 0     # of those, the ones it said to let through
     corrected_chunks: int = 0    # of those, the ones it filled the gaps in
@@ -1647,8 +1649,17 @@ def review_tally(verdicts) -> tuple:
 
 
 async def process_single_chunk(index, batch, context_text, total_chunks, progress_counter, translator, target_lang,
-                               previous_text="", source_lang=SOURCE_LANG):
+                               previous_text="", source_lang=SOURCE_LANG, should_cancel=None):
+    """Translate one chunk. `should_cancel()` is the job's stop flag, read here because this is
+    where the time goes: every chunk of a long episode waits on `sem` for its turn, so a chunk
+    that has not started yet is the cheapest thing in the run to give up on. A cancelled chunk
+    answers nothing and the caller throws the whole run away, so what this returns in that case
+    never reaches a file (ADR 0008)."""
+    if should_cancel and should_cancel():
+        return None
     async with sem:
+        if should_cancel and should_cancel():
+            return None
         async def ask(cues):
             """Ask for these cues, as one request."""
             batch_text = "\n".join([f"[{idx}] {sub.text}" for idx, sub in cues])
@@ -1693,6 +1704,10 @@ async def process_single_chunk(index, batch, context_text, total_chunks, progres
             missing = [(idx, sub) for idx, sub in batch if not have.get(idx, "").strip()]
             if not missing:
                 break
+            if should_cancel and should_cancel():
+                # Asked for again only because the first reply was short; the job is going to be
+                # thrown away either way, so it is not asked for again.
+                return None
             result_text = await ask(missing)
             if result_text is None:
                 break
@@ -1725,7 +1740,8 @@ async def translate_single_subtitle(en_sub_path: str, translator: Translator | N
                                     target_lang: str = DEFAULT_TARGET_LANG, progress=None,
                                     queue_on_limit: bool = True,
                                     require_all: bool = False,
-                                    source_lang: str = SOURCE_LANG) -> TranslationOutcome:
+                                    source_lang: str = SOURCE_LANG,
+                                    should_cancel=None) -> TranslationOutcome:
     """
     Translate a single subtitle file to target_lang.
     Returns a TranslationOutcome, truthy when the file was saved. progress(fraction) is called
@@ -1738,6 +1754,13 @@ async def translate_single_subtitle(en_sub_path: str, translator: Translator | N
     chat branches name it. It defaults to English, so a caller translating an `.en.srt` is
     unchanged; a caller holding a source subtitle in another language must pass its language, or
     the model is told Japanese cues are English.
+
+    `should_cancel()` lets the operator stop a run that is already going (ADR 0008). It is read
+    between chunks and once more before anything is written, never in the middle of a request:
+    the save is a single step at the very end, so a run that gives up before it saves leaves the
+    media folder exactly as it found it - no half-written subtitle, and nothing for the next
+    job's skip check to trip over. The chunks already paid for are thrown away with the rest,
+    which is the price of a stop that cannot leave half a file behind.
     """
     outcome = TranslationOutcome()
     translator = translator or default_translator()
@@ -1789,10 +1812,21 @@ async def translate_single_subtitle(en_sub_path: str, translator: Translator | N
     
     for i, batch in enumerate(chunks):
         task = process_single_chunk(i, batch, full_text_preview, total_chunks, progress_counter, translator, target_lang,
-                                    context_before(subs, batch), source_lang)
+                                    context_before(subs, batch), source_lang, should_cancel)
         tasks.append(task)
 
     results = await asyncio.gather(*tasks)
+
+    # The stop is read once more here, and not only inside the chunks: a run whose last chunk was
+    # in flight when the operator pressed stop has every reply in hand by now, and saving it would
+    # make the stop a lie. Everything below this line is parsing and writing.
+    if should_cancel and should_cancel():
+        outcome.completed_chunks = progress_counter['completed']
+        logger.info(f"CANCELLED: {en_sub_path} stopped after {outcome.completed_chunks} of "
+                    f"{total_chunks} chunks; nothing saved")
+        outcome.cancelled = True
+        outcome.total_chunks = total_chunks
+        return outcome
 
     # A reply may only touch its own chunk's lines. It counts as a full
     # translation only when every translatable cue it was sent gets
@@ -1942,12 +1976,20 @@ def _first_existing(paths) -> str | None:
 
 async def process_movie(input_path: str, translator: Translator | None = None, target_lang: str = DEFAULT_TARGET_LANG):
     """
-    Main entry point. Handles both single files and series folders.
+    The legacy translation flow. Handles both single files and series folders.
     - If input_path is a source subtitle (`.en.srt`, `.ja.srt`): translate that exact file
     - If input_path is a video file: translate the source subtitle of that exact video
     - If input_path is a folder: find all source subtitles, MKV and MP4 files and translate them
 
     Any other single path is refused: nothing else in the folder is translated under its name.
+
+    Legacy since ADR 0008: `/translate` queues jobs now, so the only caller left is
+    `run_next_queued_job`, draining rows that were already in the `job_queue` table when this
+    version was deployed. Nothing writes to that table any more - `add_to_queue` is reached only
+    from here, through `queue_on_limit`, which only this flow passes - so it empties and stays
+    empty. It is kept rather than deleted because it is the one thing that can still finish
+    work a previous version accepted; `translate_targets` is where the same three shapes of
+    path are read for the job queue.
     """
     langs = source_langs(target_lang)
     if not await in_media_pool(os.path.exists, input_path):
@@ -2059,6 +2101,9 @@ async def process_movie(input_path: str, translator: Translator | None = None, t
 # ================= SCHEDULER & APP =================
 
 async def run_next_queued_job():
+    """One pass of the legacy hourly queue: the oldest `job_queue` row, if the daily limit
+    leaves room for it. Production's `job_queue` held no rows when ADR 0008 was written and
+    nothing fills it now, so this is a drain for whatever a previous version left behind."""
     used = get_calls_last_24h()
     if (DAILY_LIMIT - used) > LIMIT_HEADROOM:
         next_job = pop_from_queue()
@@ -2090,15 +2135,111 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-@app.post("/translate")
-async def trigger_translation(req: SubtitleRequest, background_tasks: BackgroundTasks):
-    used = get_calls_last_24h()
-    if used > DAILY_LIMIT:
-        add_to_queue(req.path, req.target_lang)
-        return {"status": "queued_limit_reached", "message": "Daily limit reached — queued"}
+@dataclass(frozen=True)
+class TranslateTarget:
+    """One job a `/translate` request turns into: which file the job is about, and the subtitle
+    the request named for it.
 
-    background_tasks.add_task(process_movie, req.path, target_lang=req.target_lang)
-    return {"status": "processing_async", "message": "Translation started in background"}
+    `path` is the job's `video_path` - the video, where the request names or reaches one, so the
+    row sits beside the rows the library page makes for that same title and a badge can answer
+    from it. `source_path` is the subtitle the request named, and it is kept because a request
+    that names a file means that file: Bazarr posts the subtitle it has just downloaded, and a
+    job that went looking for a source of its own could pick the `.en.srt` next door over the
+    `.ja.srt` that was posted. Where the subtitle has no video beside it at all, `path` is the
+    subtitle itself: there is nothing else to name the work after.
+    """
+    path: str
+    source_path: str | None
+    title: str
+
+
+def _target_for_source(source_path: str) -> TranslateTarget:
+    """The job a posted source subtitle becomes, named after its video where it has one."""
+    stem = strip_source_suffix(source_path)
+    for suffix in VIDEO_SUFFIXES:
+        if os.path.exists(stem + suffix):
+            return TranslateTarget(stem + suffix, source_path, os.path.basename(stem + suffix))
+    return TranslateTarget(source_path, source_path, os.path.basename(source_path))
+
+
+def translate_targets(input_path: str, langs: tuple[str, ...]) -> list[TranslateTarget]:
+    """What a `/translate` request asks for, as one target per file to translate.
+
+    This is the file-system half of the endpoint, and the only half that touches the media
+    folder, so it runs in the media pool like every other file check (GLOSSARY: Media pool).
+    It answers for the three shapes `/translate` has always taken:
+
+    - a folder: one target per episode, the source subtitle each episode has (English before
+      Japanese, one per video, `preferred_source_subtitles`) and then the videos that have no
+      source subtitle beside them, whose own job extracts or downloads one;
+    - a source subtitle: that file, and nothing else in the folder;
+    - a video: that video, whose job looks its source up the way a library job does.
+
+    Anything else - a path that is gone, a `.txt`, a `.zh-TW.srt` - is no translation this
+    service can make, and answers with no targets rather than with a guess at a neighbouring
+    file.
+    """
+    if not os.path.exists(input_path):
+        return []
+    if os.path.isdir(input_path):
+        names = sorted(os.listdir(input_path))
+        targets = [_target_for_source(os.path.join(input_path, name))
+                   for name in preferred_source_subtitles(names, langs)]
+        covered = {os.path.splitext(os.path.basename(t.path))[0].lower() for t in targets}
+        targets += [TranslateTarget(os.path.join(input_path, name), None, name)
+                    for name in names
+                    if is_video_file(name) and os.path.splitext(name)[0].lower() not in covered]
+        return targets
+    if is_source_subtitle(input_path, langs):
+        return [_target_for_source(input_path)]
+    if is_video_file(input_path):
+        return [TranslateTarget(input_path, None, os.path.basename(input_path))]
+    return []
+
+
+@app.post("/translate")
+async def trigger_translation(req: SubtitleRequest):
+    """Translate what this path names, as jobs in the one job queue (ADR 0008).
+
+    This is the endpoint Bazarr's post-processing hook posts to, and until ADR 0008 it was the
+    one way to ask this service for work that left no trace an operator could see: the request
+    ran `process_movie` in a background task, so a translation Bazarr started was invisible on
+    the page, could not be stopped, and could not be rerun. It now queues ordinary jobs, which
+    is the whole of the change: the same runner, the same records, the same list.
+
+    The answer is unchanged in shape - `{"status": "processing_async"}` the moment the jobs are
+    queued, never the finished translation - because the hook reads it out of a `curl` in
+    Bazarr's log and times out after 30 seconds. A path that names nothing to translate says so
+    instead of claiming work is under way.
+    """
+    langs = source_langs(req.target_lang)
+    targets = await in_media_pool(translate_targets, req.path, langs)
+    if not targets:
+        logger.warning(f"TRANSLATE: nothing to translate at {req.path}")
+        return {"status": "nothing_to_translate",
+                "message": f"{req.path} is no folder, video or "
+                           f"{' or '.join(subtitle_suffix(lang) for lang in langs)} to translate"}
+    # The translator a request with no model in it has always used: whatever TRANSLATOR_BACKEND
+    # names, and a local model that falls back to Gemini chunk by chunk. The fallback travels in
+    # `params` because it is not a column and the runner must rebuild the same translator: a
+    # library job, which names its own model, still gets no fallback it did not ask for.
+    translator = default_translator()
+    created = queued = 0
+    for target in targets:
+        params = {"gemini_fallback": translator.gemini_fallback}
+        if target.source_path:
+            params["source_path"] = target.source_path
+        _, is_new = jobs.add(DB_FILE, op="translate", video_path=target.path,
+                             target_lang=req.target_lang, title=target.title,
+                             backend=translator.backend, model=translator.model, params=params,
+                             origin=jobs.ORIGIN_API)
+        created += is_new
+        queued += not is_new
+    job_wakeup.set()
+    logger.info(f"TRANSLATE: queued {created} job(s) for {req.path} ({req.target_lang})")
+    already = f", {queued} already queued" if queued else ""
+    return {"status": "processing_async",
+            "message": f"Queued {created} translation job{'' if created == 1 else 's'}{already}"}
 
 @app.post("/sync")
 async def sync_folder(req: SyncRequest, background_tasks: BackgroundTasks):
@@ -2199,17 +2340,41 @@ async def in_media_pool(fn, *args, **kwargs):
 
 
 async def run_translate_job(job, report) -> tuple[str, str]:
+    """Translate one title, whoever asked for it.
+
+    The job names one of two things in `video_path`: a video, whose source subtitle this looks
+    up the way it always has, or - for a request that named a subtitle and had no video beside
+    it - that subtitle. A request that named a subtitle *and* had a video records both: the
+    video in `video_path`, so the row sits with the library's own rows for that title, and the
+    subtitle in `params["source_path"]`, so the file the request named is the file translated
+    and no neighbouring `.en.srt` is picked up in its place (ADR 0008).
+    """
     global _gemini_blocked_until
     video, lang = job["video_path"], job["target_lang"]
     if lang == SOURCE_LANG:
         return "failed", "English is the source language; pick another target"
     langs = source_langs(lang)
-    if not await in_media_pool(os.path.exists, video):
-        return "failed", "Video file not found"
-    existing = await in_media_pool(_first_existing, done_subtitle_paths(video, lang))
+    posted = job["params"].get("source_path")
+
+    def stopped() -> bool:
+        """Whether the operator has asked this job to stop (ADR 0008)."""
+        return jobs.cancel_requested(DB_FILE, job["id"])
+
+    if posted:
+        posted_lang = subtitle_source_lang(posted, langs)
+        if posted_lang is None:
+            return "failed", (f"{os.path.basename(posted)} is no subtitle in "
+                              f"{' or '.join(language_name(l) for l in langs)}")
+        if not await in_media_pool(os.path.exists, posted):
+            return "failed", f"{os.path.basename(posted)} is gone"
+        done_paths = existing_translation_paths(posted, lang)
+    else:
+        if not await in_media_pool(os.path.exists, video):
+            return "failed", "Video file not found"
+        done_paths = done_subtitle_paths(video, lang)
+    existing = await in_media_pool(_first_existing, done_paths)
     if existing and not job["overwrite"]:
         return "skipped", f"{os.path.basename(existing)} already exists"
-    out_path = sidecar_subtitle_path(video, lang)
 
     said_a_phase = False
 
@@ -2220,15 +2385,32 @@ async def run_translate_job(job, report) -> tuple[str, str]:
         said_a_phase = True
         jobs.update(DB_FILE, job["id"], message=message)
 
-    source = await find_source_subtitle(video, phase, langs)
-    if source is None:
-        return "failed", no_source_subtitle_message(langs)
+    if posted:
+        source = SourceSubtitle(posted, "the file that was posted", posted_lang)
+    else:
+        source = await find_source_subtitle(video, phase, langs)
+        if source is None:
+            return "failed", no_source_subtitle_message(langs)
     if said_a_phase:
         phase("")        # the lookup is over: from here the job shows translation progress only
-    translator = Translator(backend=job["backend"], model=job["model"])
+    # Written now and not when the job was queued: which language a title is translated out of is
+    # not known until its source subtitle has been found, and for a job that extracts or
+    # downloads one, that is minutes after the row appeared (GLOSSARY: Source language).
+    jobs.update(DB_FILE, job["id"], source_lang=source.lang)
+    if stopped():
+        return jobs.CANCELLED, "Stopped before any translation was asked for; nothing was saved"
+    # Named from the source and not from the video, because that is the file the save writes
+    # (`output_subtitle_path`) and the two part company for a job whose source is a subtitle with
+    # no video beside it at all.
+    out_path = output_subtitle_path(source.path, lang)
+    translator = Translator(backend=job["backend"], model=job["model"],
+                            gemini_fallback=bool(job["params"].get("gemini_fallback")))
     outcome = await translate_single_subtitle(source.path, translator, lang, progress=report,
                                               queue_on_limit=False, require_all=True,
-                                              source_lang=source.lang)
+                                              source_lang=source.lang, should_cancel=stopped)
+    if outcome.cancelled:
+        return jobs.CANCELLED, (f"Stopped after {outcome.completed_chunks} of "
+                                f"{outcome.total_chunks} chunks; nothing was saved")
     if outcome:
         reviewed = ""
         if outcome.reviewed_chunks:
@@ -3401,7 +3583,8 @@ async def create_jobs(req: JobRequest):
                              server=req.server, item_id=item_id,
                              backend=req.backend if translating else None,
                              model=req.model if translating else None,
-                             overwrite=req.overwrite and writes_the_sidecar, params=params)
+                             overwrite=req.overwrite and writes_the_sidecar, params=params,
+                             origin=jobs.ORIGIN_LIBRARY)
         created += is_new
         existing += not is_new
     job_wakeup.set()
@@ -3417,6 +3600,69 @@ def list_jobs(limit: int = 100):
 def clear_finished_jobs():
     jobs.clear_finished(DB_FILE)
     return {"status": "cleared"}
+
+
+# The ops a rerun can repeat. A benchmark job is left out on purpose: its figures belong to the
+# **benchmark run** that owns it, and repeating one job of a finished run would write new figures
+# into a run whose results have already been read. A benchmark run is started again as a run.
+_RERUNNABLE_OPS = ("translate", "sync", "convert")
+# The ops whose rerun must overwrite: they write the sidecar their own skip check looks for, so a
+# rerun that did not ask to overwrite would find the file the first run wrote and skip (ADR 0008).
+_SIDECAR_WRITING_OPS = ("translate", "convert")
+
+
+@app.delete("/jobs/{job_id}")
+def stop_job(job_id: int):
+    """Take a queued job out of the queue, or ask a running one to stop (ADR 0008).
+
+    Two different things behind one button, because to the operator they are one wish. A queued
+    job has done nothing, so its row goes; a running job is asked, not killed - it stops between
+    chunks and saves nothing, so there is never half a subtitle on the media folder. A job that
+    has already finished is a record of what happened and is cleared with the rest.
+    """
+    job = jobs.get(DB_FILE, job_id)
+    if job is None:
+        raise HTTPException(404, "No such job")
+    if job["status"] == "queued":
+        jobs.remove(DB_FILE, job_id)
+        return {"status": "removed"}
+    if job["status"] == "running":
+        if job["op"] != "translate":
+            # A sync job is a subprocess and a convert job writes its file in one step: neither
+            # has a point partway through where stopping leaves anything true to say. Only the
+            # translate runner reads the flag, so only it is offered the choice.
+            raise HTTPException(409, f"A running {job['op']} job cannot be stopped; "
+                                     f"it finishes or fails on its own")
+        jobs.request_cancel(DB_FILE, job_id)
+        return {"status": "stopping"}
+    raise HTTPException(409, f"This job is {job['status']}; there is nothing to stop")
+
+
+@app.post("/jobs/{job_id}/rerun")
+def rerun_job(job_id: int):
+    """Queue the same work again: same title, language, model and options (ADR 0008).
+
+    A rerun overwrites. A translate or convert job writes the sidecar its own skip check looks
+    for, so a rerun of a job that wrote one would find that file and skip - which is never what
+    the operator pressing it means, since what they are asking for is another go at the file
+    they have. `rerun_of` goes in the params, so the new row says which job it repeats and two
+    presses of the same button queue one job rather than two.
+    """
+    job = jobs.get(DB_FILE, job_id)
+    if job is None:
+        raise HTTPException(404, "No such job")
+    if job["status"] in jobs.ACTIVE:
+        raise HTTPException(409, f"This job is {job['status']}; it has not finished yet")
+    if job["op"] not in _RERUNNABLE_OPS:
+        raise HTTPException(409, f"A {job['op']} job is not rerun on its own")
+    params = dict(job["params"], rerun_of=job_id)
+    new, created = jobs.add(DB_FILE, op=job["op"], video_path=job["video_path"],
+                            target_lang=job["target_lang"], title=job["title"],
+                            server=job["server"], item_id=job["item_id"], backend=job["backend"],
+                            model=job["model"], overwrite=job["op"] in _SIDECAR_WRITING_OPS,
+                            params=params, origin=job["origin"])
+    job_wakeup.set()
+    return {"job": new, "created": created}
 
 
 if __name__ == "__main__":

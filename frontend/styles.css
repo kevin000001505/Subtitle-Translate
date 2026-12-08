@@ -225,6 +225,12 @@ main { padding: 20px 24px; }
 .job-status.failed { color: var(--failed); }
 .job-status.skipped { color: var(--missing); }
 .job-status.running, .job-status.queued { color: var(--running); }
+.job-status.cancelled { color: var(--muted); }
+/* Where a job came from (GLOSSARY: Job origin), and the one button its row offers. */
+.job-origin { grid-column: 2; justify-self: end; color: var(--muted); font-size: .7rem;
+              text-transform: uppercase; letter-spacing: .04em; }
+.job-actions { grid-column: 2; justify-self: end; }
+.job-actions button[disabled] { opacity: .6; cursor: default; }
 .bar { grid-column: 1 / -1; height: 4px; background: var(--panel-2); border-radius: 2px; overflow: hidden; }
 .bar > div { height: 100%; background: var(--running); transition: width .4s; }
 

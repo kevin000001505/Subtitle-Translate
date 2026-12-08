@@ -4,6 +4,11 @@ Jobs live in SQLite next to the legacy queue, so they survive a restart. A
 job that was running when the backend stopped is marked failed on startup,
 never lost silently. A shift job still queued from the version that offered
 Shift timing is marked failed there too: no runner takes it.
+
+Every piece of work the backend does now has a row here, whoever asked for it: the library
+page queueing a selection, and a translate request posted to `/translate` by Bazarr's
+post-processing hook (ADR 0008). `origin` says which, so one list can show both and the
+operator can tell work they started from work that arrived on its own.
 """
 import json
 import sqlite3
@@ -13,6 +18,14 @@ from dataclasses import dataclass
 ACTIVE = ("queued", "running")
 _ACTIVE_SQL = f"status IN {ACTIVE}"
 _TRANSLATED_STATUSES = ("done", "skipped")
+# A job the operator stopped. It is a finished status, not an active one, so a cancelled job
+# leaves every badge exactly as a failed one does: it saved no file (ADR 0008).
+CANCELLED = "cancelled"
+
+# Where a job came from, which is the one thing a unified list cannot work out for itself.
+ORIGIN_LIBRARY = "library"      # the library page's own selection (POST /jobs)
+ORIGIN_API = "api"              # a translate request posted to /translate, Bazarr's hook today
+ORIGINS = (ORIGIN_LIBRARY, ORIGIN_API)
 # The ops whose finished job produced this language's sidecar: a translate job wrote it out of a
 # source subtitle, and a convert job out of a Chinese subtitle already beside the video. Both
 # write the same plain `<lang>.srt` (ADR 0007). A sync job changed a subtitle that was already
@@ -43,8 +56,18 @@ class BadgeTargets:
     translated: set[tuple[str, str]]
 
 _COLUMNS = ("id", "op", "server", "item_id", "title", "video_path", "target_lang",
-            "backend", "model", "overwrite", "params", "status", "progress",
-            "message", "created_at", "updated_at")
+            "source_lang", "origin", "backend", "model", "overwrite", "params", "status",
+            "progress", "message", "cancel_requested", "created_at", "updated_at")
+
+# The columns added after the table was first deployed. A deployment upgrades in place - the
+# database file outlives any one version of this code - so each one is added to the table it
+# finds rather than assumed into existence. `source_lang` is empty until the job has resolved
+# its source subtitle, which is the only moment it can be known (GLOSSARY: Source language).
+_ADDED_COLUMNS = (
+    ("source_lang", "TEXT"),
+    ("origin", f"TEXT NOT NULL DEFAULT '{ORIGIN_LIBRARY}'"),
+    ("cancel_requested", "INTEGER NOT NULL DEFAULT 0"),
+)
 
 
 def _connect(db_file):
@@ -60,6 +83,7 @@ def _connect(db_file):
 def _row(row) -> dict:
     job = dict(row)
     job["overwrite"] = bool(job["overwrite"])
+    job["cancel_requested"] = bool(job["cancel_requested"])
     job["params"] = json.loads(job["params"] or "{}")
     return job
 
@@ -73,6 +97,14 @@ def init(db_file):
             backend TEXT, model TEXT, overwrite INTEGER NOT NULL DEFAULT 0,
             params TEXT, status TEXT NOT NULL, progress REAL NOT NULL DEFAULT 0,
             message TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL)""")
+        # The columns added after the first deployment, added to whatever table is there. The
+        # CREATE above is left at the original shape on purpose: one migration path, taken by a
+        # database made a minute ago and by the one in production alike, so the path the
+        # deployment takes is the path every test takes.
+        present = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)")}
+        for name, declaration in _ADDED_COLUMNS:
+            if name not in present:
+                conn.execute(f"ALTER TABLE jobs ADD COLUMN {name} {declaration}")
         conn.execute("""UPDATE jobs SET status = 'failed', message = 'Interrupted by a restart',
                         updated_at = ? WHERE status = 'running'""", (now,))
         # Shift timing is no longer a job this service can run, so a shift job still
@@ -83,9 +115,14 @@ def init(db_file):
 
 
 def add(db_file, *, op, video_path, target_lang, title="", server=None, item_id=None,
-        backend=None, model=None, overwrite=False, params=None) -> tuple[dict, bool]:
+        backend=None, model=None, overwrite=False, params=None,
+        origin=ORIGIN_LIBRARY) -> tuple[dict, bool]:
     """Queue a job. Returns (job, created); an identical job that is already
-    queued or running is returned instead of a duplicate."""
+    queued or running is returned instead of a duplicate.
+
+    `origin` says who asked (ORIGINS). It is deliberately no part of what makes two jobs
+    identical: the library page and Bazarr's hook asking for the same title in the same language
+    at the same time want one translation between them, not two runs writing the same file."""
     now = time.time()
     with _connect(db_file) as conn:
         params_json = json.dumps(params or {}, sort_keys=True)
@@ -96,10 +133,10 @@ def add(db_file, *, op, video_path, target_lang, title="", server=None, item_id=
         if existing:
             return _row(existing), False
         cursor = conn.execute(
-            "INSERT INTO jobs (op, server, item_id, title, video_path, target_lang, backend, model,"
-            " overwrite, params, status, progress, message, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, '', ?, ?)",
-            (op, server, item_id, title, video_path, target_lang, backend, model,
+            "INSERT INTO jobs (op, server, item_id, title, video_path, target_lang, origin, backend,"
+            " model, overwrite, params, status, progress, message, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, '', ?, ?)",
+            (op, server, item_id, title, video_path, target_lang, origin, backend, model,
              int(overwrite), params_json, now, now))
         job = conn.execute("SELECT * FROM jobs WHERE id = ?", (cursor.lastrowid,)).fetchone()
         return _row(job), True
@@ -146,12 +183,62 @@ def get(db_file, job_id) -> dict | None:
 
 
 def recent(db_file, limit=100) -> list[dict]:
-    """Active jobs first (oldest first), then the latest finished ones."""
+    """Active jobs first (oldest first), then the latest finished ones.
+
+    Every queued job carries its `queue_position`, 1 for the one that runs next: the runner takes
+    the oldest queued job, so the position is the row's place in this same order and the view does
+    not have to count rows to say "3rd of 7". It is what the queue intends, not a promise - a job
+    whose backend is waiting out Gemini's daily limit is passed over, and the job behind it runs
+    first (`claim_next`). A running or finished job has no position."""
     with _connect(db_file) as conn:
         active = conn.execute(f"SELECT * FROM jobs WHERE {_ACTIVE_SQL} ORDER BY id").fetchall()
         done = conn.execute(f"SELECT * FROM jobs WHERE NOT {_ACTIVE_SQL} ORDER BY id DESC LIMIT ?",
                             (limit,)).fetchall()
-        return [_row(r) for r in active] + [_row(r) for r in done]
+    rows = [_row(r) for r in active] + [_row(r) for r in done]
+    waiting = 0
+    for job in rows:
+        if job["status"] == "queued":
+            waiting += 1
+            job["queue_position"] = waiting
+        else:
+            job["queue_position"] = None
+    return rows
+
+
+def remove(db_file, job_id) -> bool:
+    """Drop a queued job outright. Returns whether there was one to drop.
+
+    Only a queued job: a running job is stopped instead (`request_cancel`), because deleting its
+    row would leave the runner working on a job nothing can report, and a finished job is a record
+    of what happened, cleared with the rest by `clear_finished`."""
+    with _connect(db_file) as conn:
+        cursor = conn.execute("DELETE FROM jobs WHERE id = ? AND status = 'queued'", (job_id,))
+        return cursor.rowcount > 0
+
+
+def request_cancel(db_file, job_id, note="Stopping after the chunks already sent") -> bool:
+    """Ask a running job to stop. Returns whether there was a running job to ask.
+
+    The flag is the whole mechanism: nothing is killed. The runner reads it between chunks and
+    gives up before it writes anything, so a cancelled translate job leaves no subtitle behind
+    (ADR 0008). The note goes on the row so the view can say the stop was heard, since the job
+    keeps running until the requests already in flight come back."""
+    with _connect(db_file) as conn:
+        cursor = conn.execute(
+            "UPDATE jobs SET cancel_requested = 1, message = ?, updated_at = ?"
+            " WHERE id = ? AND status = 'running'", (note, time.time(), job_id))
+        return cursor.rowcount > 0
+
+
+def cancel_requested(db_file, job_id) -> bool:
+    """Whether this job has been asked to stop.
+
+    Read from the database and not from a flag in memory, because the operator asks on one
+    request and the runner reads it inside another task; the row is the one place both see. It is
+    read once per chunk at most, against a WAL database the runner already writes progress to."""
+    with _connect(db_file) as conn:
+        row = conn.execute("SELECT cancel_requested FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        return bool(row and row["cancel_requested"])
 
 
 def badge_targets(db_file) -> BadgeTargets:

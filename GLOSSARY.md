@@ -31,8 +31,24 @@ A failure mode where a running container stays bound to a host directory that a 
 _Avoid_: broken mount, wrong path
 
 **Job queue**:
-The persisted set of translation jobs the backend processes, stored in `queue_data/` on the host.
+The persisted set of jobs the backend processes, one at a time, stored in `queue_data/` on the host. Every piece of work this service does is a row in it, whoever asked for it: a selection queued from the library page, and a translation posted to `/translate`, which Bazarr's post-processing hook does once per subtitle it downloads (ADR 0008). A job is `queued`, then `running`, and then finished as `done`, `skipped`, `failed` or **cancelled**; a job that reached Gemini's daily limit goes back to `queued` with that as its message and is passed over until there is room. A queued job carries its **queue position** and every job its **job origin**; a translate job carries the **source language** it read as soon as it knows it.
 _Avoid_: task list, backlog
+
+**Job origin**:
+Which way a job was asked for, as the API field `origin`: `library` for a selection queued from the library page (`POST /jobs`), `api` for a translation posted to `/translate`. It exists because one list shows both and the two read the same otherwise, and because `api` is how a translation Bazarr started is told from one the operator started. It names the way in and not the caller: nothing checks who posted, so a second tool posting to `/translate` would also read `api`. It is deliberately no part of what makes two jobs duplicates of each other — who asked must not change what gets written — so the page and the hook asking for the same title in the same language leave two rows, of which the second **skips** the file the first wrote.
+_Avoid_: source (which is the **source language**), requester, caller, trigger
+
+**Queue position**:
+Where a waiting job sits in the queue, as the API field `queue_position`: 1 for the job that runs next, counted over the queued jobs in the order the runner takes them (oldest first). A running or finished job has none. It is what the queue intends rather than a promise: a job whose backend is waiting out Gemini's daily limit is passed over, and the job behind it runs first.
+_Avoid_: rank, priority (nothing here is a priority), place in line
+
+**Cancelled job**:
+A job the operator stopped, and the finished status `cancelled` it carries. A queued job is removed outright, and nothing is left of it. A running **translate job** is asked rather than killed: `DELETE /jobs/{id}` sets a flag on its row, and the run reads that flag between **chunks** and gives up. It leaves no subtitle behind — a translation is saved in one step at the end of a run, so a stopped run never reaches the save — and it marks no **badge** and no **awaiting scan mark**, exactly as a failed job marks none. It may leave the **source subtitle** it extracted or downloaded before it was stopped, which is a real subtitle the next attempt reads instead of fetching again. The chunks it had already translated are thrown away with the rest (ADR 0008). Only a running translate job can be stopped partway: a sync job is a subprocess and a **convert job** writes its file in one step, so stopping one is refused rather than accepted and ignored.
+_Avoid_: killed, aborted, interrupted (which is what a restart does to a running job), paused
+
+**Rerun**:
+Queueing a finished job again with the same settings (`POST /jobs/{id}/rerun`): same title, language, backend, model and options, with `overwrite` set, because the file the first run wrote is exactly what the second run's skip check looks for. The new row says which job it repeats (`params.rerun_of`), which is also what keeps two presses of the button from queueing two jobs. A **benchmark run**'s job is not rerun on its own: its figures belong to the run that owns them, and a run is started again as a run.
+_Avoid_: retry (which is what a **chunk** gets inside one run), repeat, requeue
 
 **Media folder**:
 The folder the backend opens media files from: `/media` in the container, the local side of the path maps. It is the file system, not the media server's index; see **Media library**.
@@ -151,6 +167,8 @@ _Avoid_: lead-in, history
 
 **Source language**:
 One of the languages this service translates out of, in the order a translate job prefers them: English, then Japanese (`subtitle_files.SOURCE_LANGS`). English comes first because it is the language most titles have a subtitle in and the one the models were measured on; Japanese is there because almost every anime title has a Japanese subtitle and no English one at all — 382 Japanese against 28 English over one 18-series Bazarr run — so an anime library has nothing to translate until Japanese counts as a source. Nothing detects anime: a title is translated out of whichever source language actually sits next to its video, which is the same rule for a live-action show that only has a Japanese subtitle. The target language is always left out of the list (`subtitle_files.source_langs`), because a subtitle is no source for a translation into its own language: a job writing `ja` reads English only. A **convert job**, which reads Chinese, has no source language: it is not a translation.
+
+A job records the source language it actually read (`jobs.source_lang`), which is how the **job queue** can show `ja → zh-TW` beside a title. The field is empty when the row is written and filled in when the job has found its **source subtitle**: for a job that extracts or downloads one, that is minutes after it was queued, so an empty field means "not known yet" and never "English".
 _Avoid_: input language, original language, English source
 
 **Source subtitle**:
@@ -243,3 +261,7 @@ _Avoid_: library cache, Jellyfin cache, snapshot
 - A **title panel** lists its title's **subtitle entries**, and each entry that is a **listed sidecar** carries that file's **subtitle reading**
 - A **title panel**'s **subtitle entries** are the files beside its video first — its **listed sidecars**, and the file an **awaiting scan mark** names — and then its **embedded tracks**, and listing an **embedded track** changes no **badge**
 - An **episode subtitle mark** counts one episode's **subtitle entries** and the languages their namings name
+- The **job queue** holds every job whoever asked for it, and each job's **job origin** says which way it was asked for
+- A waiting job's **queue position** is its place in the **job queue**, and only a queued job has one
+- A **cancelled job** saved nothing, so it leaves every **badge** and every **awaiting scan mark** as it was
+- A **rerun** is one finished job queued again, overwriting what that job wrote
