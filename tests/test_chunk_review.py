@@ -32,15 +32,18 @@ def answered(ids):
 def review(chunks, parsed, short, answer, target="zh-TW", example=""):
     """Run the review over `short`, with the reviewer answering `answer(prompt)`.
 
-    Returns (accepted, corrected, prompts)."""
+    Returns (accepted, corrected, prompts); the raw per-chunk records are left on
+    `review.verdicts` for the tests that are about those."""
     prompts = []
 
     async def ask(prompt):
         prompts.append(prompt)
         return answer(prompt) if callable(answer) else answer
 
-    accepted, corrected = asyncio.run(main.review_short_chunks(
+    verdicts = asyncio.run(main.review_short_chunks(
         chunks, parsed, short, target, "a-reviewer", example, ask=ask))
+    accepted, corrected = main.review_tally(verdicts)
+    review.verdicts = verdicts
     return accepted, corrected, prompts
 
 
@@ -254,3 +257,113 @@ def test_a_whole_file_of_empty_replies_costs_no_review_requests():
     chunks = [batch_of(2), batch_of(2, 10), batch_of(2, 20)]
 
     assert [n for n, b in enumerate(chunks) if main.worth_reviewing(b, {})] == []
+
+
+# ---------- the verdict the store writes down ----------
+
+def test_a_closed_gap_is_recorded_with_the_ids_it_closed():
+    batch = batch_of(3)
+    parsed = [answered([0])]
+
+    review([batch], parsed, [0], "VERDICT: FIX\n[1] 一\n[2] 二")
+
+    assert review.verdicts[0] == {"model": "a-reviewer", "verdict": "fix", "asked_about": [1, 2],
+                                  "closed": [1, 2], "still_missing": []}
+
+
+def test_a_gap_let_through_is_recorded_as_still_missing():
+    batch = batch_of(3)
+    parsed = [answered([0, 1])]
+
+    review([batch], parsed, [0], "VERDICT: ACCEPT")
+
+    assert review.verdicts[0]["verdict"] == "accept"
+    assert review.verdicts[0]["still_missing"] == [2], "accepting does not fill the gap"
+    assert review.verdicts[0]["closed"] == []
+
+
+def test_an_unreadable_answer_is_recorded_as_one():
+    """Asked and got nothing is worth writing down: it is the difference between a reviewer that
+    declined and a reviewer that was never asked."""
+    batch = batch_of(2)
+    parsed = [answered([0])]
+
+    review([batch], parsed, [0], "no idea really")
+
+    assert review.verdicts[0]["verdict"] == "unreadable"
+    assert review.verdicts[0]["still_missing"] == [1]
+
+
+def test_a_partly_closed_gap_records_both_halves():
+    batch = batch_of(4)
+    parsed = [answered([0])]
+
+    review([batch], parsed, [0], "VERDICT: FIX\n[1] 一\n[2] 二")
+
+    assert review.verdicts[0]["closed"] == [1, 2]
+    assert review.verdicts[0]["still_missing"] == [3]
+
+
+def test_the_record_of_a_rescued_chunk_still_says_the_model_fell_short(tmp_path, monkeypatch):
+    """The regression this exists for: the store used to be written before the review, so a
+    rescued chunk read as a plain failure and the rescue was nowhere in it. `status` and
+    `missing` stay the translating model's own answer; `review` carries what followed."""
+    monkeypatch.setattr(main, "CHUNK_STORE_DIR", str(tmp_path))
+    batch = batch_of(3)
+    before = answered([0, 1])
+    verdict = {"model": "a-reviewer", "verdict": "fix", "asked_about": [2],
+               "closed": [2], "still_missing": []}
+
+    path = main.store_chunks("Movie.en.srt",
+                             [main.chunk_record(0, batch, before, "[0] 譯0\n[1] 譯1", verdict)])
+
+    kept = json.loads(open(path, encoding="utf-8").read())["chunks"][0]
+    assert kept["status"] == "failed" and kept["missing"] == [2]
+    assert kept["review"]["verdict"] == "fix" and kept["review"]["closed"] == [2]
+
+
+def test_a_chunk_nothing_was_asked_about_has_no_verdict():
+    assert main.chunk_record(0, batch_of(2), answered([0, 1]), "")["review"] is None
+
+
+# ---------- the tally the outcome keeps ----------
+
+def test_the_tally_counts_accepts_and_closed_gaps_apart():
+    verdicts = {
+        1: {"verdict": "accept", "still_missing": [5]},
+        2: {"verdict": "fix", "still_missing": []},
+        3: {"verdict": "fix", "still_missing": [9]},
+        4: {"verdict": "unreadable", "still_missing": [2]},
+    }
+
+    assert main.review_tally(verdicts) == ({1}, 1)
+
+
+def test_the_tally_of_nothing_reviewed_is_empty():
+    assert main.review_tally({}) == (set(), 0)
+
+
+# ---------- a request that blows up ----------
+
+def test_a_request_that_raises_leaves_that_chunk_failed_and_the_rest_reviewed():
+    """Per-chunk handling: the chunk whose request raised is recorded, the ones after it are
+    still asked about, and no gap is closed that the verdicts do not account for."""
+    chunks = [batch_of(2), batch_of(2, 10), batch_of(2, 20)]
+    parsed = [answered([0]), answered([10]), answered([20])]
+
+    def answer(prompt):
+        if "[10] Line 0." in prompt:
+            raise RuntimeError("the socket went away")
+        return "VERDICT: FIX\n" + "\n".join(f"[{i}] 補" for i in (1, 11, 21))
+
+    accepted, corrected, prompts = review(chunks, parsed, [0, 1, 2], answer)
+
+    assert len(prompts) == 3, "a failed request must not abandon the chunks after it"
+    assert review.verdicts[1]["verdict"] == "error"
+    assert review.verdicts[1]["still_missing"] == [11]
+    assert 11 not in parsed[1], "nothing may be applied for a chunk whose request failed"
+    assert corrected == 2 and parsed[0][1] == "補" and parsed[2][21] == "補"
+
+
+def test_an_error_verdict_is_not_counted_as_a_closed_gap():
+    assert main.review_tally({0: {"verdict": "error", "still_missing": [1]}}) == (set(), 0)
