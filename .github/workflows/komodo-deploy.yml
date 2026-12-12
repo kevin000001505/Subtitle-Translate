@@ -1,0 +1,66 @@
+name: Komodo Pull and Deploy
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: komodo-deploy
+  cancel-in-progress: false
+
+jobs:
+  pull-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
+      - name: Trigger Komodo Pull and Deploy
+        env:
+          PULL_WEBHOOK_URL: https://komodo.lan.shiba-toast.com/listener/github/repo/6ae553c26d0a532d0b28531f/pull
+          DEPLOY_WEBHOOK_URL: https://komodo.lan.shiba-toast.com/listener/github/stack/6b07b04d15ab37e69b6006c3/deploy
+          WEBHOOK_SECRET: ${{ secrets.KOMODO_WEBHOOK_SECRET }}
+        run: |
+          set -euo pipefail
+
+          BODY="{\"ref\":\"refs/heads/main\",\"after\":\"${GITHUB_SHA}\"}"
+          SIG=""
+          if [ -n "$WEBHOOK_SECRET" ]; then
+            SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" -hex | awk '{print $2}')
+          fi
+
+          send_webhook() {
+            local label="$1"
+            local url="$2"
+            local curl_args=(
+              -fsS
+              --max-time 30
+              --retry 3
+              --retry-delay 5
+              --retry-connrefused
+              -X POST "$url"
+              -H "Content-Type: application/json"
+              -H "X-GitHub-Event: push"
+              -d "$BODY"
+            )
+            if [ -n "$SIG" ]; then
+              curl_args+=(-H "X-Hub-Signature-256: sha256=${SIG}")
+            fi
+            echo "Triggering Komodo ${label}..."
+            curl "${curl_args[@]}"
+            echo ""
+          }
+
+          send_webhook "repo pull" "$PULL_WEBHOOK_URL"
+          sleep 5
+          send_webhook "stack deploy" "$DEPLOY_WEBHOOK_URL"
+          echo "Komodo pull and deploy webhooks triggered for ${GITHUB_SHA}."
