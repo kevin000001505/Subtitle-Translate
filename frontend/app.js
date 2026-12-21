@@ -57,6 +57,9 @@ const STATUS_LABEL = {
     running: 'Running', unavailable: 'No file', unmapped: 'Path not mapped',
 };
 const SOURCE_LANG = 'en';
+// Which badges each status filter chip shows. A show part way done still has episodes to translate,
+// so it counts as missing.
+const STATUS_GROUPS = { missing: ['missing', 'partial'], running: ['running'], done: ['done'] };
 
 // What every tab says when there is no media server to ask: it names the one
 // setting that configures one.
@@ -95,6 +98,7 @@ const state = {
     op: 'translate',
     sourceLang: SOURCE_LANG,    // benchmark only: the language a pair is scored from
     kind: 'all',
+    status: 'all',              // the status filter: all, or a key of STATUS_GROUPS
     query: '',
     titles: [],
     selection: new Map(),       // key -> { kind, id, show_id?, label }
@@ -317,7 +321,7 @@ function setOp(op) {
     $('benchmark').classList.toggle('hidden', !benchmarking);
     // Search, the kind filter and reload belong to the grid, and the candidate
     // list is not it. They come back with the grid.
-    for (const id of ['search', 'kind-filter', 'reload']) {
+    for (const id of ['search', 'kind-filter', 'status-filter', 'reload']) {
         $(id).classList.toggle('hidden', benchmarking);
     }
     updateRunButton();
@@ -347,6 +351,9 @@ async function loadLibrary(refresh = false) {
     try {
         const body = await api(`/library/${state.server}?lang=${encodeURIComponent(state.lang)}${refresh ? '&refresh=true' : ''}`);
         state.titles = body.titles;
+        // Forget the cards of titles the library no longer lists, so the cache holds one library.
+        const keep = new Set(body.titles.map(t => `${state.server}|${selectionKey(t.kind, t.id)}`));
+        for (const key of [...cardCache.keys()]) if (!keep.has(key)) cardCache.delete(key);
         renderGrid();
     } catch (e) {
         state.titles = [];
@@ -355,10 +362,27 @@ async function loadLibrary(refresh = false) {
     }
 }
 
-function visibleTitles() {
+// The titles the kind filter and the search let through, before the status filter: what the status
+// chips count.
+function searchedTitles() {
     const q = state.query.trim().toLowerCase();
     return state.titles.filter(t =>
         (state.kind === 'all' || t.kind === state.kind) && (!q || t.name.toLowerCase().includes(q)));
+}
+
+function visibleTitles() {
+    const group = STATUS_GROUPS[state.status];
+    return searchedTitles().filter(t => !group || group.includes(t.status));
+}
+
+function renderStatusCounts(searched) {
+    for (const chip of document.querySelectorAll('#status-filter .chip')) {
+        const group = STATUS_GROUPS[chip.dataset.status];
+        if (!group) continue;
+        const label = chip.dataset.label || (chip.dataset.label = chip.textContent);
+        const n = searched.filter(t => group.includes(t.status)).length;
+        chip.textContent = n ? `${label} ${n}` : label;
+    }
 }
 
 function badgeText(t) {
@@ -366,15 +390,40 @@ function badgeText(t) {
     return STATUS_LABEL[t.status] || t.status;
 }
 
+// Cards already built, by server and title, with the answer each was built from. A library reload
+// (every finished job asks for one) and every keystroke in the search used to rebuild every card,
+// poster image included; a card whose title answers exactly as before is now put back as it is, so
+// its poster does not load again and the grid does not flash.
+const cardCache = new Map();   // "server|key" -> { sig, node }
+
+function cardFor(t) {
+    const key = `${state.server}|${selectionKey(t.kind, t.id)}`;
+    const sig = JSON.stringify(t);
+    const hit = cardCache.get(key);
+    if (hit && hit.sig === sig) return hit.node;
+    const node = card(t);
+    cardCache.set(key, { sig, node });
+    return node;
+}
+
 function renderGrid() {
     const grid = $('grid');
+    const searched = searchedTitles();
     const titles = visibleTitles();
     const status = $('library-state');
     status.classList.toggle('hidden', titles.length > 0);
     status.textContent = state.titles.length ? 'No titles match.' : 'This library is empty.';
+    renderStatusCounts(searched);
     grid.innerHTML = '';
-    for (const t of titles) grid.append(card(t));
+    for (const t of titles) grid.append(cardFor(t));
     paintSelection();
+}
+
+// Select every title the grid shows that has a file to work on: with the status filter on Missing,
+// one press selects everything still to translate.
+function selectShown() {
+    selectMany(visibleTitles().filter(t => !unreachable(t))
+        .map(t => ({ kind: t.kind, id: t.id, label: t.name })), true);
 }
 
 function card(t) {
@@ -1085,7 +1134,11 @@ function renderMoviePanel(t) {
 
 function renderPanelHead(t) {
     $('panel-title').textContent = t.year ? `${t.name} (${t.year})` : t.name;
-    $('panel-poster').src = `${API_BASE}${t.poster}`;
+    const poster = $('panel-poster');
+    // A title with no poster shows nothing rather than the browser's broken-image mark.
+    poster.classList.remove('hidden');
+    poster.onerror = () => poster.classList.add('hidden');
+    poster.src = `${API_BASE}${t.poster}`;
     const summary = $('panel-summary');
     summary.innerHTML = '';
     if (t.kind === 'show') {
@@ -1438,7 +1491,21 @@ async function init() {
             renderGrid();
         };
     }
-    $('search').oninput = e => { state.query = e.target.value; renderGrid(); };
+    for (const b of document.querySelectorAll('#status-filter .chip')) {
+        b.onclick = () => {
+            state.status = b.dataset.status;
+            for (const c of document.querySelectorAll('#status-filter .chip')) c.classList.toggle('active', c === b);
+            renderGrid();
+        };
+    }
+    // Redrawn once typing pauses, not on every key: a large library is thousands of cards.
+    let searchTimer = null;
+    $('search').oninput = e => {
+        state.query = e.target.value;
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(renderGrid, 120);
+    };
+    $('select-shown').onclick = selectShown;
     $('run').onclick = runSelected;
     $('clear-selection').onclick = clearSelection;
     $('reload').onclick = () => loadLibrary(true);
