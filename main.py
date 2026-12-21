@@ -1,6 +1,6 @@
 from fastapi import FastAPI, BackgroundTasks, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import AfterValidator, BaseModel, Field
 from typing import Annotated
 import uvicorn
@@ -14,6 +14,7 @@ import asyncio
 import functools
 import re
 import json
+import bisect
 import collections
 import uuid
 import subprocess
@@ -592,11 +593,16 @@ def karaoke_tokens(subs) -> set:
 def translatable_cues(subs) -> list:
     """The `(index, cue)` pairs of this file a model should be asked about: the cues
     `is_translatable` keeps, less every one that reads as typeset karaoke."""
-    karaoke = karaoke_tokens(subs)
-    return [(i, sub) for i, sub in enumerate(subs)
-            if is_translatable(sub)
-            and not reads_as_syllable(sub.plaintext.strip())
-            and sub.plaintext.strip() not in karaoke]
+    # `plaintext` is a regex pass over the cue's text, so each cue's is read once here rather than
+    # once per test: on a typeset episode of several thousand cues that was most of the cost.
+    plain = [sub.plaintext.strip() for sub in subs]
+    counts = collections.Counter(plain)
+    karaoke = {text for text, seen in counts.items()
+               if seen >= KARAOKE_MIN_REPEATS and _is_bare_short(text)}
+    return [(i, sub) for i, (sub, text) in enumerate(zip(subs, plain))
+            if sum(ch.isalpha() for ch in text) >= MIN_TRANSLATABLE_LETTERS
+            and not reads_as_syllable(text)
+            and text not in karaoke]
 
 
 # The marks a reply may carry around a syllable it did not translate: the ASCII ones the source
@@ -713,17 +719,23 @@ def fill_chunks(paragraphs):
             for group in filled_paragraphs(paragraphs)]
 
 
-def context_before(subs, chunk):
+def context_before(subs, chunk, cues=None):
     """The `[ID] text` lines of the CONTEXT_LINES translatable cues just
     before chunk, oldest first.
 
     The same cues a chunk is built out of, for the same reason: four letters of a sign being drawn
     tell a model nothing about the line it is about to translate, and they crowd out the speech
-    that would have."""
+    that would have.
+
+    `cues` is `translatable_cues(subs)` when the caller already has it. A translate job asks this
+    once per chunk, and working the list out again each time made the job's setup quadratic in
+    the file's length: a 1500-cue movie sent one paragraph per request spent 12 seconds here,
+    on the event loop, before its first request went out."""
+    if cues is None:
+        cues = translatable_cues(subs)
     first = chunk[0][0]
-    chosen = {i for i, _ in translatable_cues(subs)}
-    earlier = [(i, subs[i]) for i in range(first - 1, -1, -1) if i in chosen]
-    return "\n".join(f"[{i}] {sub.text}" for i, sub in reversed(earlier[:CONTEXT_LINES]))
+    end = bisect.bisect_left(cues, first, key=lambda pair: pair[0])
+    return "\n".join(f"[{i}] {sub.text}" for i, sub in cues[max(0, end - CONTEXT_LINES):end])
 
 
 # ================= MKV SUBTITLE EXTRACTION =================
@@ -1809,10 +1821,11 @@ async def translate_single_subtitle(en_sub_path: str, translator: Translator | N
 
     tasks = []
     progress_counter = {'completed': 0, 'report': progress}
-    
+    cues = translatable_cues(subs)   # worked out once for every chunk's context, not once per chunk
+
     for i, batch in enumerate(chunks):
         task = process_single_chunk(i, batch, full_text_preview, total_chunks, progress_counter, translator, target_lang,
-                                    context_before(subs, batch), source_lang, should_cancel)
+                                    context_before(subs, batch, cues), source_lang, should_cancel)
         tasks.append(task)
 
     results = await asyncio.gather(*tasks)
@@ -2997,7 +3010,15 @@ def _convert_source_spelling(item, lang, sidecars) -> str | None:
     """
     if lang != DEFAULT_TARGET_LANG or not item.path:
         return None
-    source = convert_source(item.path, sidecars, lang)
+    return _cached_convert_spelling(item.path, frozenset(sidecars), lang)
+
+
+@functools.lru_cache(maxsize=65536)
+def _cached_convert_spelling(video_path: str, sidecars: frozenset, lang: str) -> str | None:
+    """`convert_source`'s spelling, remembered: it reads nothing but these names, and a library
+    page asks it about every movie and every episode again on each reload, for listings the
+    library cache has not changed."""
+    source = convert_source(video_path, sidecars, lang)
     return source.spelling if source else None
 
 
@@ -3122,7 +3143,8 @@ def _awaiting_scan_sidecar(item, lang, targets) -> str | None:
     return done[0]
 
 
-def _subtitle_entries(item, lang, targets, *, carry_awaiting_scan_mark: bool) -> list:
+def _subtitle_entries(item, lang, targets, *, carry_awaiting_scan_mark: bool,
+                      written: dict | None = None) -> list:
     """The subtitle entries (GLOSSARY) this item has, in the order a panel lists them: its listed
     sidecars by path, then its embedded tracks (GLOSSARY) in the order the server listed them.
 
@@ -3158,16 +3180,25 @@ def _subtitle_entries(item, lang, targets, *, carry_awaiting_scan_mark: bool) ->
     carries one yet, because the ticket that put the mark here scoped it to a movie's panel and the
     ticket that lists an episode's own entries is a separate one (#83, #84).
     """
+    paths, awaiting = _entry_paths(item, lang, targets, carry_awaiting_scan_mark)
+    # One lookup for the whole panel rather than one per row: which of these files this service
+    # wrote is the one thing a name can no longer answer (ADR 0007). A page listing many titles
+    # passes in the answer it already asked for once, for all of them.
+    if written is None:
+        written = translations.of(DB_FILE, paths)
+    return ([_sidecar_entry(item.path, path, awaiting_scan=path == awaiting, written=path in written)
+             for path in sorted(paths)]
+            + [_embedded_track_entry(track) for track in item.embedded_tracks])
+
+
+def _entry_paths(item, lang, targets, carry_awaiting_scan_mark: bool) -> tuple[set, str | None]:
+    """The sidecar paths `_subtitle_entries` lists for this item, and the one of them that carries
+    the awaiting scan mark (None when none does)."""
     awaiting = _awaiting_scan_sidecar(item, lang, targets) if carry_awaiting_scan_mark else None
     paths = set(item.subtitle_paths)
     if awaiting:
         paths.add(awaiting)
-    # One lookup for the whole panel rather than one per row: which of these files this service
-    # wrote is the one thing a name can no longer answer (ADR 0007).
-    written = translations.of(DB_FILE, paths)
-    return ([_sidecar_entry(item.path, path, awaiting_scan=path == awaiting, written=path in written)
-             for path in sorted(paths)]
-            + [_embedded_track_entry(track) for track in item.embedded_tracks])
+    return paths, awaiting
 
 
 def _show_rollup(episode_marks) -> dict:
@@ -3450,6 +3481,10 @@ def remove_benchmark_run(run_id: int):
 async def library_endpoint(server_name: str, lang: LangCode = DEFAULT_TARGET_LANG, refresh: bool = False):
     titles, episodes_by_show = await _library(server_name, refresh)   # _library answers 404 for an unknown server
     targets = jobs.badge_targets(DB_FILE)   # per request, after the cache, so a job that finished since still answers
+    # Which listed files this service wrote, asked once for every movie on the page. Asked per
+    # movie it was one database connection per card, on the event loop, on every reload.
+    written = translations.of(DB_FILE, {path for title in titles if title.kind == "movie"
+                                        for path in _entry_paths(title, lang, targets, True)[0]})
     result = []
     for title in titles:
         entry = {"id": title.id, "kind": title.kind, "name": title.name, "year": title.year,
@@ -3461,7 +3496,8 @@ async def library_endpoint(server_name: str, lang: LangCode = DEFAULT_TARGET_LAN
             # A movie's panel carries the awaiting scan mark (#83). A show card lists no entries of
             # its own - its panel lists its episodes, and each episode row answers its badge from the
             # same job queue record the mark reads.
-            entry["subtitles"] = _subtitle_entries(title, lang, targets, carry_awaiting_scan_mark=True)
+            entry["subtitles"] = _subtitle_entries(title, lang, targets, carry_awaiting_scan_mark=True,
+                                                   written=written)
             if marks.status == "unmapped":
                 entry["server_path"] = marks.server_path
         else:
@@ -3473,7 +3509,9 @@ async def library_endpoint(server_name: str, lang: LangCode = DEFAULT_TARGET_LAN
             entry.update(_show_rollup(episode_marks))
             entry["convertible"] = _convertible_rollup(episode_marks, lang)
         result.append(entry)
-    return {"server": server_name, "lang": lang, "titles": result}
+    # Already plain JSON types, so it goes out as it is: FastAPI's own encoder walks every value of
+    # a large library one by one, and that walk was half the time this page took.
+    return JSONResponse({"server": server_name, "lang": lang, "titles": result})
 
 
 @app.get("/library/{server_name}/shows/{show_id}")

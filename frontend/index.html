@@ -18,6 +18,14 @@
         <button class="chip" data-kind="movie">Movies</button>
         <button class="chip" data-kind="show">Shows</button>
     </div>
+    <!-- Narrows the grid to one badge, so the titles still to translate can be found and selected
+         in one go instead of read off a wall of posters. Counts are filled in by renderGrid. -->
+    <div class="kind-filter" id="status-filter" role="group" aria-label="Status">
+        <button class="chip active" data-status="all">Any status</button>
+        <button class="chip" data-status="missing">Missing</button>
+        <button class="chip" data-status="running">Running</button>
+        <button class="chip" data-status="done">Done</button>
+    </div>
 </header>
 
 <section class="toolbar" aria-label="Job options">
@@ -67,6 +75,7 @@
     </label>
 
     <div class="run" id="run-row">
+        <button id="select-shown" class="link" title="Select every title the grid is showing that has a file to work on">Select all shown</button>
         <span id="selection-count" class="muted">Nothing selected</span>
         <button id="clear-selection" class="link hidden">Clear</button>
         <button id="run" class="primary" disabled>Translate</button>
