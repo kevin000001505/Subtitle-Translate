@@ -30,6 +30,7 @@ const SYNC_REFERENCE = { auto: 'the best reference', srt: 'the English subtitle'
 // one is minutes after the row appeared, so until then the row says only where it is going.
 const OPS = {
     translate: { label: 'Translate', meta: (j) => `${j.source_lang ? `${j.source_lang} → ${j.target_lang}` : `to ${j.target_lang}`} with ${j.model}` },
+    clean: { label: 'Clean up', meta: (j) => `keep only ${j.target_lang}` },
     sync: { label: 'Sync', meta: (j) => `${j.target_lang} against ${SYNC_REFERENCE[j.params.priority] || j.params.priority}` },
     benchmark: { label: 'Benchmark', meta: (j) => `to ${j.target_lang} with ${j.model}` },
 };
@@ -44,7 +45,7 @@ const ORIGINS = {
 
 // The ops a finished job can be queued again as. A benchmark job belongs to its run, which is
 // started again as a run, so its row offers no Rerun (the backend refuses one).
-const RERUNNABLE_OPS = ['translate', 'sync', 'convert'];
+const RERUNNABLE_OPS = ['translate', 'sync', 'convert', 'clean'];
 
 function ordinal(n) {
     const tens = n % 100;
@@ -96,6 +97,7 @@ const state = {
     server: null,
     lang: 'zh-TW',
     op: 'translate',
+    localModels: [],            // what llama-swap serves, for the language checker's own picker
     sourceLang: SOURCE_LANG,    // benchmark only: the language a pair is scored from
     kind: 'all',
     status: 'all',              // the status filter: all, or a key of STATUS_GROUPS
@@ -199,6 +201,7 @@ async function loadModels() {
     } catch (e) {
         body = { local: [], local_error: e.message, gemini: null };
     }
+    state.localModels = body.local;
     select.innerHTML = '';
     if (body.local.length) {
         const group = el('optgroup', { label: 'Local (llama-swap)' });
@@ -265,6 +268,55 @@ async function loadSettings() {
     };
 }
 
+// The language checker a clean job asks about a subtitle its own rules cannot place.
+async function openSettings() {
+    let settings;
+    try {
+        settings = await api('/settings');
+    } catch (e) {
+        toast(`Could not read the settings: ${e.message}`);
+        return;
+    }
+    $('checker').value = settings.language_checker;
+    // TranslateGemma only translates, so it is not offered. The saved model always is, even while
+    // llama-swap is not answering or no longer lists it.
+    const ids = state.localModels.map(m => m.id).filter(id => !(/translate/i.test(id) && /gemma/i.test(id)));
+    if (!ids.includes(settings.language_check_model)) ids.unshift(settings.language_check_model);
+    const select = $('check-model');
+    select.innerHTML = '';
+    for (const id of ids) select.append(el('option', { value: id, textContent: id }));
+    select.value = settings.language_check_model;
+    $('jev-key').value = '';
+    $('jev-key').placeholder = settings.typesafe_api_key_set ? 'Saved. Type a new key to replace it' : 'Paste your key';
+    showCheckerFields();
+    $('settings-dialog').showModal();
+}
+
+function showCheckerFields() {
+    const jev = $('checker').value === 'jev';
+    $('jev-field').classList.toggle('hidden', !jev);
+    $('check-model-field').classList.toggle('hidden', jev);
+}
+
+async function saveSettings() {
+    const body = { language_checker: $('checker').value };
+    if (body.language_checker === 'jev') {
+        // An empty box means the saved key stays: the page is never told what it is.
+        const key = $('jev-key').value.trim();
+        if (key) body.typesafe_api_key = key;
+    } else {
+        body.language_check_model = $('check-model').value;
+    }
+    try {
+        await api('/settings', { method: 'PUT', body: JSON.stringify(body) });
+        $('jev-key').value = '';
+        $('settings-dialog').close();
+        toast('Settings saved');
+    } catch (e) {
+        toast(`Could not save: ${e.message}`);
+    }
+}
+
 function renderBenchmarkModels(body, fallbackKey) {
     // The Benchmark tab compares several models in one run, so it gets a multi-select
     // picker while Translate keeps its single select.
@@ -314,6 +366,14 @@ function setOp(op) {
         }
     }
     const benchmarking = op === 'benchmark';
+    // A clean job translates a title that has no Traditional Chinese yet, so it needs the model too,
+    // and it only ever keeps the one language, so it offers no other.
+    $('model-field').classList.toggle('hidden', op !== 'translate' && op !== 'clean');
+    $('lang-field').classList.toggle('hidden', op === 'clean');
+    if (op === 'clean' && state.lang !== state.config.default_lang) {
+        state.lang = $('lang').value = state.config.default_lang;
+        if (!leavingBenchmark) loadLibrary();
+    }
     // Only translating and benchmarking send requests to a model.
     $('parallel-field').classList.toggle('hidden', op === 'sync');
     $('run-row').classList.toggle('hidden', benchmarking);
@@ -1070,7 +1130,7 @@ function updateRunButton() {
     const run = $('run');
     run.textContent = n ? `${OPS[state.op].label} ${n} selected` : OPS[state.op].label;
     const translatingToSource = state.op === 'translate' && state.lang === SOURCE_LANG;
-    run.disabled = !n || translatingToSource || (state.op === 'translate' && !$('model').value);
+    run.disabled = !n || translatingToSource || ((state.op === 'translate' || state.op === 'clean') && !$('model').value);
     run.title = translatingToSource ? 'English is the source language: pick another language to translate into' : '';
 }
 
@@ -1317,9 +1377,9 @@ function episodeItem(show, season, e) {
 async function runSelected() {
     const items = [...state.selection.values()].map(({ kind, id, show_id }) => ({ kind, id, show_id }));
     const body = { server: state.server, op: state.op, lang: state.lang, items };
-    if (state.op === 'translate') {
+    if (state.op === 'translate' || state.op === 'clean') {
         const [backend, model] = $('model').value.split(/\|(.*)/s);
-        Object.assign(body, { backend, model, overwrite: $('overwrite').checked });
+        Object.assign(body, { backend, model, overwrite: state.op === 'translate' && $('overwrite').checked });
     } else {
         body.priority = $('priority').value;
     }
@@ -1509,6 +1569,9 @@ async function init() {
     $('run').onclick = runSelected;
     $('clear-selection').onclick = clearSelection;
     $('reload').onclick = () => loadLibrary(true);
+    $('settings-open').onclick = openSettings;
+    $('settings-save').onclick = saveSettings;
+    $('checker').onchange = showCheckerFields;
     $('panel-apply').onclick = () => $('panel-dialog').close();
     $('check-references').onclick = checkReferences;
     $('run-benchmark').onclick = runBenchmark;

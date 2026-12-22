@@ -189,6 +189,34 @@ def output_subtitle_path(source_sub_path: str, lang: str = DEFAULT_TARGET_LANG) 
     return f"{head if head and sidecar_langs(last) else stem}{subtitle_suffix(lang)}"
 
 
+# What a clean job (GLOSSARY) can open and read as text, and the picture formats it can only name.
+TEXT_SUBTITLE_SUFFIXES = (".srt", ".ass", ".ssa", ".vtt")
+IMAGE_SUBTITLE_SUFFIXES = (".sup", ".sub")
+
+# What a name says when its subtitle covers only part of the dialogue, so it cannot stand in for
+# a full one.
+PARTIAL_NAMINGS = frozenset(("forced", "signs", "songs"))
+
+
+def subtitles_beside(video_path: str, names) -> list[str]:
+    """Every subtitle file among `names` - the listing of the video's own folder - that belongs to
+    this video, in any language or format, as full paths.
+
+    A name belongs to the video with the longest matching stem: beside `Movie.mkv` and
+    `Movie.Extended.mkv`, `Movie.Extended.ru.srt` starts with both names and is the second one's.
+    A clean job removes files, so it must never claim another video's."""
+    folder, video = os.path.split(video_path)
+    stem = os.path.splitext(video)[0]
+    names = list(names)
+    longer = tuple(f"{other}." for other, ext in map(os.path.splitext, names)
+                   if other.startswith(f"{stem}.")
+                   and ext.lower() in (*VIDEO_SUFFIXES, ".avi", ".m4v", ".ts", ".webm", ".mov", ".wmv"))
+    return [os.path.join(folder, name) for name in sorted(names)
+            if name.startswith(f"{stem}.")
+            and name.lower().endswith(TEXT_SUBTITLE_SUFFIXES + IMAGE_SUBTITLE_SUFFIXES)
+            and not (longer and name.startswith(longer))]
+
+
 def sidecar_spelling(video_path: str, sidecar_path: str) -> str | None:
     """`Arrival.cht.srt` next to `Arrival.mkv` -> `cht`: whatever this file's name
     puts between the video's name and `.srt`, exactly as the file spells it.
