@@ -14,6 +14,7 @@ import asyncio
 import functools
 import re
 import json
+import shutil
 import bisect
 import collections
 import uuid
@@ -26,20 +27,22 @@ import requests
 from pydantic import model_validator
 import jobs
 import benchmark
+import subtitle_language
 import translations
 from media_servers import MediaServerError, configured_servers
 from subtitle_fetch import OpenSubtitlesClient, OpenSubtitlesError
 from translate_gemma import (DEFAULT_PARALLEL_REQUESTS, TEMPERATURE, TRANSLATE_GEMMA_MODEL,
                              TranslateGemmaClient, list_models,
                              models_url as llama_swap_models_url, uses_translategemma_prompt)
-from subtitle_files import (DEFAULT_TARGET_LANG, LANGUAGES, SOURCE_LANG, SOURCE_LANGS,
+from subtitle_files import (DEFAULT_TARGET_LANG, LANGUAGES, PARTIAL_NAMINGS, SOURCE_LANG, SOURCE_LANGS,
                             canonical_lang, convert_source, done_subtitle_paths,
                             existing_translation_paths, is_source_subtitle, is_video_file,
                             language_name, naming_status, output_subtitle_path,
                             partial_subtitle_path, preferred_source_subtitles, sidecar_langs,
                             sidecar_named, sidecar_reading, sidecar_subtitle_path, source_langs,
                             stream_lang_spellings, strip_source_suffix, subtitle_source_lang,
-                            subtitle_suffix, VIDEO_SUFFIXES)
+                            subtitle_suffix, subtitles_beside, TEXT_SUBTITLE_SUFFIXES,
+                            VIDEO_SUFFIXES)
 
 try:
     from google import genai
@@ -437,29 +440,60 @@ PARALLEL_REQUESTS_KEY = "local_parallel_requests"
 MAX_PARALLEL_REQUESTS = 64
 
 
+def _saved_setting(key: str) -> str | None:
+    conn = sqlite3.connect(DB_FILE, timeout=10)
+    try:
+        row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    finally:
+        conn.close()
+    return row[0] if row else None
+
+
+def _save_setting(key: str, value: str) -> None:
+    conn = sqlite3.connect(DB_FILE, timeout=10)
+    try:
+        conn.execute("INSERT INTO settings (key, value) VALUES (?, ?)"
+                     " ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+# Who a clean job (GLOSSARY) asks about a subtitle its own rules cannot place: a chat model on
+# llama-swap, or Jev, TypeSafe's decision model, which needs an API key and is sent a sample of
+# the subtitle's lines over the internet.
+CHECKER_KEY = "language_checker"
+CHECK_MODEL_KEY = "language_check_model"
+TYPESAFE_API_KEY_KEY = "typesafe_api_key"
+TYPESAFE_API_KEY = os.getenv("TYPESAFE_API_KEY", "")
+
+
+def typesafe_api_key() -> str:
+    """The key saved from the page, else the one in .env."""
+    return _saved_setting(TYPESAFE_API_KEY_KEY) or TYPESAFE_API_KEY
+
+
+def language_checker() -> str:
+    """The checker in use. Jev without a key is no checker, so that falls back to the local model."""
+    return "jev" if _saved_setting(CHECKER_KEY) == "jev" and typesafe_api_key() else "local"
+
+
+def language_check_model() -> str:
+    return _saved_setting(CHECK_MODEL_KEY) or REVIEW_MODEL
+
+
 def saved_parallel_requests() -> int:
     """The number of requests the page last chose to send the local model at once,
     else LOCAL_PARALLEL_REQUESTS (4 when unset)."""
-    conn = sqlite3.connect(DB_FILE, timeout=10)
+    saved = _saved_setting(PARALLEL_REQUESTS_KEY)
     try:
-        row = conn.execute("SELECT value FROM settings WHERE key = ?", (PARALLEL_REQUESTS_KEY,)).fetchone()
-    finally:
-        conn.close()
-    try:
-        return min(max(int(row[0]), 1), MAX_PARALLEL_REQUESTS) if row else DEFAULT_PARALLEL_REQUESTS
+        return min(max(int(saved), 1), MAX_PARALLEL_REQUESTS) if saved else DEFAULT_PARALLEL_REQUESTS
     except ValueError:
         return DEFAULT_PARALLEL_REQUESTS
 
 
 def save_parallel_requests(value: int) -> None:
-    conn = sqlite3.connect(DB_FILE, timeout=10)
-    try:
-        conn.execute("INSERT INTO settings (key, value) VALUES (?, ?)"
-                     " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                     (PARALLEL_REQUESTS_KEY, str(value)))
-        conn.commit()
-    finally:
-        conn.close()
+    _save_setting(PARALLEL_REQUESTS_KEY, str(value))
 
 
 def log_api_call():
@@ -2834,8 +2868,173 @@ async def run_convert_job(job, report) -> tuple[str, str]:
                     f"with OpenCC {mode}, read as {encoding}")
 
 
+# The least of the longest sidecar's cues a Traditional one has to hold to count as the title's
+# full subtitle. Low, because an .srt made from typeset anime can hold several times the dialogue.
+FULL_SUBTITLE_MIN_CUE_FRACTION = 0.25
+
+
+@dataclass(frozen=True)
+class CheckedSubtitle:
+    """One subtitle file a clean job looked at: what it is (subtitle_language.KIND_LABELS), or
+    None with the reason nobody could say."""
+    path: str
+    kind: str | None
+    cues: int = 0
+    reason: str = ""
+
+    @property
+    def name(self) -> str:
+        return os.path.basename(self.path)
+
+
+async def _ask_checker(sample: str) -> tuple[str | None, str]:
+    """What the chosen language checker says these lines are: (kind, ""), or (None, why not)."""
+    if language_checker() == "jev":
+        try:
+            kind = await in_lookup_pool(subtitle_language.ask_jev, sample, typesafe_api_key())
+        except subtitle_language.CheckerError as e:
+            return None, str(e)
+        return kind, "" if kind else "Jev was not sure"
+    model = language_check_model()
+    reply = await translate_gemma_client.send_prompt(subtitle_language.checker_prompt(sample), model)
+    if reply is None:
+        return None, f"{model} did not answer"
+    kind = subtitle_language.parse_checker_reply(reply)
+    return kind, "" if kind else f"{model} was not sure"
+
+
+async def _check_subtitle(video: str, path: str) -> CheckedSubtitle:
+    """What this file is really written in: its text by rule, then by the language checker."""
+    if not path.lower().endswith(TEXT_SUBTITLE_SUFFIXES):
+        return CheckedSubtitle(path, None, reason="a picture format, which cannot be read")
+    lines = await in_media_pool(subtitle_language.subtitle_lines, path)
+    if lines is None:
+        return CheckedSubtitle(path, None, reason="not readable as a subtitle")
+    kind = subtitle_language.check_by_rules("\n".join(lines), _naming_of(video, path))
+    reason = ""
+    if kind is None:
+        kind, reason = await _ask_checker(subtitle_language.sample_lines(lines))
+    return CheckedSubtitle(path, kind, len(lines), reason)
+
+
+def _naming_of(video: str, path: str) -> str:
+    """What this file's name puts between the video's name and its extension: `forced.zh-TW`."""
+    return os.path.splitext(path)[0][len(os.path.splitext(video)[0]) + 1:]
+
+
+def _set_aside(path: str, keep_original: bool = False) -> None:
+    """Move a subtitle out of the media folder into `removed_subtitles` beside the database, under
+    the same folders it had, so a file removed by mistake can be copied back.
+
+    Nothing is ever overwritten there. keep_original copies instead, for a file the next job
+    replaces in place."""
+    root = os.path.join(os.path.dirname(DB_FILE), "removed_subtitles")
+    base = target = os.path.join(root, path.lstrip("/"))
+    copies = 1
+    while os.path.exists(target):
+        copies += 1
+        target = f"{base}.{copies}"
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    # copyfile, not copy2: the media folder may be a network mount whose owners and modes mean
+    # nothing here. The original goes only once the copy is complete.
+    shutil.copyfile(path, target)
+    if not keep_original:
+        os.remove(path)
+
+
+def _described(checked: list[CheckedSubtitle]) -> str:
+    return ", ".join(f"{c.name} ({subtitle_language.KIND_LABELS.get(c.kind) or c.reason})"
+                     for c in checked)
+
+
+async def _embedded_track_note(job) -> str:
+    """Says that tracks inside the video stay, because the player still lists them and an
+    operator would otherwise take them for files this job missed."""
+    try:
+        titles, episodes = await _library(job["server"] or "")
+    except HTTPException:
+        return ""
+    for item in [*titles, *(e for listed in episodes.values() for e in listed)]:
+        if item.id == job["item_id"] and item.embedded_tracks:
+            count = len(item.embedded_tracks)
+            return (f"; {count} subtitle track{'' if count == 1 else 's'} inside the video "
+                    f"{'is' if count == 1 else 'are'} not touched")
+    return ""
+
+
+async def run_clean_job(job, report) -> tuple[str, str]:
+    """Leave this title only its Traditional Chinese (Mandarin) subtitle files.
+
+    Every subtitle file beside the video is checked by what it says and not by its name. One rule
+    comes before all others: nothing is removed until the title has a full Traditional subtitle
+    on disk. A title without one gets a translate job first and a second clean job behind it, so
+    the English a translation reads is still there when it runs; if that translation fails the
+    second job finds no Traditional subtitle, removes nothing and queues nothing more.
+
+    A file nobody could place is kept and named, never removed on a guess."""
+    video = job["video_path"]
+    if not await in_media_pool(os.path.exists, video):
+        return "failed", "Video file not found"
+    names = await in_media_pool(os.listdir, os.path.dirname(video) or ".")
+    paths = subtitles_beside(video, names)
+    if not paths:
+        return "skipped", f"No subtitle file beside the video{await _embedded_track_note(job)}"
+    checked = []
+    for n, path in enumerate(paths):
+        checked.append(await _check_subtitle(video, path))
+        report((n + 1) / len(paths))
+
+    traditional = [c for c in checked if c.kind == subtitle_language.TRADITIONAL]
+    unsure = [c for c in checked if c.kind is None]
+    unwanted = [c for c in checked if c not in traditional and c not in unsure]
+    longest = max((c.cues for c in checked if c.name.lower().endswith(".srt")), default=0)
+    full = [c for c in traditional
+            if c.cues >= longest * FULL_SUBTITLE_MIN_CUE_FRACTION
+            and not PARTIAL_NAMINGS & set(_naming_of(video, c.path).lower().split("."))]
+
+    if not full:
+        if unsure:
+            return "failed", f"Nothing removed: could not tell what {_described(unsure)} is"
+        if job["params"].get("after_translate"):
+            return "failed", "Nothing removed: the translation left no Traditional Chinese subtitle"
+        target = sidecar_subtitle_path(video, DEFAULT_TARGET_LANG)
+        in_the_way = next((c for c in checked if c.path == target), None)
+        if in_the_way in traditional:
+            return "failed", (f"Nothing removed: {in_the_way.name} holds only {in_the_way.cues} "
+                              f"lines, against {longest} in the longest subtitle here")
+        if in_the_way:
+            # Named zh-TW and written in something else: the translation replaces it, so keep a copy.
+            await in_media_pool(_set_aside, target, keep_original=True)
+        same_title = dict(video_path=video, target_lang=DEFAULT_TARGET_LANG, title=job["title"],
+                          server=job["server"], item_id=job["item_id"], backend=job["backend"],
+                          model=job["model"], origin=job["origin"])
+        jobs.add(DB_FILE, op="translate", overwrite=bool(in_the_way), **same_title)
+        jobs.add(DB_FILE, op="clean", params={"after_translate": True}, **same_title)
+        return "skipped", ("No full Traditional Chinese subtitle yet: queued a translation, and "
+                           "the clean-up again after it")
+
+    removed, stuck = [], []
+    for c in unwanted:
+        try:
+            await in_media_pool(_set_aside, c.path)
+        except OSError as e:
+            stuck.append(f"{c.name} ({e.strerror or e})")
+        else:
+            translations.forget(DB_FILE, c.path)
+            removed.append(c)
+    message = f"Removed {_described(removed)}" if removed else "Nothing to remove"
+    message += f"; kept {', '.join(c.name for c in traditional)}"
+    if unsure:
+        message += f"; not sure about, so left alone: {_described(unsure)}"
+    message += await _embedded_track_note(job)
+    if stuck:
+        return "failed", f"Could not remove {', '.join(stuck)}. {message}"
+    return ("done" if removed else "skipped"), message
+
+
 JOB_RUNNERS = {"translate": run_translate_job, "sync": run_sync_job,
-               "benchmark": run_benchmark_job, "convert": run_convert_job}
+               "benchmark": run_benchmark_job, "convert": run_convert_job,
+               "clean": run_clean_job}
 
 
 async def run_next_job() -> bool:
@@ -2865,7 +3064,8 @@ async def run_next_job() -> bool:
     # jobs. A sync job that skipped changed nothing, so it asks for none.
     # A benchmark run writes no file at all, so it asks for no rescan either: there
     # is nothing new beside the video and no badge that could answer differently.
-    wrote_a_file = job["op"] in ("translate", "sync", "convert")
+    # A clean job took files away, and the media server lists them until it looks again.
+    wrote_a_file = job["op"] in ("translate", "sync", "convert", "clean")
     needs_rescan = wrote_a_file and (status == "done" or
                                      (status == "skipped" and job["op"] in ("translate", "convert")))
     if needs_rescan and server and job["item_id"]:
@@ -3244,13 +3444,22 @@ def config_endpoint():
 
 
 class SettingsRequest(BaseModel):
+    """Only the settings a request names are changed."""
     # How many requests go to the local model at once, across every job and benchmark.
-    local_parallel_requests: int = Field(ge=1, le=MAX_PARALLEL_REQUESTS)
+    local_parallel_requests: int | None = Field(default=None, ge=1, le=MAX_PARALLEL_REQUESTS)
+    language_checker: Literal["local", "jev"] | None = None
+    language_check_model: str | None = Field(default=None, min_length=1)
+    # Empty forgets the saved key.
+    typesafe_api_key: str | None = Field(default=None, max_length=500, pattern=r"^[!-~]*$")
 
 
 def _settings() -> dict:
+    """The TypeSafe key itself is never answered, only whether there is one."""
     return {"local_parallel_requests": translate_gemma_client.parallel.limit,
-            "max_local_parallel_requests": MAX_PARALLEL_REQUESTS}
+            "max_local_parallel_requests": MAX_PARALLEL_REQUESTS,
+            "language_checker": language_checker(),
+            "language_check_model": language_check_model(),
+            "typesafe_api_key_set": bool(typesafe_api_key())}
 
 
 @app.get("/settings")
@@ -3262,9 +3471,22 @@ def settings_endpoint():
 async def update_settings(req: SettingsRequest):
     """Takes effect at once, for requests already queued too: lowering it lets no new
     request start until enough of those in flight have finished."""
-    save_parallel_requests(req.local_parallel_requests)
-    await translate_gemma_client.parallel.set_limit(req.local_parallel_requests)
-    logger.info(f"SETTINGS: local model gets at most {req.local_parallel_requests} requests at once")
+    if req.language_check_model and uses_translategemma_prompt(req.language_check_model):
+        raise HTTPException(400, "TranslateGemma only translates; pick a chat model to check languages")
+    new_key = req.typesafe_api_key
+    if req.language_checker == "jev" and not (TYPESAFE_API_KEY if new_key == "" else
+                                              new_key or typesafe_api_key()):
+        raise HTTPException(400, "Jev needs a TypeSafe API key")
+    if new_key is not None:
+        _save_setting(TYPESAFE_API_KEY_KEY, new_key)
+    if req.language_checker:
+        _save_setting(CHECKER_KEY, req.language_checker)
+    if req.language_check_model:
+        _save_setting(CHECK_MODEL_KEY, req.language_check_model)
+    if req.local_parallel_requests is not None:
+        save_parallel_requests(req.local_parallel_requests)
+        await translate_gemma_client.parallel.set_limit(req.local_parallel_requests)
+        logger.info(f"SETTINGS: local model gets at most {req.local_parallel_requests} requests at once")
     return _settings()
 
 
@@ -3559,7 +3781,7 @@ class JobItem(BaseModel):
 
 class JobRequest(BaseModel):
     server: str
-    op: Literal["translate", "sync", "convert"] = "translate"
+    op: Literal["translate", "sync", "convert", "clean"] = "translate"
     lang: LangCode = DEFAULT_TARGET_LANG
     backend: Literal["llama-swap", "gemini"] = "llama-swap"
     model: str = Field(default=TRANSLATE_GEMMA_MODEL, min_length=1)
@@ -3582,7 +3804,9 @@ async def create_jobs(req: JobRequest):
         raise HTTPException(400, "English is the source language; pick another target language")
     if req.op == "convert" and req.lang != DEFAULT_TARGET_LANG:
         raise HTTPException(400, f"Convert only writes {DEFAULT_TARGET_LANG}; pick it as the target language")
-    if req.op == "translate" and req.backend == "gemini" and client is None:
+    if req.op == "clean" and req.lang != DEFAULT_TARGET_LANG:
+        raise HTTPException(400, f"Clean up only keeps {DEFAULT_TARGET_LANG}; pick it as the target language")
+    if req.op in ("translate", "clean") and req.backend == "gemini" and client is None:
         raise HTTPException(400, "Gemini is not configured (GEMINI_API_KEY is empty)")
     server = _server(req.server)
     titles, episodes_by_show = await _library(req.server)
@@ -3612,7 +3836,9 @@ async def create_jobs(req: JobRequest):
         if not path:
             (unmapped if target and target.unmapped else unavailable).append(name)
             continue
-        translating = req.op == "translate"
+        # A clean job carries the model it would translate a title with that has no Traditional
+        # subtitle, and so waits out Gemini's daily limit behind that translation.
+        translating = req.op in ("translate", "clean")
         # Only the ops that write the sidecar a badge answers for have anything to overwrite,
         # and only they are asked whether they may: a sync job rewrites a subtitle in place and
         # a benchmark run writes no file at all.
@@ -3643,7 +3869,7 @@ def clear_finished_jobs():
 # The ops a rerun can repeat. A benchmark job is left out on purpose: its figures belong to the
 # **benchmark run** that owns it, and repeating one job of a finished run would write new figures
 # into a run whose results have already been read. A benchmark run is started again as a run.
-_RERUNNABLE_OPS = ("translate", "sync", "convert")
+_RERUNNABLE_OPS = ("translate", "sync", "convert", "clean")
 # The ops whose rerun must overwrite: they write the sidecar their own skip check looks for, so a
 # rerun that did not ask to overwrite would find the file the first run wrote and skip (ADR 0008).
 _SIDECAR_WRITING_OPS = ("translate", "convert")

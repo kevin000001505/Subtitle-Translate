@@ -12,3 +12,4 @@ services:
       - ./jobs.py:/app/jobs.py:ro
       - ./benchmark.py:/app/benchmark.py:ro
       - ./translations.py:/app/translations.py:ro
+      - ./subtitle_language.py:/app/subtitle_language.py:ro

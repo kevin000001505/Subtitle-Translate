@@ -13,6 +13,7 @@
     <nav class="server-tabs hidden" id="server-tabs" aria-label="Media server"></nav>
     <input type="search" id="search" class="search" placeholder="Search titles…" aria-label="Search titles">
     <button id="reload" class="icon-btn" title="Reload the library from the media server" aria-label="Reload library">↻</button>
+    <button id="settings-open" class="icon-btn" title="Settings" aria-label="Settings">⚙</button>
     <div class="kind-filter" id="kind-filter" role="group" aria-label="Show">
         <button class="chip active" data-kind="all">All</button>
         <button class="chip" data-kind="movie">Movies</button>
@@ -31,6 +32,7 @@
 <section class="toolbar" aria-label="Job options">
     <div class="op-tabs" id="op-tabs" role="tablist">
         <button class="op active" data-op="translate">Translate</button>
+        <button class="op" data-op="clean">Clean up</button>
         <button class="op" data-op="sync">Sync &amp; align</button>
         <button class="op" data-op="benchmark">Benchmark</button>
     </div>
@@ -40,12 +42,12 @@
         <select id="source-lang"></select>
     </label>
 
-    <label class="field">
+    <label class="field" id="lang-field">
         <span>Language</span>
         <select id="lang"></select>
     </label>
 
-    <label class="field op-translate">
+    <label class="field" id="model-field">
         <span>Model</span>
         <select id="model"></select>
     </label>
@@ -83,6 +85,11 @@
 </section>
 
 <p id="model-note" class="note hidden"></p>
+<p class="hint op-clean hidden">
+    Keeps only Traditional Chinese (Mandarin) subtitle files and removes the rest: Simplified, Hong Kong,
+    English, Russian and so on. A title with no Traditional Chinese yet is translated first with the model
+    above. Removed files are kept in <code>queue_data/removed_subtitles</code>.
+</p>
 
 <main>
     <div id="library-state" class="state">Loading library…</div>
@@ -151,6 +158,40 @@
     <div id="run-rows" class="run-rows"></div>
     <div class="sheet-foot">
         <button id="run-done" class="primary">Done</button>
+    </div>
+</dialog>
+
+<dialog id="settings-dialog" class="sheet" aria-labelledby="settings-title">
+    <form method="dialog" class="sheet-head">
+        <div>
+            <h2 id="settings-title">Settings</h2>
+            <p class="muted">Clean up reads each subtitle itself. When it cannot tell what one is written in, it asks this checker.</p>
+        </div>
+        <button class="close" aria-label="Close">✕</button>
+    </form>
+    <div class="settings-body">
+        <label class="field">
+            <span>Language checker</span>
+            <select id="checker">
+                <option value="local">Self-hosted model</option>
+                <option value="jev">Jev (TypeSafe)</option>
+            </select>
+        </label>
+        <label class="field" id="check-model-field">
+            <span>Model that checks</span>
+            <select id="check-model"></select>
+        </label>
+        <div id="jev-field" class="hidden">
+            <label class="field">
+                <span>TypeSafe API key</span>
+                <input type="password" id="jev-key" autocomplete="off" spellcheck="false">
+            </label>
+            <p class="muted settings-note">Jev is a cloud service: it is sent up to 40 lines of each subtitle it
+                checks. Get a key at <a href="https://console.typesafe.ai/keys" target="_blank" rel="noopener">console.typesafe.ai/keys</a>.</p>
+        </div>
+    </div>
+    <div class="sheet-foot">
+        <button id="settings-save" class="primary">Save</button>
     </div>
 </dialog>
 
