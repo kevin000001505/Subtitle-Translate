@@ -34,7 +34,7 @@ from subtitle_fetch import OpenSubtitlesClient, OpenSubtitlesError
 from translate_gemma import (DEFAULT_PARALLEL_REQUESTS, TEMPERATURE, TRANSLATE_GEMMA_MODEL,
                              TranslateGemmaClient, list_models,
                              models_url as llama_swap_models_url, uses_translategemma_prompt)
-from subtitle_files import (DEFAULT_TARGET_LANG, LANGUAGES, PARTIAL_NAMINGS, SOURCE_LANG, SOURCE_LANGS,
+from subtitle_files import (DEFAULT_TARGET_LANG, LANGUAGES, PARTIAL_NAMINGS, SIMPLIFIED_LANG, SOURCE_LANG, SOURCE_LANGS,
                             canonical_lang, convert_source, done_subtitle_paths,
                             existing_translation_paths, is_source_subtitle, is_video_file,
                             language_name, naming_status, output_subtitle_path,
@@ -624,9 +624,17 @@ def karaoke_tokens(subs) -> set:
             if seen >= KARAOKE_MIN_REPEATS and _is_bare_short(text)}
 
 
-def translatable_cues(subs) -> list:
+def translatable_cues(subs, source_lang: str = SOURCE_LANG) -> list:
     """The `(index, cue)` pairs of this file a model should be asked about: the cues
-    `is_translatable` keeps, less every one that reads as typeset karaoke."""
+    `is_translatable` keeps, less every one that reads as typeset karaoke.
+
+    Those tests read Latin letters. In Chinese a one-character line ("好") is a whole line of
+    speech, and a short one with no punctuation is how most lines are written, so a Chinese source
+    keeps every cue that holds a Chinese character and puts only the rest to them."""
+    if source_lang == SIMPLIFIED_LANG:
+        latin = {i for i, _ in translatable_cues(subs)}
+        return [(i, sub) for i, sub in enumerate(subs)
+                if i in latin or _cjk_characters(sub.plaintext)]
     # `plaintext` is a regex pass over the cue's text, so each cue's is read once here rather than
     # once per test: on a typeset episode of several thousand cues that was most of the cost.
     plain = [sub.plaintext.strip() for sub in subs]
@@ -661,7 +669,7 @@ def stayed_a_typeset_syllable(text: str) -> bool:
             and not any(ord(ch) > 0x2fff for ch in core))
 
 
-def get_smart_chunks(subs):
+def get_smart_chunks(subs, source_lang: str = SOURCE_LANG):
     """Split the cues into paragraphs: runs of cues with no pause longer than
     GAP_THRESHOLD_MS. Each paragraph is one chunk, so a conversation is
     translated whole. Only a paragraph over MAX_CHUNK_CHARS is cut, at its
@@ -675,7 +683,7 @@ def get_smart_chunks(subs):
     groups the paragraphs on the dialogue's own pauses, where before a stream of letters under a
     sign bridged the gap between two conversations and merged them into one."""
     paragraphs = []
-    for i, sub in translatable_cues(subs):
+    for i, sub in translatable_cues(subs, source_lang):
         if paragraphs and sub.start - paragraphs[-1][-1][1].end <= GAP_THRESHOLD_MS:
             paragraphs[-1].append((i, sub))
         else:
@@ -945,6 +953,17 @@ def _fullest_dialogue(pool: list[dict]) -> dict:
     return max(candidates, key=_stream_cue_count)
 
 
+_SIMPLIFIED_TITLE_RE = re.compile(r"simplified|\bchs\b|\bhans\b|\u7b80|\u7c21\u9ad4", re.IGNORECASE)
+
+
+def _titled_simplified(stream: dict) -> bool:
+    """Whether a track tagged only "Chinese" - `chi`, which is what most muxers write - says in its
+    Title that it is the Simplified one."""
+    tags = stream.get("tags", {})
+    return (len(sidecar_langs(tags.get("language"))) == 2
+            and bool(_SIMPLIFIED_TITLE_RE.search(tags.get("title", ""))))
+
+
 def pick_subtitle_stream(streams: list[dict],
                          langs: tuple[str, ...] = SOURCE_LANGS) -> SourceTrack | None:
     """The track a translate job extracts its source subtitle (GLOSSARY) from, or None when the
@@ -965,7 +984,8 @@ def pick_subtitle_stream(streams: list[dict],
     for lang in langs:
         spellings = stream_lang_spellings(lang)
         pool = [s for s in streams
-                if s.get("tags", {}).get("language", "").lower() in spellings]
+                if s.get("tags", {}).get("language", "").lower() in spellings
+                or lang == SIMPLIFIED_LANG and _titled_simplified(s)]
         if pool:
             return SourceTrack(_fullest_dialogue(pool), lang, True)
     if not streams or not langs:
@@ -1314,6 +1334,29 @@ async def download_english_sub_from_opensubtitles(video_path: str,
 # ================= SOURCE SUBTITLE LOOKUP =================
 
 
+def _simplified_sidecar(video_path: str) -> str | None:
+    """The full Simplified Chinese `.srt` beside this video, or None.
+
+    Its text decides, because `.zh.srt` and `.chi.srt` do not say which Chinese they are and a
+    `.zh-TW.srt` can be mislabelled. The name only speaks for a file its text cannot place, and
+    only when it says Simplified. Among several, the one named for it comes first."""
+    try:
+        paths = subtitles_beside(video_path, os.listdir(os.path.dirname(video_path) or "."))
+    except OSError:
+        return None
+    found = []
+    for path in paths:
+        naming = _naming_of(video_path, path)
+        if not path.lower().endswith(".srt") or PARTIAL_NAMINGS & set(naming.lower().split(".")):
+            continue
+        named = subtitle_source_lang(path, (SIMPLIFIED_LANG,)) is not None
+        lines = subtitle_language.subtitle_lines(path)
+        kind = subtitle_language.check_by_rules("\n".join(lines), naming) if lines else None
+        if kind == subtitle_language.SIMPLIFIED or (kind is None and lines and named):
+            found.append((not named, path))
+    return min(found)[1] if found else None
+
+
 async def find_source_subtitle(video_path: str,
                                on_phase: Callable[[str], None] | None = None,
                                langs: tuple[str, ...] = SOURCE_LANGS) -> SourceSubtitle | None:
@@ -1335,6 +1378,12 @@ async def find_source_subtitle(video_path: str,
     no source anywhere. `on_phase(message)` (optional) is how a running job reports the step it is
     in while this looks; a step that never ran says nothing."""
     for lang in langs:
+        if lang == SIMPLIFIED_LANG:
+            sidecar = await in_media_pool(_simplified_sidecar, video_path)
+            if sidecar:
+                label = f"existing .{_naming_of(video_path, sidecar)}.srt".replace("..", ".")
+                return SourceSubtitle(sidecar, label, lang)
+            continue
         sidecar = sidecar_subtitle_path(video_path, lang)
         if await in_media_pool(os.path.exists, sidecar):
             return SourceSubtitle(sidecar, source_from_sidecar(lang), lang)
@@ -1817,13 +1866,17 @@ async def translate_single_subtitle(en_sub_path: str, translator: Translator | N
     logger.info(f"START: Processing {en_sub_path}")
 
     try:
-        subs = await in_media_pool(pysubs2.load, en_sub_path)
+        if source_lang == SIMPLIFIED_LANG:
+            # Often GB18030 rather than utf-8, which is the convert job's problem already solved.
+            subs, _ = await in_media_pool(_load_subtitle, en_sub_path, "simplified")
+        else:
+            subs = await in_media_pool(pysubs2.load, en_sub_path)
     except Exception as e:
         logger.error(f"Failed to load subtitle {en_sub_path}: {e}")
         outcome.reason = f"Could not read the source subtitle {os.path.basename(en_sub_path)}"
         return outcome
 
-    chunks = request_chunks(get_smart_chunks(subs), translator.backend, translator.model)
+    chunks = request_chunks(get_smart_chunks(subs, source_lang), translator.backend, translator.model)
     total_chunks = len(chunks)
     sent_cue_ids = {idx for batch in chunks for idx, _ in batch}
     sent = sum(len(batch) for batch in chunks)
@@ -1855,7 +1908,7 @@ async def translate_single_subtitle(en_sub_path: str, translator: Translator | N
 
     tasks = []
     progress_counter = {'completed': 0, 'report': progress}
-    cues = translatable_cues(subs)   # worked out once for every chunk's context, not once per chunk
+    cues = translatable_cues(subs, source_lang)   # worked out once for every chunk's context, not once per chunk
 
     for i, batch in enumerate(chunks):
         task = process_single_chunk(i, batch, full_text_preview, total_chunks, progress_counter, translator, target_lang,
@@ -1930,6 +1983,16 @@ async def translate_single_subtitle(en_sub_path: str, translator: Translator | N
     for n, (batch, raw_text) in enumerate(zip(chunks, results)):
         parsed = parsed_by_chunk[n]
         source = {idx: sub.text.strip() for idx, sub in batch}
+        if source_lang == SIMPLIFIED_LANG:
+            # A line whose characters both scripts share is right when it comes back unchanged, so
+            # only the lines that had to change say whether the model echoed the file.
+            source = {idx: text for idx, text in source.items()
+                      if subtitle_language.has_simplified(text)}
+            # And a Simplified character the model let through is finished off by OpenCC.
+            parsed = {idx: (opencc.OpenCC(OPENCC_SIMPLIFIED_MODE).convert(text)
+                            if text.strip() != source.get(idx)
+                            and subtitle_language.has_simplified(text) else text)
+                      for idx, text in parsed.items()}
         usable.append(dict(parsed))
         visible += len(source)
         unchanged += sum(parsed.get(i, "").strip() == text for i, text in source.items())
@@ -1952,7 +2015,7 @@ async def translate_single_subtitle(en_sub_path: str, translator: Translator | N
                                       (unchanged >= ECHO_MIN_CUES and unchanged * 2 > visible))
     if require_all and (outcome.failed_chunks or outcome.echoed):
         problem = (f"{outcome.failed_chunks} of {total_chunks} chunks had no usable translation"
-                   if outcome.failed_chunks else "the model returned most of the English unchanged")
+                   if outcome.failed_chunks else f"the model returned most of the {language_name(source_lang)} unchanged")
         logger.error(f"FAILED: {en_sub_path}: {problem}; nothing saved")
         return outcome
 

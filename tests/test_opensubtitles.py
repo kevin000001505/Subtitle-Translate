@@ -288,7 +288,7 @@ def test_a_video_with_no_source_subtitle_anywhere_fails(library, make_mkv, opens
     run_all()
 
     assert job_view(library) == ("failed",
-                                 "No source subtitle (no .en.srt or .ja.srt and none in the video)")
+                                 "No source subtitle (no .en.srt or .ja.srt or .zh-CN.srt and none in the video)")
     assert folder_view(library.movie) == ["Arrival.mkv"]
 
 

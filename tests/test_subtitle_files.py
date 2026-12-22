@@ -70,7 +70,7 @@ def test_a_partial_is_not_a_source_subtitle(path):
 def test_english_comes_before_japanese_in_the_source_languages():
     """The order is the preference: an English subtitle is what most titles have and what the
     models were measured on, and Japanese is what an anime title has instead."""
-    assert SOURCE_LANGS == ("en", "ja")
+    assert SOURCE_LANGS == ("en", "ja", "zh-CN")
 
 
 @pytest.mark.parametrize("path, lang", [
@@ -102,7 +102,7 @@ def test_stripping_a_name_that_is_no_source_subtitle_is_refused():
 
 
 @pytest.mark.parametrize("target, langs", [
-    ("zh-TW", ("en", "ja")),
+    ("zh-TW", ("en", "ja", "zh-CN")),
     ("ja", ("en",)),            # a subtitle is no source for a translation into its own language
     ("JA", ("en",)),            # however the request spelled the code
     ("en", ("ja",)),

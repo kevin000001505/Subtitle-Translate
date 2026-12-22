@@ -75,6 +75,11 @@ def _is_simplified_only(ch: str) -> bool:
     return known
 
 
+def has_simplified(text: str) -> bool:
+    """Whether this text holds any character that exists only in Simplified Chinese."""
+    return any(_script(ch) == "han" and _is_simplified_only(ch) for ch in text)
+
+
 def _script(ch: str) -> str | None:
     code = ord(ch)
     if 0x4e00 <= code <= 0x9fff or 0x3400 <= code <= 0x4dbf or 0x20000 <= code <= 0x2fa1f:
