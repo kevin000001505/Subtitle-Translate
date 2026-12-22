@@ -116,7 +116,7 @@ def test_a_video_with_no_subtitle_track_fails_and_leaves_no_source_subtitle(libr
     run_all()
 
     assert job_view(library) == ("failed",
-                                 "No source subtitle (no .en.srt or .ja.srt and none in the video)")
+                                 "No source subtitle (no .en.srt or .ja.srt or .zh-CN.srt and none in the video)")
     assert folder_view(library.movie) == ["Arrival.mkv"]
 
 

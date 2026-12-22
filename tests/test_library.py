@@ -900,7 +900,7 @@ def over_the_limit(monkeypatch):
     would send these one-cue paragraphs as a single chunk, well under the limit."""
     monkeypatch.setattr(main, "get_calls_last_24h", lambda: main.DAILY_LIMIT - 101)
     monkeypatch.setattr(main, "CHUNK_TARGET_CHARS", 0)
-    monkeypatch.setattr(main, "get_smart_chunks", lambda subs: [[(i, s)] for i, s in enumerate(subs)] * 60)
+    monkeypatch.setattr(main, "get_smart_chunks", lambda subs, source_lang="en": [[(i, s)] for i, s in enumerate(subs)] * 60)
 
 
 def test_library_jobs_never_enter_the_legacy_queue(library, gemini, monkeypatch):

@@ -39,7 +39,7 @@ Prerequisite: Docker with the Compose plugin.
 The **Clean up** tab removes every subtitle file beside the selected titles that is not Traditional Chinese (Mandarin): Simplified, Hong Kong, English, Russian and so on.
 
 - Each file is judged by its text, not its name. When that is not clear, the backend asks the language checker chosen under **Settings** (⚙): a self-hosted chat model, or Jev from TypeSafe with your API key.
-- A title with no Traditional Chinese subtitle is translated first and cleaned afterwards. If the translation fails, nothing is removed.
+- A title with no Traditional Chinese subtitle is translated first and cleaned afterwards. The translation reads an English subtitle, else a Japanese one, else a Simplified Chinese one. If the translation fails, nothing is removed.
 - Removed files are moved to `queue_data/removed_subtitles/`, under the folders they came from. Copy one back to restore it; delete the folder when you no longer want them.
 - Tracks inside the video file are not changed.
 - If Bazarr still has the removed languages in its profile, it downloads them again.

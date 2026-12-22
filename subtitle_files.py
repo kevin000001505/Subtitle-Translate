@@ -13,7 +13,11 @@ DEFAULT_TARGET_LANG = "zh-TW"
 # Nothing here detects anime: a title is translated out of whichever of these languages
 # actually sits next to its video, which is the same rule for a live-action show that only
 # has a Japanese subtitle.
-SOURCE_LANGS = ("en", "ja")
+#
+# Simplified Chinese comes last and only counts for a translation into Traditional Chinese
+# (`source_langs`): it is there for the title that has nothing else beside its video.
+SIMPLIFIED_LANG = "zh-CN"
+SOURCE_LANGS = ("en", "ja", SIMPLIFIED_LANG)
 
 # The first source language, which is still what every caller that translates no particular
 # file means by "the source": the OpenSubtitles search (English only), a sync job's reference
@@ -62,7 +66,16 @@ def source_langs(target_lang: str | None = None) -> tuple[str, ...]:
     language: a job writing `ja` reads English only, and would otherwise find the `.ja.srt`
     beside the video and ask a model to translate Japanese into Japanese."""
     target = canonical_lang(target_lang or "").lower()
-    return tuple(lang for lang in SOURCE_LANGS if lang.lower() != target)
+    return tuple(lang for lang in SOURCE_LANGS if lang.lower() != target
+                 and (lang != SIMPLIFIED_LANG or target == DEFAULT_TARGET_LANG.lower()))
+
+
+def _source_suffixes(lang: str) -> tuple[str, ...]:
+    """The lower-case endings that name a source subtitle in `lang`. Simplified Chinese is written
+    `.zh-CN.srt`, `.zh-Hans.srt` or `.chs.srt` depending on the tool; `.zh.srt` and `.chi.srt` do
+    not say which Chinese they are, so no name rule reads them."""
+    spellings = stream_lang_spellings(lang) if lang == SIMPLIFIED_LANG else (lang,)
+    return tuple(subtitle_suffix(spelling).lower() for spelling in spellings)
 
 
 def subtitle_source_lang(path: str, langs: tuple[str, ...] = SOURCE_LANGS) -> str | None:
@@ -74,7 +87,7 @@ def subtitle_source_lang(path: str, langs: tuple[str, ...] = SOURCE_LANGS) -> st
     over a Japanese subtitle, which is the one thing a translation out of Japanese cannot say."""
     lowered = path.lower()
     for lang in langs:
-        if lowered.endswith(subtitle_suffix(lang).lower()):
+        if lowered.endswith(_source_suffixes(lang)):
             return lang
     return None
 
@@ -107,7 +120,8 @@ def strip_source_suffix(path: str, langs: tuple[str, ...] = SOURCE_LANGS) -> str
     lang = subtitle_source_lang(path, langs)
     if lang is None:
         raise ValueError(f"{path} is not a subtitle in {' or '.join(langs)}")
-    return path[:-len(subtitle_suffix(lang))]
+    return next(path[:-len(suffix)] for suffix in _source_suffixes(lang)
+                if path.lower().endswith(suffix))
 
 
 def preferred_source_subtitles(names, langs: tuple[str, ...] = SOURCE_LANGS) -> list[str]:
