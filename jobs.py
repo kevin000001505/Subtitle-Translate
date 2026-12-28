@@ -25,7 +25,8 @@ CANCELLED = "cancelled"
 # Where a job came from, which is the one thing a unified list cannot work out for itself.
 ORIGIN_LIBRARY = "library"      # the library page's own selection (POST /jobs)
 ORIGIN_API = "api"              # a translate request posted to /translate, Bazarr's hook today
-ORIGINS = (ORIGIN_LIBRARY, ORIGIN_API)
+ORIGIN_SEERR = "seerr"          # a Seerr webhook, posted to /webhooks/seerr (ADR 0011)
+ORIGINS = (ORIGIN_LIBRARY, ORIGIN_API, ORIGIN_SEERR)
 # The ops whose finished job produced this language's sidecar: a translate job wrote it out of a
 # source subtitle, and a convert job out of a Chinese subtitle already beside the video. Both
 # write the same plain `<lang>.srt` (ADR 0007). A sync job changed a subtitle that was already
@@ -88,7 +89,12 @@ def _row(row) -> dict:
     return job
 
 
-def init(db_file):
+# The Seerr issue a job answers, kept in its params so a rerun answers the same issue (ADR 0011).
+_SEERR_ISSUE_SQL = "json_extract(params, '$.seerr_issue')"
+
+
+def init(db_file) -> list[int]:
+    """Make the table ready. Returns the Seerr issues whose running job this restart failed."""
     now = time.time()
     with _connect(db_file) as conn:
         conn.execute("""CREATE TABLE IF NOT EXISTS jobs (
@@ -105,6 +111,9 @@ def init(db_file):
         for name, declaration in _ADDED_COLUMNS:
             if name not in present:
                 conn.execute(f"ALTER TABLE jobs ADD COLUMN {name} {declaration}")
+        interrupted = [row[0] for row in conn.execute(
+            f"SELECT DISTINCT {_SEERR_ISSUE_SQL} FROM jobs"
+            f" WHERE status = 'running' AND {_SEERR_ISSUE_SQL} IS NOT NULL")]
         conn.execute("""UPDATE jobs SET status = 'failed', message = 'Interrupted by a restart',
                         updated_at = ? WHERE status = 'running'""", (now,))
         # Shift timing is no longer a job this service can run, so a shift job still
@@ -112,6 +121,7 @@ def init(db_file):
         # was running. Finished shift rows stay as they are.
         conn.execute("""UPDATE jobs SET status = 'failed', message = 'Shift timing was removed',
                         updated_at = ? WHERE status = 'queued' AND op = 'shift'""", (now,))
+    return interrupted
 
 
 def add(db_file, *, op, video_path, target_lang, title="", server=None, item_id=None,
@@ -265,6 +275,17 @@ def badge_targets(db_file) -> BadgeTargets:
     return BadgeTargets(active, translated)
 
 
-def clear_finished(db_file):
+def for_seerr_issue(db_file, issue_id) -> list[dict]:
+    """Every job that answers this Seerr issue, oldest first."""
     with _connect(db_file) as conn:
-        conn.execute(f"DELETE FROM jobs WHERE NOT {_ACTIVE_SQL}")
+        return [_row(r) for r in conn.execute(
+            f"SELECT * FROM jobs WHERE {_SEERR_ISSUE_SQL} = ? ORDER BY id", (issue_id,))]
+
+
+def clear_finished(db_file):
+    """Drop the finished jobs, except those of a Seerr issue that still has a job to run: the
+    reply is worked out from all of them, and one that lost a failed episode would say all is well."""
+    with _connect(db_file) as conn:
+        conn.execute(f"DELETE FROM jobs WHERE NOT {_ACTIVE_SQL} AND ({_SEERR_ISSUE_SQL} IS NULL"
+                     f" OR {_SEERR_ISSUE_SQL} NOT IN (SELECT {_SEERR_ISSUE_SQL} FROM jobs"
+                     f" WHERE {_ACTIVE_SQL} AND {_SEERR_ISSUE_SQL} IS NOT NULL))")

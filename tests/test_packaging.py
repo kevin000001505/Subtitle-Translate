@@ -160,3 +160,12 @@ def test_a_dependency_pinned_for_development_is_pinned_the_same_way_in_the_image
             assert installed.get(package) == version, \
                 f"{package} is pinned {version or '(unpinned)'} for development" \
                 f" but {installed.get(package) or '(unpinned)'} in the image"
+
+
+def test_the_seerr_settings_reach_the_backend_from_the_env_file():
+    """Empty by default, which leaves the webhook off."""
+    backend = compose_section("backend")
+    env_example = open(os.path.join(ROOT, ".env.example")).read()
+    for name in ("SEERR_WEBHOOK_SECRET", "SEERR_URL", "SEERR_API_KEY", "SEERR_TRANSLATE_AVAILABLE"):
+        assert f"- {name}=${{{name}:-" in backend, f"{name} never reaches the backend"
+        assert f"\n{name}=" in env_example, f"{name} is missing from .env.example"

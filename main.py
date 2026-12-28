@@ -1,4 +1,4 @@
-from fastapi import FastAPI, BackgroundTasks, HTTPException
+from fastapi import FastAPI, BackgroundTasks, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import AfterValidator, BaseModel, Field
@@ -13,6 +13,7 @@ import time
 import asyncio
 import functools
 import re
+import hmac
 import json
 import shutil
 import bisect
@@ -27,6 +28,7 @@ import requests
 from pydantic import model_validator
 import jobs
 import benchmark
+import seerr
 import subtitle_language
 import translations
 from media_servers import MediaServerError, configured_servers
@@ -432,9 +434,10 @@ def init_db():
         c.execute(f"ALTER TABLE job_queue ADD COLUMN target_lang TEXT NOT NULL DEFAULT '{DEFAULT_TARGET_LANG}'")
     conn.commit()
     conn.close()
-    jobs.init(DB_FILE)
+    interrupted_seerr_issues = jobs.init(DB_FILE)
     benchmark.init(DB_FILE)
     translations.init(DB_FILE)
+    return interrupted_seerr_issues
 
 PARALLEL_REQUESTS_KEY = "local_parallel_requests"
 MAX_PARALLEL_REQUESTS = 64
@@ -2230,10 +2233,12 @@ async def queue_monitor():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup
-    init_db()
+    interrupted_seerr_issues = init_db()
     await translate_gemma_client.parallel.set_limit(saved_parallel_requests())
     asyncio.create_task(queue_monitor())
     asyncio.create_task(job_worker())
+    for issue_id in interrupted_seerr_issues:
+        LOOKUP_POOL.submit(report_to_seerr, issue_id)
     yield
     # Shutdown (if needed)
 
@@ -2404,6 +2409,13 @@ def history_endpoint(limit: int = 200):
 # The media server configured in .env (JELLYFIN_URL), in switcher order:
 # at most one, because Jellyfin is the only media server this backend talks to.
 SERVERS = configured_servers()
+
+# Seerr (ADR 0011). The webhook is off without a secret; the reply on an issue is off without the
+# URL and API key.
+SEERR_WEBHOOK_SECRET = os.getenv("SEERR_WEBHOOK_SECRET", "")
+SEERR_TRANSLATE_AVAILABLE = os.getenv("SEERR_TRANSLATE_AVAILABLE", "").strip().lower() in ("1", "true", "yes", "on")
+SEERR = (seerr.SeerrClient(os.environ["SEERR_URL"], os.environ["SEERR_API_KEY"])
+         if os.getenv("SEERR_URL") and os.getenv("SEERR_API_KEY") else None)
 LIBRARY_TTL_SECONDS = 120
 _library_cache: dict = {}   # server name -> (fetched_at, titles, episodes_by_show)
 # Each title and episode carries the subtitle paths the server listed with it, so
@@ -3141,7 +3153,51 @@ async def run_next_job() -> bool:
         log_history(job["video_path"], job["op"])
     progress = {"done": 100, "queued": 0}.get(status, jobs.get(DB_FILE, job["id"])["progress"])
     jobs.update(DB_FILE, job["id"], status=status, message=message, progress=progress)
+    if job["params"].get("seerr_issue") is not None:
+        await in_lookup_pool(report_to_seerr, job["params"]["seerr_issue"])
     return True
+
+
+def _answer_seerr_issue(issue_id: int, message: str, resolve: bool = False) -> None:
+    """Comment on a Seerr issue. A reply that fails is logged and costs no job its result."""
+    if SEERR is None:
+        return
+    try:
+        SEERR.comment(issue_id, message)
+        if resolve:
+            SEERR.resolve(issue_id)
+    except seerr.SeerrError as e:
+        logger.warning(f"SEERR: could not answer issue {issue_id}: {e}")
+
+
+def report_to_seerr(issue_id: int) -> None:
+    """Tell a Seerr issue how its jobs ended, once none of them is left to run.
+
+    The issue is resolved only when something was translated and nothing failed. A title that
+    already had the subtitle stays open: the user may be reporting that very file, and only a
+    person can tell. Error messages stay in the jobs list, since every user can read an issue."""
+    rows = jobs.for_seerr_issue(DB_FILE, issue_id)
+    if not rows or any(j["status"] in jobs.ACTIVE for j in rows):
+        return
+    latest = {j["video_path"]: j for j in rows}.values()     # a rerun replaces the job it repeats
+    done, there, failed = ([j["title"] for j in latest if j["status"] in statuses] for statuses in
+                           (("done",), ("skipped",), ("failed", jobs.CANCELLED)))
+    language = language_name(rows[-1]["target_lang"])
+    said = []
+    if done:
+        said.append(f"{language} subtitles are ready for {_titles(done)}.")
+    if there:
+        said.append(f"There were already {language} subtitles for {_titles(there)}, so nothing "
+                    f"was changed there. If they are bad, an administrator can translate again.")
+    if failed:
+        said.append(f"Could not translate {_titles(failed)}. An administrator can see why in "
+                    f"Subtitle Translate.")
+    _answer_seerr_issue(issue_id, " ".join(said), resolve=bool(done) and not failed)
+
+
+def _titles(names: list, limit: int = 5) -> str:
+    more = f" and {len(names) - limit} more" if len(names) > limit else ""
+    return ", ".join(names[:limit]) + more
 
 
 async def job_worker():
@@ -3918,6 +3974,65 @@ async def create_jobs(req: JobRequest):
     return {"created": created, "already_queued": existing, "unavailable": unavailable, "unmapped": unmapped}
 
 
+@app.post("/webhooks/seerr")
+async def seerr_webhook(request: Request):
+    """Translate what a Seerr user asked for (ADR 0011).
+
+    A new Subtitle issue queues its movie, episode, season or show; so does a request that became
+    available, when SEERR_TRANSLATE_AVAILABLE is on. Every other notification is ignored,
+    including the ones this service's own replies cause."""
+    if not SEERR_WEBHOOK_SECRET:
+        raise HTTPException(503, "The Seerr webhook is off: SEERR_WEBHOOK_SECRET is empty")
+    if not hmac.compare_digest(request.headers.get("Authorization", "").encode(),
+                               SEERR_WEBHOOK_SECRET.encode()):
+        raise HTTPException(401, "Wrong Authorization header")
+    try:
+        event = seerr.parse_event(await request.json())
+    except ValueError as e:      # a body that is not JSON is a ValueError too
+        raise HTTPException(400, f"Not a Seerr notification: {e}")
+    if event.type == seerr.TEST_NOTIFICATION:
+        return {"status": "ok"}
+    asked = event.type == seerr.ISSUE_CREATED and event.issue_type == seerr.SUBTITLE_ISSUE
+    if not asked and not (event.type == seerr.MEDIA_AVAILABLE and SEERR_TRANSLATE_AVAILABLE):
+        return {"status": "ignored"}
+
+    # Read afresh: the title may have reached Jellyfin a minute ago, after the cache was filled.
+    server_name = next(iter(SERVERS), "jellyfin")
+    titles, episodes_by_show = await _library(server_name, refresh=True)
+    title = next((t for t in titles if seerr.normalise_id(t.id) == event.jellyfin_id), None)
+    targets = []                                             # (title shown, movie or episode)
+    if title and title.kind == "movie":
+        targets = [(title.name, title)]
+    elif title:
+        targets = [(f"{title.name} S{e.season:02d}E{e.number:02d}", e)
+                   for e in episodes_by_show.get(title.id, [])
+                   if (not event.seasons or e.season in event.seasons)
+                   and event.episode in (None, e.number)]
+    targets = [(name, target) for name, target in targets if target.path]
+    if not targets:
+        logger.warning(f"SEERR: nothing to translate for {event.subject!r} "
+                       f"(jellyfinMediaId: {event.jellyfin_id or 'missing from the payload'})")
+        if asked and event.issue_id is not None:
+            await in_lookup_pool(_answer_seerr_issue, event.issue_id,
+                                 "Could not find a video file for this, so nothing was translated.")
+        return {"status": "nothing_to_translate"}
+
+    translator = default_translator()
+    params = {"gemini_fallback": translator.gemini_fallback}
+    if asked and event.issue_id is not None:
+        params["seerr_issue"] = event.issue_id
+    created = 0
+    for name, target in targets:
+        _, is_new = jobs.add(DB_FILE, op="translate", video_path=target.path,
+                             target_lang=DEFAULT_TARGET_LANG, title=name, server=server_name,
+                             item_id=target.id, backend=translator.backend, model=translator.model,
+                             params=params, origin=jobs.ORIGIN_SEERR)
+        created += is_new
+    job_wakeup.set()
+    logger.info(f"SEERR: queued {created} job(s) for {event.subject!r}")
+    return {"status": "queued", "created": created, "already_queued": len(targets) - created}
+
+
 @app.get("/jobs")
 def list_jobs(limit: int = 100):
     return {"jobs": jobs.recent(DB_FILE, limit)}
@@ -3939,7 +4054,7 @@ _SIDECAR_WRITING_OPS = ("translate", "convert")
 
 
 @app.delete("/jobs/{job_id}")
-def stop_job(job_id: int):
+def stop_job(job_id: int, background_tasks: BackgroundTasks):
     """Take a queued job out of the queue, or ask a running one to stop (ADR 0008).
 
     Two different things behind one button, because to the operator they are one wish. A queued
@@ -3952,6 +4067,8 @@ def stop_job(job_id: int):
         raise HTTPException(404, "No such job")
     if job["status"] == "queued":
         jobs.remove(DB_FILE, job_id)
+        if job["params"].get("seerr_issue") is not None:     # it may have been the last one waiting
+            background_tasks.add_task(report_to_seerr, job["params"]["seerr_issue"])
         return {"status": "removed"}
     if job["status"] == "running":
         if job["op"] != "translate":

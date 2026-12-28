@@ -46,6 +46,22 @@ The **Clean up** tab removes every subtitle file beside the selected titles that
 
 The API key saved in the page is stored unencrypted in `queue_data/queue.db`. The page and API never show it again.
 
+## Let Seerr users ask for a translation
+
+A Seerr user reports a **Subtitle** issue on a title, and Subtitle Translate queues it: the movie, or the episode, season or whole show the user picked. When the last job ends it comments on the issue, and resolves it if everything was translated.
+
+1. In `.env`, set `SEERR_WEBHOOK_SECRET` to a long random text, and `SEERR_URL` and `SEERR_API_KEY` for the reply. Then run `docker compose up -d --build`.
+2. In Seerr, open **Settings > Notifications > Webhook**, enable the agent and set:
+   - **Webhook URL**: `http://<server>:8081/api/webhooks/seerr`
+   - **Authorization Header**: the same secret, with nothing before it
+   - **JSON Payload**: press **Reset to Default**. It must hold the line `"jellyfinMediaId": "{{media_jellyfinMediaId}}"`, which payloads saved by older versions do not.
+   - **Notification Types**: **Issue Reported**
+3. Press **Test**, then save. Give your users the **Report Issues** permission.
+
+Translations go to Traditional Chinese with the default translator. A title that already has that subtitle is not translated again; its issue gets a comment and stays open for you.
+
+To also translate every request as soon as it is available, set `SEERR_TRANSLATE_AVAILABLE=true` and tick **Request Available** in Seerr.
+
 ## Redeploy (after updating the code)
 
 Update the existing checkout in place, then start whatever changed:
