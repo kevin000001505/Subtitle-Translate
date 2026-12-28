@@ -3999,19 +3999,19 @@ async def seerr_webhook(request: Request):
     # Read afresh: the title may have reached Jellyfin a minute ago, after the cache was filled.
     server_name = next(iter(SERVERS), "jellyfin")
     titles, episodes_by_show = await _library(server_name, refresh=True)
-    title = next((t for t in titles if seerr.normalise_id(t.id) == event.jellyfin_id), None)
     targets = []                                             # (title shown, movie or episode)
-    if title and title.kind == "movie":
-        targets = [(title.name, title)]
-    elif title:
-        targets = [(f"{title.name} S{e.season:02d}E{e.number:02d}", e)
-                   for e in episodes_by_show.get(title.id, [])
-                   if (not event.seasons or e.season in event.seasons)
-                   and event.episode in (None, e.number)]
+    for title in seerr.matching_titles(event, titles):
+        if title.kind == "movie":
+            targets.append((title.name, title))
+        else:
+            targets += [(f"{title.name} S{e.season:02d}E{e.number:02d}", e)
+                        for e in episodes_by_show.get(title.id, [])
+                        if (not event.seasons or e.season in event.seasons)
+                        and event.episode in (None, e.number)]
     targets = [(name, target) for name, target in targets if target.path]
     if not targets:
         logger.warning(f"SEERR: nothing to translate for {event.subject!r} "
-                       f"(jellyfinMediaId: {event.jellyfin_id or 'missing from the payload'})")
+                       f"({event.kind}, Jellyfin id {event.jellyfin_id}, {event.provider_ids})")
         if asked and event.issue_id is not None:
             await in_lookup_pool(_answer_seerr_issue, event.issue_id,
                                  "Could not find a video file for this, so nothing was translated.")

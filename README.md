@@ -54,13 +54,17 @@ A Seerr user reports a **Subtitle** issue on a title, and Subtitle Translate que
 2. In Seerr, open **Settings > Notifications > Webhook**, enable the agent and set:
    - **Webhook URL**: `http://<server>:8081/api/webhooks/seerr`
    - **Authorization Header**: the same secret, with nothing before it
-   - **JSON Payload**: press **Reset to Default**. It must hold the line `"jellyfinMediaId": "{{media_jellyfinMediaId}}"`, which payloads saved by older versions do not.
+   - **JSON Payload**: press **Reset to Default**.
    - **Notification Types**: **Issue Reported**
 3. Press **Test**, then save. Give your users the **Report Issues** permission.
 
+Seerr may be connected to another media server, but the title must also be in the Jellyfin library this service reads.
+
+If the test fails and Seerr's log says `ETIMEDOUT`, the Seerr container cannot reach that address. When both stacks run on one host, put Seerr on this stack's Docker network and use `http://frontend/api/webhooks/seerr` as the URL.
+
 Translations go to Traditional Chinese with the default translator. A title that already has that subtitle is not translated again; its issue gets a comment and stays open for you.
 
-To also translate every request as soon as it is available, set `SEERR_TRANSLATE_AVAILABLE=true` and tick **Request Available** in Seerr.
+To also translate every request as soon as it is available, set `SEERR_TRANSLATE_AVAILABLE=true` and tick **Request Available** in Seerr. A title Jellyfin has not scanned yet is missed.
 
 ## Redeploy (after updating the code)
 

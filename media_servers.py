@@ -16,7 +16,7 @@ it keeps them for one reader, that title's subtitle entries (GLOSSARY)
 or a benchmark pair.
 """
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import requests
 
@@ -96,6 +96,7 @@ class Title:
     server_path: str | None = None
     subtitle_paths: frozenset[str] = frozenset()   # listed sidecars (GLOSSARY): backend paths
     embedded_tracks: tuple[EmbeddedTrack, ...] = ()   # tracks inside the video: no path to open
+    provider_ids: dict[str, str] = field(default_factory=dict)   # "tmdb", "tvdb", "imdb" -> id
 
     @property
     def unmapped(self) -> bool:
@@ -283,7 +284,7 @@ class Jellyfin:
                     "ParentId": library_id,
                     "Recursive": "true",
                     "IncludeItemTypes": "Movie" if kind == "movie" else "Series",
-                    "Fields": "Path,ProductionYear,MediaStreams",
+                    "Fields": "Path,ProductionYear,MediaStreams,ProviderIds",
                     "SortBy": "SortName",
                     "SortOrder": "Ascending",
                 })
@@ -297,6 +298,8 @@ class Jellyfin:
                         path=self.path_map.to_local(server_path), server_path=server_path,
                         subtitle_paths=self._subtitle_paths(item) if kind == "movie" else frozenset(),
                         embedded_tracks=self._embedded_tracks(item) if kind == "movie" else (),
+                        provider_ids={name.lower(): str(value) for name, value in
+                                      (item.get("ProviderIds") or {}).items() if value},
                     ))
         return sorted(titles.values(), key=lambda t: t.name.lower())
 
