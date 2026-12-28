@@ -1,4 +1,5 @@
 import asyncio
+import re
 
 import pysubs2
 from fastapi.testclient import TestClient
@@ -22,6 +23,14 @@ def translate(path, **fields):
 
 def lines(path):
     return [(s.start, s.end, s.text) for s in pysubs2.load(str(path))]
+
+
+def requests_in_line_order(llama):
+    """The JSON of every request the model received, ordered by the first line ID each asks to
+    translate. Chunks go out in parallel (LOCAL_PARALLEL_REQUESTS), so the order they arrive in
+    is not fixed. Nothing is dropped or merged: a missing, extra or repeated chunk still shows."""
+    return sorted((r["json"] for r in llama.requests),
+                  key=lambda request: int(re.search(r"\[(\d+)\]", conftest.chunk_lines(request))[1]))
 
 
 def test_translating_a_folder_writes_zh_tw_next_to_the_english_subtitle(media, llama):
@@ -439,7 +448,7 @@ def test_a_pause_between_paragraphs_starts_a_new_request(media, llama, one_reque
 
     translate(media)
 
-    assert [conftest.chunk_lines(r["json"]).split() for r in llama.requests] == [
+    assert [conftest.chunk_lines(r).split() for r in requests_in_line_order(llama)] == [
         ["[0]", "Hi.", "[1]", "Hey."], ["[2]", "Later."]]
 
 
@@ -457,7 +466,7 @@ def test_short_paragraphs_travel_together_in_one_request(media, llama):
 
     run_process_movie(media, translator=CHAT)
 
-    assert [conftest.chunk_lines(r["json"]).split() for r in llama.requests] == [
+    assert [conftest.chunk_lines(r).split() for r in requests_in_line_order(llama)] == [
         ["[0]", "Hi.", "[1]", "Hey.", "[2]", "Later."]]
     assert [t for _, _, t in lines(media / "Movie.zh-TW.srt")] == [
         "zh-TW: Hi.", "zh-TW: Hey.", "zh-TW: Later."]
@@ -473,7 +482,7 @@ def test_filling_stops_at_the_target_and_the_next_paragraph_starts_a_request(med
 
     run_process_movie(media, translator=CHAT)
 
-    assert [conftest.chunk_lines(r["json"]).strip() for r in llama.requests] == [
+    assert [conftest.chunk_lines(r).strip() for r in requests_in_line_order(llama)] == [
         "[0] Line 0\n[1] Line 1", "[2] Line 2\n[3] Line 3", "[4] Line 4\n[5] Line 5"]
 
 
@@ -488,7 +497,7 @@ def test_a_paragraph_is_never_split_by_the_filling(media, llama, monkeypatch):
 
     run_process_movie(media, translator=CHAT)
 
-    assert [conftest.chunk_lines(r["json"]).strip() for r in llama.requests] == [
+    assert [conftest.chunk_lines(r).strip() for r in requests_in_line_order(llama)] == [
         "[0] Line 0\n[1] Line 1\n[2] Line 2", "[3] Line 3"]
 
 
@@ -502,7 +511,7 @@ def test_filling_never_takes_a_chunk_over_the_maximum(media, llama, monkeypatch)
 
     run_process_movie(media, translator=CHAT)
 
-    assert [conftest.chunk_lines(r["json"]).strip() for r in llama.requests] == [
+    assert [conftest.chunk_lines(r).strip() for r in requests_in_line_order(llama)] == [
         "[0] Line 0\n[1] Line 1", "[2] Line 2\n[3] Line 3", "[4] Line 4"]
 
 
@@ -515,7 +524,7 @@ def test_a_paragraph_too_long_for_one_request_is_cut_at_its_longest_pause(media,
 
     translate(media)
 
-    assert [conftest.chunk_lines(r["json"]).strip() for r in llama.requests] == [
+    assert [conftest.chunk_lines(r).strip() for r in requests_in_line_order(llama)] == [
         "[0] Line zero\n[1] Line one", "[2] Line two\n[3] Line three"]
 
 
@@ -529,7 +538,7 @@ def test_translategemma_is_sent_each_paragraph_alone_with_no_context_lines(media
 
     translate(media)
 
-    assert [r["json"]["prompt"].split(":\n\n\n", 1)[1] for r in llama.requests] == [
+    assert [r["prompt"].split(":\n\n\n", 1)[1] for r in requests_in_line_order(llama)] == [
         "[0] Where is he?\n[1] Upstairs.<end_of_turn>\n<start_of_turn>model\n",
         "[2] Him?<end_of_turn>\n<start_of_turn>model\n"]
     assert [t for _, _, t in lines(media / "Movie.zh-TW.srt")] == [
@@ -543,7 +552,7 @@ def test_only_the_last_few_lines_with_text_are_sent_as_context(media, llama, mon
 
     run_process_movie(media, translator=CHAT)
 
-    assert llama.requests[1]["json"]["messages"][1]["content"] == (
+    assert requests_in_line_order(llama)[1]["messages"][1]["content"] == (
         "PREVIOUS LINES (context only, do not translate):\n[1] Two.\n[2] Three.\n\nINPUT:\n[4] Four.")
 
 
@@ -552,7 +561,7 @@ def test_a_chat_model_gets_the_previous_lines_as_context_only(media, llama, one_
 
     run_process_movie(media, translator=main.Translator("llama-swap", "qwen3-14b"))
 
-    user = llama.requests[1]["json"]["messages"][1]["content"]
+    user = requests_in_line_order(llama)[1]["messages"][1]["content"]
     assert user == "PREVIOUS LINES (context only, do not translate):\n[0] Where is he?\n\nINPUT:\n[1] Him?"
 
 
