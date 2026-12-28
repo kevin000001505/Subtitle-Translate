@@ -41,6 +41,7 @@ const OPS = {
 const ORIGINS = {
     library: { label: 'Library', title: 'Queued from this page' },
     api: { label: 'API', title: 'Posted to /translate — Bazarr’s post-processing hook does this' },
+    seerr: { label: 'Seerr', title: 'Asked for by a Seerr user' },
 };
 
 // The ops a finished job can be queued again as. A benchmark job belongs to its run, which is

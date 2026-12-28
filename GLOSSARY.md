@@ -35,7 +35,7 @@ The persisted set of jobs the backend processes, one at a time, stored in `queue
 _Avoid_: task list, backlog
 
 **Job origin**:
-Which way a job was asked for, as the API field `origin`: `library` for a selection queued from the library page (`POST /jobs`), `api` for a translation posted to `/translate`. It exists because one list shows both and the two read the same otherwise, and because `api` is how a translation Bazarr started is told from one the operator started. It names the way in and not the caller: nothing checks who posted, so a second tool posting to `/translate` would also read `api`. It is deliberately no part of what makes two jobs duplicates of each other — who asked must not change what gets written — so the page and the hook asking for the same title in the same language leave two rows, of which the second **skips** the file the first wrote.
+Which way a job was asked for, as the API field `origin`: `library` for a selection queued from the library page (`POST /jobs`), `api` for a translation posted to `/translate`, `seerr` for one a Seerr webhook asked for (ADR 0011). It exists because one list shows them all and the two read the same otherwise, and because `api` is how a translation Bazarr started is told from one the operator started. It names the way in and not the caller: nothing checks who posted, so a second tool posting to `/translate` would also read `api`. It is deliberately no part of what makes two jobs duplicates of each other — who asked must not change what gets written — so the page and the hook asking for the same title in the same language leave two rows, of which the second **skips** the file the first wrote.
 _Avoid_: source (which is the **source language**), requester, caller, trigger
 
 **Queue position**:
