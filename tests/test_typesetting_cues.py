@@ -16,13 +16,13 @@ import pysubs2
 
 import conftest
 import main
-from test_translate import CHAT, lines, run_process_movie, srt, translate
+from test_translate import CHAT, lines, requests_in_line_order, run_process_movie, srt, translate
 
 
 def sent(llama) -> list[list[str]]:
     """The `[ID] text` lines of each request, split into words - what the model was asked to
-    translate, and nothing the job kept back."""
-    return [conftest.chunk_lines(r["json"]).split() for r in llama.requests]
+    translate, and nothing the job kept back. In line order, not arrival order."""
+    return [conftest.chunk_lines(r).split() for r in requests_in_line_order(llama)]
 
 
 def cue(text):
@@ -224,7 +224,7 @@ def test_fragments_are_not_sent_as_context_either(media, llama, monkeypatch,
 
     run_process_movie(media, translator=CHAT)
 
-    assert llama.requests[-1]["json"]["messages"][1]["content"] == (
+    assert requests_in_line_order(llama)[-1]["messages"][1]["content"] == (
         "PREVIOUS LINES (context only, do not translate):\n[0] One.\n[1] Two.\n\n"
         "INPUT:\n[10] Three.")
 

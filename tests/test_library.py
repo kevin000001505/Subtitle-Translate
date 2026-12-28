@@ -7,8 +7,8 @@ import jobs
 import main
 from media_servers import configured_servers
 
-from conftest import (ARRIVAL, chunk_lines, JELLYFIN_EPISODES, SAMPLE_SRT, SEVERANCE_S01E01,
-                      SEVERANCE_S01E02, badges_of, episodes_with_streams, jellyfin_subtitle_stream,
+from conftest import (ARRIVAL, chunk_lines, FakeResponse, JELLYFIN_EPISODES, SAMPLE_SRT,
+                      SEVERANCE_S01E01, SEVERANCE_S01E02, badges_of, episodes_with_streams, jellyfin_subtitle_stream,
                       seasons_of, titles_with_streams)
 
 
@@ -799,16 +799,11 @@ def test_a_failed_refresh_is_logged_and_shown(library):
 
 def test_a_partly_failed_translation_fails_and_writes_nothing(library, llama, monkeypatch, one_request_per_paragraph):
     original = llama.post
-    calls = {"n": 0}
 
     def flaky(url, headers=None, json=None, timeout=None):
-        calls["n"] += 1
         if "Goodbye" in chunk_lines(json):
-            llama.status_code = 500
-            try:
-                return original(url, headers=headers, json=json, timeout=timeout)
-            finally:
-                llama.status_code = 200
+            # Only this request fails: llama.status_code would also fail one sent in parallel.
+            return FakeResponse(500, "server error")
         return original(url, headers=headers, json=json, timeout=timeout)
     import translate_gemma
     monkeypatch.setattr(translate_gemma.requests, "post", flaky)
@@ -1119,11 +1114,8 @@ def test_a_mostly_unanswered_job_names_the_model(library, llama, monkeypatch, on
 
     def answer_first_only(url, headers=None, json=None, timeout=None):
         if "Goodbye" in chunk_lines(json):
-            llama.status_code = 500
-            try:
-                return original(url, headers=headers, json=json, timeout=timeout)
-            finally:
-                llama.status_code = 200
+            # Only this request fails: llama.status_code would also fail one sent in parallel.
+            return FakeResponse(500, "server error")
         return original(url, headers=headers, json=json, timeout=timeout)
     monkeypatch.setattr(translate_gemma.requests, "post", answer_first_only)
     two_chunks = SAMPLE_SRT.replace("00:00:03,000 --> 00:00:04,000", "00:00:30,000 --> 00:00:31,000")
@@ -1194,11 +1186,8 @@ def test_unanswered_and_unusable_chunks_are_both_reported(library, llama, monkey
     def mixed(url, headers=None, json=None, timeout=None):
         batch = chunk_lines(json)
         if "Line 1" in batch:
-            llama.status_code = 500
-            try:
-                return original(url, headers=headers, json=json, timeout=timeout)
-            finally:
-                llama.status_code = 200
+            # Only this request fails: llama.status_code would also fail one sent in parallel.
+            return FakeResponse(500, "server error")
         response = original(url, headers=headers, json=json, timeout=timeout)
         if "Line 2" in batch:
             response._content = "no ids here"
