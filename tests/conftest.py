@@ -604,9 +604,9 @@ def with_requested_fields(body, params):
     Jellyfin works this way: MediaStreams is a field, and a client that does not
     name it in Fields gets items that carry no streams at all. A fake that always
     sent them would let a client forget to ask."""
-    if "MediaStreams" in ((params or {}).get("Fields") or ""):
-        return body
-    return {**body, "Items": [{key: value for key, value in item.items() if key != "MediaStreams"}
+    asked = (params or {}).get("Fields") or ""
+    left_out = {name for name in ("MediaStreams", "ProviderIds") if name not in asked}
+    return {**body, "Items": [{key: value for key, value in item.items() if key not in left_out}
                               for item in body["Items"]]}
 
 

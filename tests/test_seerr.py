@@ -9,7 +9,7 @@ import requests
 
 import main
 import seerr
-from conftest import drain_jobs
+from conftest import JELLYFIN_ITEMS, drain_jobs
 
 SECRET = "a long random secret"
 
@@ -210,3 +210,33 @@ def test_without_seerrs_api_key_it_translates_and_says_nothing(library, api, mon
     post(library, payload())
     drain_jobs()
     assert (library.movie / "Arrival.zh-TW.srt").exists() and api.comments == []
+
+
+# ---------- a Seerr connected to Plex, which has no Jellyfin id to send ----------
+
+def plex_payload(media_type="movie", extra=(), **ids):
+    body = payload(jellyfin_id="", extra=extra)
+    body["media"] = {"media_type": media_type, "tmdbId": "", "tvdbId": "", "imdbId": "",
+                     "jellyfinMediaId": "", **ids}
+    return body
+
+
+@pytest.fixture
+def listed_ids(library):
+    """The library's titles, with the public ids Jellyfin lists for them."""
+    ids = {"m1": {"Tmdb": "329865", "Imdb": "tt2543164"}, "s1": {"Tmdb": "95396", "Tvdb": "371980"}}
+    library.http.title_items = {"Items": [
+        {**item, "ProviderIds": ids.get(item["Id"], {})} for item in JELLYFIN_ITEMS["Items"]]}
+
+
+@pytest.mark.parametrize("body, titles", [
+    (plex_payload(tmdbId="329865"), ["Arrival"]),
+    (plex_payload(tmdbId="1", imdbId="tt2543164"), ["Arrival"]),
+    (plex_payload("tv", [SEASON_1, ("Affected Episode", "2")], tmdbId="95396"), ["Severance S01E02"]),
+    (plex_payload("tv", [SEASON_1, ("Affected Episode", "2")], tvdbId="371980"), ["Severance S01E02"]),
+    (plex_payload("tv", tmdbId="329865"), []),          # the movie's number, asked for as a show
+    (plex_payload(), []),
+])
+def test_a_plex_seerr_is_matched_by_public_id(library, api, listed_ids, body, titles):
+    assert post(library, body).status_code == 200
+    assert queue(library) == titles
