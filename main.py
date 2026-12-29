@@ -31,7 +31,7 @@ import benchmark
 import seerr
 import subtitle_language
 import translations
-from media_servers import MediaServerError, configured_servers
+from media_servers import JELLYFIN_IMAGE_SUBTITLE_CODECS, MediaServerError, configured_servers
 from subtitle_fetch import OpenSubtitlesClient, OpenSubtitlesError
 from translate_gemma import (DEFAULT_PARALLEL_REQUESTS, TEMPERATURE, TRANSLATE_GEMMA_MODEL,
                              TranslateGemmaClient, list_models,
@@ -967,12 +967,61 @@ def _titled_simplified(stream: dict) -> bool:
             and bool(_SIMPLIFIED_TITLE_RE.search(tags.get("title", ""))))
 
 
+# What ffprobe calls a subtitle track that is a picture rather than text. ffmpeg cannot write one as
+# an `.srt`, so no job may choose one.
+IMAGE_SUBTITLE_CODECS = JELLYFIN_IMAGE_SUBTITLE_CODECS | {"xsub"}
+
+
+def _is_image_track(stream: dict) -> bool:
+    return (stream.get("codec_name") or "").lower() in IMAGE_SUBTITLE_CODECS
+
+
+_TRADITIONAL_TITLE_RE = re.compile(
+    r"traditional|taiwan|\bcht\b|\bhant\b|\u7e41|\u6b63\u9ad4|\u53f0\u7063|\u81fa\u7063", re.IGNORECASE)
+_HONG_KONG_TITLE_RE = re.compile(
+    r"cantonese|hong ?kong|\bhk\b|\byue\b|\u7cb5|\u7ca4|\u9999\u6e2f", re.IGNORECASE)
+
+
+def _says_traditional(stream: dict) -> bool:
+    """Whether a probed track's tag, or the Title of one tagged only "Chinese", says it is
+    Traditional Chinese (Mandarin). Hong Kong is not: a clean job removes that too (ADR 0009)."""
+    tags = stream.get("tags", {})
+    spelling, title = tags.get("language", "").lower(), tags.get("title", "")
+    if (spelling in subtitle_language.HONG_KONG_NAMINGS or _HONG_KONG_TITLE_RE.search(title)
+            or _SIMPLIFIED_TITLE_RE.search(title)):
+        return False
+    langs = sidecar_langs(spelling)
+    return langs == (DEFAULT_TARGET_LANG,) or (DEFAULT_TARGET_LANG in langs
+                                               and bool(_TRADITIONAL_TITLE_RE.search(title)))
+
+
+def traditional_tracks(streams: list[dict]) -> list[dict]:
+    """The embedded tracks (GLOSSARY) that say they are the title's full Traditional Chinese
+    subtitle, the fullest first (ADR 0012).
+
+    Unlike a source subtitle, a partial track is never settled for: it would be published as the
+    finished subtitle. So a signs, forced or commentary track is left out, and so is one the
+    muxer counted far fewer cues in than the longest text track beside it."""
+    text = [s for s in streams if not _is_image_track(s)]
+    longest = max(map(_stream_cue_count, text), default=0)
+
+    def full(stream: dict) -> bool:
+        flags = stream.get("disposition", {})
+        cues = _stream_cue_count(stream)
+        return not (names_signs_only(stream) or flags.get("forced") or flags.get("comment")
+                    or "commentary" in stream.get("tags", {}).get("title", "").lower()
+                    or cues and cues < longest * FULL_SUBTITLE_MIN_CUE_FRACTION)
+
+    return sorted((s for s in text if _says_traditional(s) and full(s)),
+                  key=_stream_cue_count, reverse=True)
+
+
 def pick_subtitle_stream(streams: list[dict],
                          langs: tuple[str, ...] = SOURCE_LANGS) -> SourceTrack | None:
     """The track a translate job extracts its source subtitle (GLOSSARY) from, or None when the
-    video carries no subtitle track at all.
+    video carries no text track a job could read.
 
-    The source languages are tried in order - English before Japanese - so a video carrying both
+    An image track is never chosen (IMAGE_SUBTITLE_CODECS). The source languages are tried in order - English before Japanese - so a video carrying both
     is read as English, and an anime release carrying only a Japanese track is read as Japanese
     instead of being refused. Within one language, a track whose Title does not say it is signs,
     songs or forced wins, because that is the one with the episode's dialogue in it; several such
@@ -983,23 +1032,113 @@ def pick_subtitle_stream(streams: list[dict],
     dates and place names translated, as it did before this choice existed. The caller says so in
     the log, so a file of a dozen cues is not a mystery. A video that tags none of the source
     languages falls back to its first subtitle track, named as the first preferred language, which
-    is the fallback this function has always had."""
+    is the fallback this function has always had - unless a source language is there as an image
+    track: that video is tagged, so its first text track is known to be some other language."""
+    image_only = False
     for lang in langs:
         spellings = stream_lang_spellings(lang)
-        pool = [s for s in streams
-                if s.get("tags", {}).get("language", "").lower() in spellings
-                or lang == SIMPLIFIED_LANG and _titled_simplified(s)]
+        tagged = [s for s in streams
+                  if s.get("tags", {}).get("language", "").lower() in spellings
+                  or lang == SIMPLIFIED_LANG and _titled_simplified(s)]
+        pool = [s for s in tagged if not _is_image_track(s)]
         if pool:
             return SourceTrack(_fullest_dialogue(pool), lang, True)
-    if not streams or not langs:
+        image_only = image_only or bool(tagged)
+    text = [s for s in streams if not _is_image_track(s)]
+    if not text or not langs or image_only:
         return None
-    return SourceTrack(_fullest_dialogue(streams), langs[0], False)
+    return SourceTrack(_fullest_dialogue(text), langs[0], False)
 
 
 def _stream_label(stream: dict) -> str:
     """A probed track as a log line names it: its index, and its own Title where it has one."""
     title = stream.get("tags", {}).get("title")
     return f"stream #{stream.get('index')}" + (f" ({title})" if title else "")
+
+
+async def _probe_subtitle_streams(video_path: str) -> tuple[list[dict], float | None]:
+    """The subtitle streams ffprobe finds in this video, and its duration in microseconds."""
+    probe_cmd = [
+        "ffprobe", "-v", "quiet", "-print_format", "json",
+        "-show_streams", "-show_format", "-select_streams", "s", video_path
+    ]
+    result = await asyncio.to_thread(subprocess.run, probe_cmd, capture_output=True, text=True)
+    probe = json.loads(result.stdout)
+    return probe.get("streams", []), _format_duration_us(probe)
+
+
+async def _extract_track(video_path: str, stream: dict, partial: str, duration_us: float | None,
+                         phase: Callable[[str], None]) -> bool:
+    """Write this track to `partial` as an `.srt`: whether ffmpeg succeeded and left a subtitle.
+    The caller removes the partial when it did not."""
+    # `-f srt` is needed because ffmpeg picks the format from the output extension, and `.partial`
+    # names no format it knows. `-progress pipe:1 -nostats`: ffmpeg writes its progress as
+    # `key=value` lines on stdout, and drops the human-readable stats it would otherwise mix in.
+    extract_cmd = [
+        "ffmpeg", "-v", "quiet", "-i", video_path,
+        "-map", f"0:{stream['index']}", "-f", "srt",
+        "-progress", "pipe:1", "-nostats", "-y", partial
+    ]
+    phase(PHASE_EXTRACTING)
+    exit_code, ffmpeg_output = await asyncio.to_thread(
+        _run_ffmpeg_extraction, extract_cmd, duration_us, phase
+    )
+    if exit_code != 0:
+        logger.error(f"EXTRACT: ffmpeg failed: {ffmpeg_output[-300:]}")
+        return False
+    if not await in_media_pool(_partial_is_a_subtitle, partial):
+        logger.error(f"EXTRACT: ffmpeg wrote no subtitle to {os.path.basename(partial)}")
+        return False
+    return True
+
+
+def _text_kind(path: str) -> str | None:
+    """What the text of this subtitle is by rule (subtitle_language), or None when not known."""
+    try:
+        lines = subtitle_language.subtitle_lines(path)
+    except OSError:
+        return None
+    return subtitle_language.check_by_rules("\n".join(lines)) if lines else None
+
+
+async def extract_traditional_subtitle(video_path: str,
+                                       on_phase: Callable[[str], None] | None = None,
+                                       should_cancel: Callable[[], bool] = lambda: False
+                                       ) -> str | None:
+    """Write the Traditional Chinese track this video already carries to `<video>.zh-TW.srt`, and
+    return how that track is named in the job's message; None when there was none to use (ADR 0012).
+
+    The track's text has the last word: one that reads as Simplified, Hong Kong or another
+    language is passed over whatever its Title says. Nothing here raises, because the caller can
+    always translate instead."""
+    out_srt = sidecar_subtitle_path(video_path, DEFAULT_TARGET_LANG)
+    partial = partial_subtitle_path(out_srt)
+    try:
+        streams, duration_us = await _probe_subtitle_streams(video_path)
+        for stream in traditional_tracks(streams):
+            if should_cancel():
+                return None
+            if not await _extract_track(video_path, stream, partial, duration_us,
+                                        on_phase or (lambda message: None)):
+                continue
+            kind = await in_media_pool(_text_kind, partial)
+            if kind not in (None, subtitle_language.TRADITIONAL):
+                logger.warning(f"EXTRACT: {_stream_label(stream)} of {os.path.basename(video_path)} "
+                               f"says Traditional Chinese but reads as "
+                               f"{subtitle_language.KIND_LABELS[kind]}")
+                continue
+            if should_cancel():
+                return None
+            await in_media_pool(os.replace, partial, out_srt)
+            # This file is nobody's translation: drop what is recorded of one that had its name.
+            translations.forget(DB_FILE, out_srt)
+            logger.info(f"EXTRACT: Extracted -> {os.path.basename(out_srt)}")
+            return _stream_label(stream)
+    except Exception as e:
+        logger.error(f"EXTRACT: Error reading Traditional Chinese from {video_path}: {e}")
+    finally:
+        await in_media_pool(_remove_partial_subtitle, partial)
+    return None
 
 
 async def extract_source_sub_from_mkv(mkv_path: str,
@@ -1040,22 +1179,12 @@ async def extract_source_sub_from_mkv(mkv_path: str,
     # remove, which is what the failure path below reads this for.
     partial = None
 
-    # Probe subtitle streams
-    probe_cmd = [
-        "ffprobe", "-v", "quiet", "-print_format", "json",
-        "-show_streams", "-show_format", "-select_streams", "s", mkv_path
-    ]
     try:
-        probe_result = await asyncio.to_thread(
-            subprocess.run, probe_cmd, capture_output=True, text=True
-        )
-        probe = json.loads(probe_result.stdout)
-        streams = probe.get("streams", [])
-        duration_us = _format_duration_us(probe)
+        streams, duration_us = await _probe_subtitle_streams(mkv_path)
 
         track = pick_subtitle_stream(streams, langs)
         if track is None:
-            logger.warning(f"EXTRACT: No subtitle streams found in {mkv_path}")
+            logger.warning(f"EXTRACT: No text subtitle track to translate from in {mkv_path}")
             return None
 
         # Named only now: the file is named for the language of the track that was chosen, so the
@@ -1075,27 +1204,7 @@ async def extract_source_sub_from_mkv(mkv_path: str,
         else:
             logger.info(f"EXTRACT: Using {_stream_label(track.stream)} of {name} as {spoken}")
 
-        # Extract to the partial. `-f srt` is needed because ffmpeg picks the format from the
-        # output extension, and `.partial` names no format it knows.
-        stream_index = track.stream["index"]
-        # `-progress pipe:1 -nostats`: ffmpeg writes its progress as `key=value` lines on stdout,
-        # and drops the human-readable stats it would otherwise mix in.
-        extract_cmd = [
-            "ffmpeg", "-v", "quiet", "-i", mkv_path,
-            "-map", f"0:{stream_index}", "-f", "srt",
-            "-progress", "pipe:1", "-nostats", "-y", partial
-        ]
-        phase(PHASE_EXTRACTING)
-        exit_code, ffmpeg_output = await asyncio.to_thread(
-            _run_ffmpeg_extraction, extract_cmd, duration_us, phase
-        )
-
-        if exit_code != 0:
-            logger.error(f"EXTRACT: ffmpeg failed: {ffmpeg_output[-300:]}")
-            await in_media_pool(_remove_partial_subtitle, partial)
-            return None
-        if not await in_media_pool(_partial_is_a_subtitle, partial):
-            logger.error(f"EXTRACT: ffmpeg wrote no subtitle to {os.path.basename(partial)}")
+        if not await _extract_track(mkv_path, track.stream, partial, duration_us, phase):
             await in_media_pool(_remove_partial_subtitle, partial)
             return None
 
@@ -2156,6 +2265,9 @@ async def process_movie(input_path: str, translator: Translator | None = None, t
                 logger.info(f"EPISODE: Skipping {video_file}, its source subtitle was already processed.")
                 continue
             video_path = os.path.join(movie_dir, video_file)
+            if (target_lang == DEFAULT_TARGET_LANG
+                    and await extract_traditional_subtitle(video_path)):
+                continue
             logger.info(f"EPISODE: Extracting subtitle from {video_file}")
             extracted = await extract_source_sub_from_mkv(video_path, langs=langs)
             if extracted is None:
@@ -2506,6 +2618,19 @@ async def run_translate_job(job, report) -> tuple[str, str]:
         nonlocal said_a_phase
         said_a_phase = True
         jobs.update(DB_FILE, job["id"], message=message)
+
+    # The title's own Traditional Chinese beats any translation of it (ADR 0012). Not for a request
+    # that named the file to translate, and not for an overwrite of a file that already is
+    # Traditional: that operator has one and is asking for the model's.
+    if not posted and lang == DEFAULT_TARGET_LANG and not (
+            existing and await in_media_pool(_text_kind, existing)
+            in (None, subtitle_language.TRADITIONAL)):
+        track = await extract_traditional_subtitle(video, phase, stopped)
+        if track:
+            return "done", (f"Wrote {os.path.basename(sidecar_subtitle_path(video, lang))} from the "
+                            f"Traditional Chinese already in the video, {track}; nothing was translated")
+        if stopped():
+            return jobs.CANCELLED, "Stopped before any translation was asked for; nothing was saved"
 
     if posted:
         source = SourceSubtitle(posted, "the file that was posted", posted_lang)

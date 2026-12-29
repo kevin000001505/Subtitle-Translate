@@ -184,6 +184,8 @@ _Avoid_: input language, original language, English source
 **Source subtitle**:
 The subtitle a translation reads from, in whatever **source language** it is written in, and where it came from.
 
+A job writing `zh-TW` first looks for a Traditional Chinese text track inside the video, and when there is one writes it out and translates nothing (ADR 0012). An image track is never extracted.
+
 A **translate job** looks its own up in one step, in this order: a sidecar already next to the video in a source language, English before Japanese (`.en.srt`, then `.ja.srt`), then a **hash match** downloaded from OpenSubtitles, then the best **title match** from OpenSubtitles, then extraction from the video. Every sidecar is read before the network is, because a file already on disk is certain, costs nothing and is timed to this exact release where an OpenSubtitles title match may not be. Only this video's own sidecars are ever read: an episode with no source of its own fails rather than being translated from its neighbour's subtitle under its own name. OpenSubtitles is searched for English only, so a Japanese source is always a file the library already holds or a track inside the video.
 
 A finished job's message names the language it read and then the file: `Wrote <file> (English: existing .en.srt)`, `(Japanese: existing .ja.srt)`, `(English: OpenSubtitles hash match)`, `(English: OpenSubtitles title match)`, or `(Japanese: extracted from the video)`. The language reaches the model too: the prompt is built out of it (`translate_gemma.translategemma_prompt`), so a Japanese job asks for a Japanese-to-Chinese translation and not an English one.
